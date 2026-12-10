@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 白色圆角“画布” -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M40,32 h28 a12,12 0 0 1 12,12 v20 a12,12 0 0 1 -12,12 h-28 a12,12 0 0 1 -12,-12 v-20 a12,12 0 0 1 12,-12 z" />
+
+    <!-- 中间的薄荷色圆点（配色盘） -->
+    <path
+        android:fillColor="#FF3FA98A"
+        android:pathData="M54,54 m-11,0 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0" />
+
+    <!-- 右下角小光点 -->
+    <path
+        android:fillColor="#FF8FD9C2"
+        android:pathData="M70,74 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>
