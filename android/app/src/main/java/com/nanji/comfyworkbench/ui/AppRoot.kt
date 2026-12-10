@@ -1,4 +1,4 @@
-package com.nanji.comfyworkbench.ui
+﻿package com.nanji.comfyworkbench.ui
 
 import android.content.ContentValues
 import android.os.Environment
@@ -322,35 +322,75 @@ private fun EmptyState(title: String, hint: String? = null) {
 /* ───────────────────────── 模板列表 ───────────────────────── */
 
 @Composable
+private fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("连接", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            GlassChip("重新检查", false, onClick = onRetry)
+        }
+        Spacer(Modifier.height(6.dp))
+        if (checks == null) {
+            Text("检查中…", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        } else {
+            checks.forEach { (label, value) ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
+                    Text(label, color = TextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(72.dp))
+                    Text(
+                        value,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (value.startsWith("❌")) StatusDanger else MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boolean, onOpen: (String) -> Unit) {
     var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
+    var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var reload by remember { mutableStateOf(0) }
 
-    LaunchedEffect(Unit) {
-        runCatching { api.templates().first }
-            .onSuccess { items = it }
+    LaunchedEffect(reload) {
+        items = null
+        failed = null
+        checks = null
+        val health = runCatching { api.health() }
+            .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
+        val me = runCatching { api.me() }
+            .fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
+        val templates = runCatching { api.templates() }
+        val count = templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" })
+        checks = listOf(
+            "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
+            "健康检查" to health,
+            "身份" to me,
+            "模板" to count,
+        )
+        templates.onSuccess { items = it.first }
             .onFailure { failed = it.message; items = emptyList() }
     }
 
     when {
         items == null -> Loading()
-        items!!.isEmpty() -> EmptyState(
-            if (failed != null) "读取失败" else "还没有模板",
-            "${failed ?: "先在电脑上「发布到工作台」"}\n服务器：${serverLabel.removePrefix("http://").removePrefix("https://")}",
-        )
+        items!!.isEmpty() -> Column(
+            Modifier.fillMaxSize().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            DiagCard(checks) { reload += 1 }
+            Text(
+                failed ?: "还没有模板：先在电脑上「发布到工作台」",
+                color = TextMuted,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         else -> LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item {
-                Text(
-                    "${serverLabel.removePrefix("http://").removePrefix("https://")} · " +
-                        "${if (isAdmin) "管理员" else "普通设备"} · ${items!!.size} 个模板",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
-                    modifier = Modifier.padding(bottom = 2.dp),
-                )
-            }
+            item { DiagCard(checks) { reload += 1 } }
             items(items!!, key = { it.id }) { tpl ->
                 GlassCard(Modifier.fillMaxWidth()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
