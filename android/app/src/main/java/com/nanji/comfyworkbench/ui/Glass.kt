@@ -1,4 +1,4 @@
-﻿package com.nanji.comfyworkbench.ui
+package com.nanji.comfyworkbench.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -84,8 +84,8 @@ fun GlassButton(
 fun GlassChip(
     label: String,
     selected: Boolean,
-    onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
