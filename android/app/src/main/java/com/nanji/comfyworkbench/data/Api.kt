@@ -71,7 +71,29 @@ data class DeviceInfo(
     val templates: List<String>?,
 )
 
-class ApiException(message: String) : IOException(message)
+data class TokenInfo(
+    val id: String,
+    val token: String,
+    val label: String,
+    val deviceId: String?,
+    val deviceName: String,
+    val quota: Int?,
+    val used: Int,
+    val expiresAt: Double?,
+    val expired: Boolean,
+    val exhausted: Boolean,
+    val active: Boolean,
+)
+
+data class RemoteInfo(
+    val status: String,
+    val url: String,
+    val provider: String,
+    val error: String,
+    val enableUrl: String,
+)
+
+class ApiException(message: String, val code: Int = 0) : IOException(message)
 
 class WorkbenchApi(private val settings: Settings) {
 
@@ -83,6 +105,12 @@ class WorkbenchApi(private val settings: Settings) {
         conn.connectTimeout = 8000
         conn.readTimeout = 20000
         conn.setRequestProperty("Accept", "application/json")
+        if (settings.accessToken.isNotBlank()) {
+            conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
+        }
+        if (settings.deviceCookie.isNotBlank()) {
+            conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        }
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -95,9 +123,14 @@ class WorkbenchApi(private val settings: Settings) {
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
         val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
+        conn.headerFields.entries.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
+            ?.value
+            ?.forEach { header ->
+                Regex("wb_device=([0-9a-fA-F]{16})").find(header)?.let { settings.deviceCookie = it.groupValues[1] }
+            }
         if (code !in 200..299) {
             val message = runCatching { JSONObject(text).optString("error") }.getOrNull()
-            throw ApiException(message?.takeIf { it.isNotBlank() } ?: "HTTP $code")
+            throw ApiException(message?.takeIf { it.isNotBlank() } ?: "HTTP $code", code)
         }
         return JSONObject(text.ifBlank { "{}" })
     }
@@ -226,8 +259,174 @@ class WorkbenchApi(private val settings: Settings) {
         }
     }
 
+    suspend fun deviceAction(id: String, action: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/devices/$id/$action", "POST", "{}"))
+        Unit
+    }
+
+    suspend fun updateDevice(id: String, admin: Boolean? = null, templates: List<String>? = null) =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+            if (admin != null) body.put("admin", admin)
+            if (templates != null) body.put("templates", JSONArray(templates))
+            readJson(open("/workbench/api/devices/$id", "PATCH", body.toString()))
+            Unit
+        }
+
+    suspend fun deleteDevice(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/devices/$id", "DELETE"))
+        Unit
+    }
+
+    suspend fun tokens(): Pair<List<TokenInfo>, String> = withContext(Dispatchers.IO) {
+        val json = readJson(open("/workbench/api/tokens"))
+        val list = json.optJSONArray("tokens") ?: JSONArray()
+        val tokens = (0 until list.length()).map { i ->
+            val item = list.getJSONObject(i)
+            TokenInfo(
+                id = item.optString("id"),
+                token = item.optString("token"),
+                label = item.optString("label"),
+                deviceId = item.optString("device_id").takeIf { it.isNotBlank() },
+                deviceName = item.optString("device_name"),
+                quota = item.optInt("quota", -1).takeIf { it >= 0 },
+                used = item.optInt("used"),
+                expiresAt = item.optDouble("expires_at", 0.0).takeIf { it > 0 },
+                expired = item.optBoolean("expired"),
+                exhausted = item.optBoolean("exhausted"),
+                active = item.optBoolean("active"),
+            )
+        }
+        tokens to json.optString("link")
+    }
+
+    suspend fun createToken(token: String, label: String, days: Int?, images: Int?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("token", token)
+            put("label", label)
+            if (days != null) put("days", days)
+            if (images != null) put("images", images)
+        }
+        readJson(open("/workbench/api/tokens", "POST", body.toString()))
+        Unit
+    }
+
+    suspend fun resetToken(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/tokens/$id/reset", "POST", "{}"))
+        Unit
+    }
+
+    suspend fun clearTokenUsage(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/tokens/$id/clear-usage", "POST", "{}"))
+        Unit
+    }
+
+    suspend fun deleteToken(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/tokens/$id", "DELETE"))
+        Unit
+    }
+
+    suspend fun remote(): RemoteInfo = withContext(Dispatchers.IO) {
+        val json = readJson(open("/workbench/api/remote"))
+        val remote = json.optJSONObject("remote") ?: JSONObject()
+        RemoteInfo(
+            status = remote.optString("status"),
+            url = remote.optString("url"),
+            provider = remote.optString("provider"),
+            error = remote.optString("error"),
+            enableUrl = remote.optString("enable_url"),
+        )
+    }
+
+    suspend fun remoteStart(provider: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/remote/start", "POST", JSONObject().put("provider", provider).toString()))
+        Unit
+    }
+
+    suspend fun remoteStop() = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/remote/stop", "POST", "{}"))
+        Unit
+    }
+
+    suspend fun renameTemplate(id: String, name: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/templates/$id", "PATCH", JSONObject().put("name", name).toString()))
+        Unit
+    }
+
+    suspend fun deleteTemplate(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/templates/$id", "DELETE"))
+        Unit
+    }
+
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
         runCatching { readJson(open("/workbench/api/health")) }.isSuccess
+    }
+
+    data class PairState(
+        val approved: Boolean,
+        val blocked: String?,
+        val name: String?,
+        val needToken: Boolean,
+    )
+
+    suspend fun pair(access: String? = null): PairState = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { if (!access.isNullOrBlank()) put("access", access) }
+        val json = readJson(open("/workbench/api/pair", "POST", body.toString()))
+        PairState(
+            approved = json.optBoolean("approved"),
+            blocked = json.optString("blocked").takeIf { it.isNotBlank() } ?: json.optString("error").takeIf { it.isNotBlank() },
+            name = json.optString("name").takeIf { it.isNotBlank() },
+            needToken = json.optBoolean("need_token"),
+        )
+    }
+
+    suspend fun favorites(): Set<String> = withContext(Dispatchers.IO) {
+        val json = readJson(open("/workbench/api/favorites"))
+        val arr = json.optJSONArray("favorites") ?: JSONArray()
+        (0 until arr.length()).map { arr.getString(it) }.toSet()
+    }
+
+    suspend fun toggleFavorite(image: ImageRef, on: Boolean): Boolean = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("filename", image.filename)
+            put("subfolder", image.subfolder)
+            put("type", image.type)
+            put("on", on)
+        }
+        readJson(open("/workbench/api/favorites", "POST", body.toString())).optBoolean("on")
+    }
+
+    suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {
+        val boundary = "----wb${System.currentTimeMillis()}"
+        val conn = URL("${base()}/workbench/api/upload").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 8000
+        conn.readTimeout = 60000
+        conn.doOutput = true
+        if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
+        if (settings.deviceCookie.isNotBlank()) conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+        val output = conn.outputStream
+        output.write(("--$boundary\r\n" +
+            "Content-Disposition: form-data; name=\"image\"; filename=\"$filename\"\r\n" +
+            "Content-Type: $mime\r\n\r\n").toByteArray(StandardCharsets.UTF_8))
+        output.write(bytes)
+        output.write("\r\n--$boundary\r\n".toByteArray(StandardCharsets.UTF_8))
+        output.write("Content-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n".toByteArray(StandardCharsets.UTF_8))
+        output.write("--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
+        output.close()
+        val json = readJson(conn)
+        json.optString("name").ifBlank { throw ApiException("上传失败：服务器没有返回文件名") }
+    }
+
+    suspend fun download(image: ImageRef): ByteArray = withContext(Dispatchers.IO) {
+        val conn = URL(downloadUrl(image)).openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 60000
+        if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
+        if (settings.deviceCookie.isNotBlank()) conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        if (conn.responseCode !in 200..299) throw ApiException("下载失败（HTTP ${conn.responseCode}）")
+        conn.inputStream.use { it.readBytes() }
     }
 
     fun imageUrl(image: ImageRef, width: Int? = null): String {

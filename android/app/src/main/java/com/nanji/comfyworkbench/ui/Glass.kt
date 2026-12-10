@@ -1,0 +1,248 @@
+﻿package com.nanji.comfyworkbench.ui
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+
+private val GlassFill = Color(0xCC1C1C28)
+private val GlassFillLight = Color(0xE61F1F2C)
+private val GlassStroke = Color(0x1FFFFFFF)
+private val Capsule = RoundedCornerShape(50)
+
+/** 胶囊按钮：玻璃底 + 轻微按压缩放，对齐 参考项目 的 LiquidGlassButton。 */
+@Composable
+fun GlassButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    filled: Boolean = false,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
+    content: @Composable RowScope.() -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed && enabled) 0.96f else 1f, label = "glass-button")
+    val fill = if (filled) Brush.horizontalGradient(listOf(Color(0xFF93A0FF), Color(0xFF7B8CFF)))
+    else Brush.verticalGradient(listOf(GlassFillLight, GlassFill))
+    Row(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(Capsule)
+            .background(fill)
+            .border(1.dp, if (filled) Color.Transparent else GlassStroke, Capsule)
+            .clickable(
+                interactionSource = interaction,
+                indication = null,
+                enabled = enabled,
+            ) { onClick() }
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+        content = content,
+    )
+}
+
+/** 胶囊选择块（对应 参考项目 的 LiquidFilterChip）：选中=主色淡底+主色字。 */
+@Composable
+fun GlassChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(if (pressed) 0.95f else 1f, label = "glass-chip")
+    Box(
+        modifier = modifier
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(Capsule)
+            .background(if (selected) AccentSoft.copy(alpha = 0.18f) else Color(0x99161622))
+            .border(1.dp, if (selected) AccentSoft.copy(alpha = 0.55f) else GlassStroke, Capsule)
+            .clickable(interactionSource = interaction, indication = null) { onClick() }
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (selected) AccentLight else TextMuted,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 可选中的卡片行：用于“选择”类弹层与列表。 */
+@Composable
+fun GlassSelectRow(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    supporting: String? = null,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) AccentSoft.copy(alpha = 0.16f) else Color(0x66161622))
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = if (selected) AccentLight else MaterialTheme.colorScheme.onSurface)
+            if (supporting != null) {
+                Text(supporting, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            }
+        }
+        if (selected) {
+            Text("✓", color = AccentLight, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+/** 底部选择面板：选项多时用它，替代下拉菜单（手机上更好点）。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun OptionSheet(
+    title: String,
+    options: List<String>,
+    selected: String?,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xF21A1A26),
+        scrimColor = Color(0x99000000),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 6.dp)) {
+                Box(Modifier.width(36.dp).height(4.dp).clip(Capsule).background(Color(0x33FFFFFF)))
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = TextMuted)
+            Spacer(Modifier.height(10.dp))
+            options.forEach { option ->
+                GlassSelectRow(
+                    label = option,
+                    selected = option == selected,
+                    onClick = { onSelect(option); onDismiss() },
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+        }
+    }
+}
+
+/** 胶囊底栏：对应 参考项目 的 LiquidGlassBottomBar（简化版，无 backdrop 采样）。 */
+@Composable
+fun GlassBottomBar(
+    items: List<Pair<String, String>>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .clip(Capsule)
+            .background(GlassFillLight)
+            .border(1.dp, GlassStroke, Capsule)
+            .padding(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        items.forEachIndexed { index, (icon, label) ->
+            val selected = index == selectedIndex
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(Capsule)
+                    .background(if (selected) AccentSoft.copy(alpha = 0.2f) else Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(icon, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (selected) AccentLight else TextMuted,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ChipRow(
+    options: List<String>,
+    selected: String?,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    maxChips: Int = 6,
+    onMore: (() -> Unit)? = null,
+) {
+    if (options.size <= maxChips || onMore == null) {
+        FlowRow(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            options.forEach { option ->
+                GlassChip(option, option == selected, onClick = { onSelect(option) })
+            }
+        }
+    } else {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+            GlassButton(onClick = { onMore() }, modifier = Modifier.weight(1f)) {
+                Text(selected ?: "选择…", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            }
+        }
+    }
+}
