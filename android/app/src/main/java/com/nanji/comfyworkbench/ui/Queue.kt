@@ -1,0 +1,178 @@
+package com.nanji.comfyworkbench.ui
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.nanji.comfyworkbench.data.QueueRun
+import com.nanji.comfyworkbench.data.WorkbenchApi
+import kotlinx.coroutines.delay
+
+private fun statusLabel(status: String): String = when (status) {
+    "done" -> "已完成"
+    "running" -> "生成中"
+    "queued" -> "排队中"
+    "error" -> "出错"
+    "cancelled" -> "已取消"
+    else -> status
+}
+
+private fun statusColor(status: String): Color = when (status) {
+    "done" -> Color(0xFF3FA98A)
+    "running" -> Color(0xFF4A8FD6)
+    "queued" -> Color(0xFFD19A3C)
+    "error" -> Color(0xFFD1584F)
+    else -> Color(0xFF8A9A92)
+}
+
+/** 队列：最近 30 条生成任务，有任务在跑时每 2 秒自动刷新。 */
+@Composable
+fun QueueScreen(api: WorkbenchApi) {
+    var runs by remember { mutableStateOf<List<QueueRun>?>(null) }
+    var failed by remember { mutableStateOf<String?>(null) }
+    var tick by remember { mutableStateOf(0) }
+
+    LaunchedEffect(tick) {
+        runCatching { api.runs(30) }
+            .onSuccess { runs = it; failed = null }
+            .onFailure { failed = it.message; if (runs == null) runs = emptyList() }
+    }
+
+    val hasActive = runs?.any { it.status == "queued" || it.status == "running" } == true
+    LaunchedEffect(hasActive) {
+        while (hasActive) {
+            delay(2000)
+            runCatching { api.runs(30) }.onSuccess { runs = it }
+        }
+    }
+
+    when {
+        runs == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator()
+        }
+
+        else -> {
+            val list = runs.orEmpty()
+            if (list.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("队列空着", color = TextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            failed ?: "生成过的任务会出现在这里",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    item {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                if (hasActive) "有任务在跑…" else "最近 ${list.size} 条",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            GlassChip("刷新", false, onClick = { tick += 1 })
+                        }
+                    }
+                    items(list, key = { it.id }) { run ->
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor(run.status)),
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        run.templateName.ifBlank { "未命名工作流" },
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Spacer(Modifier.height(3.dp))
+                                    Text(
+                                        buildString {
+                                            append(timeAgo(run.createdAt))
+                                            if (run.imageCount > 0) append(" · ${run.imageCount} 张")
+                                            run.duration?.let { append(" · ${it}s") }
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = TextMuted,
+                                    )
+                                }
+                                Text(
+                                    statusLabel(run.status),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = statusColor(run.status),
+                                    fontWeight = FontWeight.Medium,
+                                )
+                            }
+                            run.error?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    it,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = Color(0xFFD1584F),
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** 「刚刚 / 3 分钟前 / 昨天 / 5 天前」。 */
+fun timeAgo(seconds: Double): String {
+    if (seconds <= 0) return "—"
+    val now = System.currentTimeMillis() / 1000.0
+    val diff = (now - seconds).coerceAtLeast(0.0)
+    return when {
+        diff < 60 -> "刚刚"
+        diff < 3600 -> "${(diff / 60).toInt()} 分钟前"
+        diff < 86400 -> "${(diff / 3600).toInt()} 小时前"
+        diff < 172800 -> "昨天"
+        else -> "${(diff / 86400).toInt()} 天前"
+    }
+}
