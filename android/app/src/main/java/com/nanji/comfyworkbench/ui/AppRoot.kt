@@ -294,8 +294,8 @@ private fun GlassCard(
 ) {
     Card(
         modifier = modifier.then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        colors = CardDefaults.cardColors(containerColor = Color(0xB31A1A26)),
-        border = BorderStroke(1.dp, Color(0x14FFFFFF)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xF2262F39)),
+        border = BorderStroke(1.dp, Color(0x24E0E9F3)),
     ) {
         Column(Modifier.padding(16.dp), content = content)
     }
@@ -474,7 +474,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail) {
                 filled = true,
                 contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
             ) {
-                Text(if (busy) "生成中…" else "生成", fontWeight = FontWeight.SemiBold, color = Color(0xFF0B1020))
+                Text(if (busy) "生成中…" else "生成", fontWeight = FontWeight.SemiBold, color = Color(0xFF152D26))
             }
         }
 
@@ -699,7 +699,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
         val key = favKey(image)
         Dialog(onDismissRequest = { viewer = null }) {
             Column(
-                Modifier.fillMaxWidth().background(Color(0xFF101018), MaterialTheme.shapes.large).padding(10.dp),
+                Modifier.fillMaxWidth().background(Color(0xFF1A212A), MaterialTheme.shapes.large).padding(10.dp),
             ) {
                 AsyncImage(
                     model = api.imageUrl(image, 1280),
