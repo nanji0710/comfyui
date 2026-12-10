@@ -448,32 +448,41 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
     var failed by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var remaining by remember { mutableStateOf<Int?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var updatedAt by remember { mutableStateOf(0L) }
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(reload) {
+        loading = true
         items = null
         failed = null
         checks = null
-        val health = runCatching { api.health() }
-            .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
-        val me = runCatching { api.me() }
-        me.onSuccess { remaining = it.remaining }
-        val identity = me.fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
-        val templates = runCatching { api.templates() }
-        val count = templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" })
-        checks = listOf(
-            "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
-            "健康检查" to health,
-            "身份" to identity,
-            "模板" to count,
-        )
-        templates.onSuccess { items = it.first }
-            .onFailure { failed = it.message; items = emptyList() }
+        try {
+            val health = runCatching { api.health() }
+                .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
+            val me = runCatching { api.me() }
+            me.onSuccess { remaining = it.remaining }
+            val identity = me.fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
+            val templates = runCatching { api.templates() }
+            val count = templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" })
+            checks = listOf(
+                "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
+                "健康检查" to health,
+                "身份" to identity,
+                "模板" to count,
+            )
+            templates.onSuccess { items = it.first }
+                .onFailure { failed = it.message; items = emptyList() }
+            updatedAt = System.currentTimeMillis()
+        } finally {
+            loading = false
+        }
     }
 
+    val list = items
     when {
-        items == null -> Loading()
-        items!!.isEmpty() -> Column(
+        list == null -> Loading()
+        list.isEmpty() -> Column(
             Modifier.fillMaxSize().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -493,12 +502,14 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
                     server = serverLabel.removePrefix("http://").removePrefix("https://"),
                     isAdmin = isAdmin,
                     remaining = remaining,
-                    count = items!!.size,
-                    onRefresh = { reload += 1 },
+                    count = list.size,
+                    loading = loading,
+                    updatedAt = updatedAt,
+                    onRefresh = { if (!loading) reload += 1 },
                 )
             }
             if (failed != null) item { DiagCard(checks) { reload += 1 } }
-            items(items!!, key = { it.id }) { tpl ->
+            items(list, key = { it.id }) { tpl ->
                 WorkflowCard(tpl) { onOpen(tpl.id) }
             }
         }
@@ -512,6 +523,8 @@ private fun StatusStrip(
     isAdmin: Boolean,
     remaining: Int?,
     count: Int,
+    loading: Boolean,
+    updatedAt: Long,
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -519,7 +532,7 @@ private fun StatusStrip(
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(
-                "已连接 · $count 个工作流",
+                if (loading) "正在刷新…" else "已连接 · $count 个工作流",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Medium,
@@ -530,6 +543,7 @@ private fun StatusStrip(
                     append(" · ")
                     append(if (isAdmin) "管理员" else "普通设备")
                     remaining?.let { append(" · 剩 $it 张") }
+                    if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 刷新")
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = TextMuted,
@@ -537,7 +551,7 @@ private fun StatusStrip(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        GlassChip("刷新", false, onClick = onRefresh)
+        RefreshChip(loading, onRefresh)
     }
 }
 
@@ -1253,6 +1267,10 @@ internal fun formatTime(ts: Double): String {
     if (ts <= 0) return "-"
     return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date((ts * 1000).toLong()))
 }
+
+/** 「刚刚刷新」用的时分，比如 23:26。 */
+internal fun formatClock(ms: Long): String =
+    if (ms <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
 
 private fun dayLabel(ts: Double): String {
     if (ts <= 0) return "未知日期"

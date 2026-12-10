@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
@@ -227,6 +228,31 @@ fun GlassBottomBar(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
+        }
+    }
+}
+
+/** 刷新胶囊：加载时原地转圈，避免“点了没反应”的错觉。 */
+@Composable
+fun RefreshChip(loading: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val shape = Capsule
+    Box(
+        modifier = modifier
+            .clip(shape)
+            .background(Color(0xB3FFFFFF))
+            .border(1.dp, GlassStroke, shape)
+            .clickable(enabled = !loading, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(16.dp),
+                strokeWidth = 2.dp,
+                color = AccentLight,
+            )
+        } else {
+            Text("刷新", style = MaterialTheme.typography.bodySmall, color = TextMuted, maxLines = 1)
         }
     }
 }

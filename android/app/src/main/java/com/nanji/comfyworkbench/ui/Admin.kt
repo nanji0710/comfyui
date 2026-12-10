@@ -68,6 +68,8 @@ fun AdminRoot(
     var remote by remember { mutableStateOf<RemoteInfo?>(null) }
     var inviteLink by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var updatedAt by remember { mutableStateOf(0L) }
     var reload by remember { mutableStateOf(0) }
 
     var openDevices by remember { mutableStateOf(true) }
@@ -82,12 +84,18 @@ fun AdminRoot(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
-        runCatching { api.devices() }.onSuccess { devices = it }.onFailure { error = it.message }
-        runCatching { api.tokens() }.onSuccess { (list, link) -> tokens = list; inviteLink = link }
-            .onFailure { error = it.message }
-        runCatching { api.templates().first }.onSuccess { templates = it }
-        runCatching { api.runs(20) }.onSuccess { runs = it }
-        runCatching { api.remote() }.onSuccess { remote = it }
+        loading = true
+        try {
+            runCatching { api.devices() }.onSuccess { devices = it }.onFailure { error = it.message }
+            runCatching { api.tokens() }.onSuccess { (list, link) -> tokens = list; inviteLink = link }
+                .onFailure { error = it.message }
+            runCatching { api.templates().first }.onSuccess { templates = it }
+            runCatching { api.runs(20) }.onSuccess { runs = it }
+            runCatching { api.remote() }.onSuccess { remote = it }
+            updatedAt = System.currentTimeMillis()
+        } finally {
+            loading = false
+        }
     }
 
     fun act(block: suspend () -> Unit) {
@@ -116,7 +124,9 @@ fun AdminRoot(
                 devices = devices.size,
                 tokens = tokens.size,
                 templates = templates.size,
-                onRefresh = { reload += 1 },
+                loading = loading,
+                updatedAt = updatedAt,
+                onRefresh = { if (!loading) reload += 1 },
             )
         }
 
@@ -347,6 +357,8 @@ private fun AdminHero(
     devices: Int,
     tokens: Int,
     templates: Int,
+    loading: Boolean,
+    updatedAt: Long,
     onRefresh: () -> Unit,
 ) {
     Box(
@@ -367,13 +379,21 @@ private fun AdminHero(
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                GlassChip("刷新", false, onClick = onRefresh)
+                RefreshChip(loading, onRefresh)
             }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
                 HeroStat(devices.toString(), "设备")
                 HeroStat(tokens.toString(), "令牌")
                 HeroStat(templates.toString(), "工作流")
+            }
+            if (updatedAt > 0) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "最近刷新 ${formatClock(updatedAt)}",
+                    color = Color(0x99EAFBF4),
+                    style = MaterialTheme.typography.labelSmall,
+                )
             }
         }
     }
