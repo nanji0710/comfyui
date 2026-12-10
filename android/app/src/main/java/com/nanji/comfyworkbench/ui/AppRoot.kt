@@ -186,7 +186,6 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 },
                 showBack = detail != null || showSettings,
                 onBack = { if (detail != null) detail = null else showSettings = false },
-                onSettings = { showSettings = true },
             )
             Box(Modifier.weight(1f)) {
                 when {
@@ -194,7 +193,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         settings = settings,
                         initial = baseUrl,
-                        onSave = { url -> baseUrl = url; showSettings = false },
+                        onSave = { url -> baseUrl = url },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
                     tab == Tab.Templates -> TemplatesScreen(api, settings.baseUrl, isAdmin, onOpen = { id ->
@@ -206,7 +205,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     })
                     tab == Tab.Gallery -> GalleryScreen(api)
                     tab == Tab.Queue -> QueueScreen(api)
-                    else -> AdminRoot(api, isAdmin)
+                    else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
                 }
             }
             // 内容故意滚到底栏下面，玻璃才有东西可折射；各列表自己留 128dp 底部内边距
@@ -247,6 +246,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 
 @Composable
 private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> Unit) {
+    var url by remember { mutableStateOf(settings.baseUrl) }
     var token by remember { mutableStateOf(settings.accessToken) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
@@ -262,6 +262,14 @@ private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> U
         )
         Spacer(Modifier.height(20.dp))
         OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            label = { Text("服务器地址") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Spacer(Modifier.height(10.dp))
+        OutlinedTextField(
             value = token,
             onValueChange = { token = it },
             label = { Text("访问口令（Tailscale 可留空）") },
@@ -274,6 +282,7 @@ private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> U
                 busy = true
                 status = null
                 settings.accessToken = token
+                settings.baseUrl = url
                 scope.launch {
                     try {
                         var state = api.pair(token.ifBlank { null })
@@ -315,17 +324,19 @@ private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> U
             Spacer(Modifier.height(14.dp))
             Text(it, style = MaterialTheme.typography.bodySmall, color = StatusWarn)
         }
-        Spacer(Modifier.height(24.dp))
-        TextButton(onClick = { /* 设置入口在主页，这里只提示 */ }) {
-            Text("地址：${settings.baseUrl}", color = TextMuted, style = MaterialTheme.typography.bodySmall)
-        }
+        Spacer(Modifier.height(20.dp))
+        Text(
+            "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址。",
+            style = MaterialTheme.typography.bodySmall,
+            color = TextMuted,
+        )
     }
 }
 
 /* ───────────────────────── 公共小组件 ───────────────────────── */
 
 @Composable
-private fun Header(title: String, showBack: Boolean, onBack: () -> Unit, onSettings: () -> Unit) {
+private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -341,7 +352,6 @@ private fun Header(title: String, showBack: Boolean, onBack: () -> Unit, onSetti
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f).padding(start = if (showBack) 0.dp else 4.dp),
         )
-        TextButton(onClick = onSettings) { Text("设置", color = TextMuted) }
     }
 }
 
@@ -1204,12 +1214,13 @@ private fun SettingsScreen(
                     busy = true
                     result = null
                     settings.accessToken = token
+                    settings.baseUrl = url
                     onSave(url.trim())
                     scope.launch {
                         val ok = runCatching { api.health() }.getOrDefault(false)
                         val me = runCatching { api.me() }.getOrNull()
                         result = if (ok && me != null) {
-                            "连接成功" + if (me.admin) "（管理员设备）" else "（普通设备，可在管理页批准）"
+                            "连接成功" + if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
                         } else {
                             "连不上：检查 Tailscale、口令或 ComfyUI 是否在运行"
                         }
@@ -1218,6 +1229,12 @@ private fun SettingsScreen(
                 },
                 enabled = !busy,
             ) { Text(if (busy) "测试中…" else "保存并测试") }
+            Text(
+                "保存后按左上角 ← 回管理页",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
         }
         result?.let {
             Spacer(Modifier.height(12.dp))

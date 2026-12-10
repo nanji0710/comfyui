@@ -53,7 +53,12 @@ import kotlinx.coroutines.launch
 
 /** 管理页：单页分组 + 行右侧实时摘要 + 就地展开的设备/令牌卡。 */
 @Composable
-fun AdminRoot(api: WorkbenchApi, isAdmin: Boolean) {
+fun AdminRoot(
+    api: WorkbenchApi,
+    isAdmin: Boolean,
+    serverLabel: String,
+    onOpenSettings: () -> Unit,
+) {
     if (!isAdmin) return
 
     var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
@@ -267,6 +272,18 @@ fun AdminRoot(api: WorkbenchApi, isAdmin: Boolean) {
         }
 
         error?.let { item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) } }
+
+        item { SectionLabel("本机") }
+
+        item {
+            AdminRow(
+                icon = "⚙️",
+                title = "服务器与口令",
+                summary = serverLabel.removePrefix("http://").removePrefix("https://"),
+                expanded = false,
+                onClick = onOpenSettings,
+            )
+        }
     }
 
     /* ── 弹层 ── */
