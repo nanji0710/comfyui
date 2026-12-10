@@ -168,7 +168,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         }
                     })
                     tab == Tab.Gallery -> GalleryScreen(api)
-                    else -> AdminScreen(api)
+                    else -> AdminRoot(api, isAdmin)
                 }
             }
         }
@@ -287,7 +287,7 @@ private fun Header(title: String, showBack: Boolean, onBack: () -> Unit, onSetti
 }
 
 @Composable
-private fun GlassCard(
+fun GlassCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
