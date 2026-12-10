@@ -1,4 +1,4 @@
-﻿package com.nanji.comfyworkbench.ui
+package com.nanji.comfyworkbench.ui
 
 import android.content.ContentValues
 import android.os.Environment
@@ -159,7 +159,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         initial = baseUrl,
                         onSave = { url -> baseUrl = url; showSettings = false },
                     )
-                    detail != null -> TemplateFormScreen(api, detail!!)
+                    detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
                     tab == Tab.Templates -> TemplatesScreen(api, settings.baseUrl, isAdmin, onOpen = { id ->
                         scope.launch {
                             runCatching { api.template(id) }
@@ -415,7 +415,7 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
 /* ───────────────────────── 模板表单 + 生成 ───────────────────────── */
 
 @Composable
-private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail) {
+private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAdmin: Boolean) {
     val values = remember(template.id) { mutableStateMapOf<String, Any?>() }
     var error by remember { mutableStateOf<String?>(null) }
     var run by remember { mutableStateOf<RunInfo?>(null) }
@@ -437,7 +437,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail) {
     Column(Modifier.fillMaxSize().padding(16.dp)) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             items(template.params, key = { it.key }) { spec ->
-                ParamField(api, context, spec, values[spec.key]) { values[spec.key] = it }
+                ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
             }
         }
 
@@ -523,12 +523,13 @@ private fun ParamField(
     context: android.content.Context,
     spec: ParamSpec,
     value: Any?,
+    isAdmin: Boolean,
     onChange: (Any?) -> Unit,
 ) {
     when (spec.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(spec.label, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Switch(checked = value == true, onCheckedChange = { onChange(it) })
+            Text(spec.label + if (isAdmin) "" else " 🔒", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            Switch(checked = value == true, enabled = isAdmin, onCheckedChange = { onChange(it) })
         }
 
         "select" -> {
@@ -560,6 +561,7 @@ private fun ParamField(
         }
 
         "number" -> OutlinedTextField(
+            enabled = isAdmin,
             value = value?.toString().orEmpty(),
             onValueChange = { text ->
                 onChange(if (spec.integer) text.filter { it.isDigit() || it == '-' } else text.filter { it.isDigit() || it == '-' || it == '.' })
