@@ -42,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
@@ -230,8 +231,21 @@ fun GlassBottomBar(
     val backdrop = LocalPageBackdrop.current
     val shell = if (backdrop != null) {
         Modifier
-            .liquidGlass(backdrop, shape = Capsule, surface = Color(0x0FFFFFFF), blurRadius = 22.dp, lensRadius = 34.dp)
-            .border(1.dp, Color(0x47FFFFFF), Capsule)
+            .shadow(
+                elevation = 16.dp,
+                shape = Capsule,
+                clip = false,
+                ambientColor = Color(0x33003D2E),
+                spotColor = Color(0x40003D2E),
+            )
+            .liquidGlass(
+                backdrop,
+                shape = Capsule,
+                surface = Color(0x17FFFFFF),
+                blurRadius = 20.dp,
+                lensRadius = 34.dp,
+            )
+            .border(1.dp, Color(0x6BFFFFFF), Capsule)
     } else {
         Modifier.background(GlassFillLight).border(1.dp, GlassStroke, Capsule)
     }

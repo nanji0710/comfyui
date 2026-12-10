@@ -69,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -152,33 +153,57 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 .fillMaxSize()
                 .layerBackdrop(pageBackdrop)
                 .drawBehind {
-                    // 浅薄荷底 + 两团彩色光斑：底栏的模糊/折射要有东西可看，玻璃才不像一块实色板
+                    // 浅薄荷底 + 三团彩色光斑 + 几颗光点：底栏的模糊/折射要「有东西可看」，玻璃才有存在感
                     drawRect(
                         Brush.verticalGradient(
-                            listOf(Color(0xFFFAFDFB), Color(0xFFEEF8F3), Color(0xFFDFF2E9)),
+                            0f to Color(0xFFF8FDFB),
+                            0.55f to Color(0xFFE7F7F0),
+                            1f to Color(0xFFCDEDE1),
                         )
                     )
-                    val warm = Offset(size.width * 0.12f, size.height * 0.78f)
-                    val warmRadius = size.width * 0.78f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(Color(0x7A8FE3C8), Color(0x1A8FE3C8), Color(0x008FE3C8)),
-                            center = warm,
-                            radius = warmRadius,
+                    fun orb(center: Offset, radius: Float, core: Color) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(core, core.copy(alpha = core.alpha * 0.35f), Color.Transparent),
+                                center = center,
+                                radius = radius,
+                            ),
+                            radius = radius,
+                            center = center,
+                        )
+                    }
+                    orb(Offset(size.width * 0.05f, size.height * 0.86f), size.width * 0.82f, Color(0xB35ED6AE))
+                    orb(Offset(size.width * 0.98f, size.height * 0.60f), size.width * 0.72f, Color(0x9946BEE4))
+                    orb(Offset(size.width * 0.86f, size.height * 0.10f), size.width * 0.52f, Color(0x80FFC9A0))
+                    orb(Offset(size.width * 0.42f, size.height * 0.34f), size.width * 0.34f, Color(0x66A8EAD4))
+                    // 底栏正后面的一条「极光带」：玻璃的模糊/折射主要靠它显形
+                    drawRect(
+                        brush = Brush.horizontalGradient(
+                            0f to Color(0x00FFFFFF),
+                            0.18f to Color(0x8067E3C0),
+                            0.42f to Color(0x804CB6E8),
+                            0.68f to Color(0x80FFC59E),
+                            0.86f to Color(0x8067E3C0),
+                            1f to Color(0x00FFFFFF),
                         ),
-                        radius = warmRadius,
-                        center = warm,
+                        topLeft = Offset(0f, size.height * 0.865f),
+                        size = Size(size.width, size.height * 0.11f),
                     )
-                    val cool = Offset(size.width * 0.92f, size.height * 0.36f)
-                    val coolRadius = size.width * 0.6f
+                    // 小光点，模糊后在玻璃里会变成柔和的色块
                     drawCircle(
-                        brush = Brush.radialGradient(
-                            listOf(Color(0x598FD3EF), Color(0x148FD3EF), Color(0x008FD3EF)),
-                            center = cool,
-                            radius = coolRadius,
-                        ),
-                        radius = coolRadius,
-                        center = cool,
+                        color = Color(0xCC6FE0BC),
+                        radius = size.width * 0.06f,
+                        center = Offset(size.width * 0.18f, size.height * 0.72f),
+                    )
+                    drawCircle(
+                        color = Color(0xCC67C7EC),
+                        radius = size.width * 0.05f,
+                        center = Offset(size.width * 0.72f, size.height * 0.88f),
+                    )
+                    drawCircle(
+                        color = Color(0x99FFD3B0),
+                        radius = size.width * 0.04f,
+                        center = Offset(size.width * 0.90f, size.height * 0.42f),
                     )
                 }
                 .statusBarsPadding(),
@@ -195,7 +220,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 showBack = detail != null || showSettings,
                 onBack = { if (detail != null) detail = null else showSettings = false },
             )
-            Box(Modifier.weight(1f)) {
+            // 内容区比屏幕底再收 26dp：落到玻璃底栏下沿以内，底栏下面不漏内容
+            Box(Modifier.weight(1f).navigationBarsPadding().padding(bottom = 26.dp)) {
                 when {
                     showSettings -> SettingsScreen(
                         api = api,
@@ -215,6 +241,19 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
                     else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
                 }
+                // 顶部过渡：滚到标题下面的内容淡出，不再从标题边缘被硬切一刀
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(16.dp)
+                        .drawBehind {
+                            drawRect(
+                                Brush.verticalGradient(
+                                    listOf(Color(0xFFF7FDFA), Color(0x00F7FDFA)),
+                                )
+                            )
+                        },
+                )
             }
             // 内容故意滚到底栏下面，玻璃才有东西可折射；各列表自己留 128dp 底部内边距
         }
@@ -698,8 +737,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
 
     Column(Modifier.fillMaxSize()) {
         val listState = rememberLazyListState()
-        // 生成一开始/结束时自动滚到底部的结果卡，避免“点了没反应”
-        LaunchedEffect(run?.id, run?.status) {
+        // 新任务出现时滚到底部的结果卡；只在 run id 变化时滚一次，避免和用户抢滚动
+        LaunchedEffect(run?.id) {
             if (run != null) {
                 runCatching {
                     listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
@@ -933,8 +972,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
             Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                .padding(bottom = 96.dp)
-                .navigationBarsPadding(),
+                .padding(bottom = 96.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {

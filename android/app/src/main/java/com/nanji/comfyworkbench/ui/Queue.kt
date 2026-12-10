@@ -69,6 +69,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
 
     LaunchedEffect(tick) {
         loading = true
+        failed = null
         try {
             runCatching { api.runs(30) }
                 .onSuccess { runs = it; failed = null }
