@@ -721,22 +721,12 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 item {
                     GlassCard(Modifier.fillMaxWidth()) {
                         choices.forEachIndexed { index, spec ->
-                            if (index > 0) Spacer(Modifier.height(12.dp))
-                            Text(
-                                spec.label + if (isAdmin) "" else " 🔒",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            if (isAdmin) {
-                                ChipRow(spec.options, values[spec.key] as? String, onSelect = { values[spec.key] = it })
-                            } else {
-                                Text(
-                                    values[spec.key]?.toString().orEmpty().ifBlank { spec.options.firstOrNull().orEmpty() },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = TextMuted,
-                                )
-                            }
+                            if (index > 0) Spacer(Modifier.height(14.dp))
+                            ChoiceField(
+                                spec = spec,
+                                value = values[spec.key] as? String,
+                                enabled = isAdmin,
+                            ) { values[spec.key] = it }
                         }
                     }
                 }
@@ -875,6 +865,79 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 Text(if (busy) "生成中…" else "生成", fontWeight = FontWeight.SemiBold, color = Color.White)
             }
         }
+    }
+}
+
+/** 下拉类参数：选项少的用胶囊，选项多的（K 采样器等）收成一行，点开底部面板选。 */
+@Composable
+private fun ChoiceField(
+    spec: ParamSpec,
+    value: String?,
+    enabled: Boolean,
+    onChange: (String) -> Unit,
+) {
+    var sheet by remember { mutableStateOf(false) }
+    val current = value.orEmpty().ifBlank { spec.options.firstOrNull().orEmpty() }
+
+    if (!enabled) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                spec.label + " 🔒",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                modifier = Modifier.weight(1f),
+            )
+            Text(current, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+        }
+        return
+    }
+
+    if (spec.options.size <= 4) {
+        Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Spacer(Modifier.height(6.dp))
+        ChipRow(spec.options, current, onSelect = onChange)
+        return
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(MaterialTheme.shapes.medium)
+            .background(Color(0x8CF2F8F4))
+            .clickable { sheet = true }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                spec.label,
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                current,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text("${spec.options.size} 项", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        Spacer(Modifier.width(6.dp))
+        Text("›", color = TextMuted)
+    }
+
+    if (sheet) {
+        OptionSheet(
+            title = spec.label,
+            options = spec.options,
+            selected = current,
+            onSelect = onChange,
+            onDismiss = { sheet = false },
+        )
     }
 }
 

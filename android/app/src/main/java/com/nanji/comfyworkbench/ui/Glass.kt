@@ -19,20 +19,26 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -142,7 +148,7 @@ fun GlassSelectRow(
     }
 }
 
-/** 底部选择面板：选项多时用它，替代下拉菜单（手机上更好点）。 */
+/** 底部选择面板：选项多时用它，替代下拉菜单（手机上更好点）。列表可滚动，几十个选项也不撑破。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OptionSheet(
@@ -153,6 +159,10 @@ fun OptionSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var query by remember { mutableStateOf("") }
+    val visible = remember(options, query) {
+        if (query.isBlank()) options else options.filter { it.contains(query, ignoreCase = true) }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -160,20 +170,50 @@ fun OptionSheet(
         scrimColor = Color(0x99000000),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp)) {
-                Box(Modifier.width(36.dp).height(4.dp).clip(Capsule).background(Color(0x33FFFFFF)))
+                Box(Modifier.width(36.dp).height(4.dp).clip(Capsule).background(Color(0x33000000)))
             }
         },
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
-            Text(title, style = MaterialTheme.typography.titleSmall, color = TextMuted)
-            Spacer(Modifier.height(10.dp))
-            options.forEach { option ->
-                GlassSelectRow(
-                    label = option,
-                    selected = option == selected,
-                    onClick = { onSelect(option); onDismiss() },
+        Column(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(horizontal = 20.dp)) {
+                Text(title, style = MaterialTheme.typography.titleSmall, color = TextMuted, modifier = Modifier.weight(1f))
+                Text("${options.size} 项", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+            }
+            if (options.size > 10) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索选项…") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 )
-                Spacer(Modifier.height(6.dp))
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp),
+            ) {
+                items(visible.size) { index ->
+                    val option = visible[index]
+                    GlassSelectRow(
+                        label = option,
+                        selected = option == selected,
+                        onClick = { onSelect(option); onDismiss() },
+                    )
+                    Spacer(Modifier.height(4.dp))
+                }
+                if (visible.isEmpty()) {
+                    item {
+                        Text(
+                            "没有匹配的选项",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextMuted,
+                            modifier = Modifier.padding(vertical = 16.dp),
+                        )
+                    }
+                }
+                item { Spacer(Modifier.height(20.dp)) }
             }
         }
     }
