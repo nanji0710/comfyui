@@ -53,17 +53,27 @@ private fun statusColor(status: String): Color = when (status) {
     else -> Color(0xFF8A9A92)
 }
 
+private fun clockSuffix(ms: Long): String = if (ms <= 0) "" else " · ${formatClock(ms)} 刷新"
+
 /** 队列：最近 30 条生成任务，有任务在跑时每 2 秒自动刷新。 */
 @Composable
 fun QueueScreen(api: WorkbenchApi) {
     var runs by remember { mutableStateOf<List<QueueRun>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var updatedAt by remember { mutableStateOf(0L) }
     var tick by remember { mutableStateOf(0) }
 
     LaunchedEffect(tick) {
-        runCatching { api.runs(30) }
-            .onSuccess { runs = it; failed = null }
-            .onFailure { failed = it.message; if (runs == null) runs = emptyList() }
+        loading = true
+        try {
+            runCatching { api.runs(30) }
+                .onSuccess { runs = it; failed = null }
+                .onFailure { failed = it.message; if (runs == null) runs = emptyList() }
+            updatedAt = System.currentTimeMillis()
+        } finally {
+            loading = false
+        }
     }
 
     val hasActive = runs?.any { it.status == "queued" || it.status == "running" } == true
@@ -101,12 +111,16 @@ fun QueueScreen(api: WorkbenchApi) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                if (hasActive) "有任务在跑…" else "最近 ${list.size} 条",
+                                when {
+                                    loading -> "刷新中…"
+                                    hasActive -> "有任务在跑…" + clockSuffix(updatedAt)
+                                    else -> "最近 ${list.size} 条" + clockSuffix(updatedAt)
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 modifier = Modifier.weight(1f),
                             )
-                            GlassChip("刷新", false, onClick = { tick += 1 })
+                            RefreshChip(loading, onClick = { tick += 1 })
                         }
                     }
                     items(list, key = { it.id }) { run ->
