@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#111114" />
+  <title>设备确认</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: #111114; color: #ececf1;
+      font: 15px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+      padding: 24px;
+    }
+    .card {
+      width: min(92vw, 360px); padding: 26px 22px; border-radius: 16px;
+      background: #1b1b20; border: 1px solid #2b2b33; text-align: center;
+    }
+    h1 { font-size: 17px; margin: 0 0 8px; }
+    .device { color: #9a9aa6; font-size: 13px; margin-bottom: 18px; word-break: break-all; }
+    .pulse {
+      width: 54px; height: 54px; margin: 0 auto 18px; border-radius: 50%;
+      border: 2px solid #2b2b33; border-top-color: #5b8cff; animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .status { font-size: 14px; color: #c9c9d4; min-height: 22px; }
+    .hint { margin-top: 14px; font-size: 12px; color: #7f7f8c; line-height: 1.6; }
+    .err { color: #ff8080; font-size: 12px; min-height: 18px; margin-top: 8px; }
+    .token { margin-top: 4px; display: flex; gap: 8px; }
+    .token input {
+      flex: 1; min-width: 0; padding: 11px 12px; border: 1px solid #2b2b33; border-radius: 10px;
+      background: #17171b; color: #ececf1; font: inherit; font-size: 16px; outline: none;
+    }
+    .token input:focus { border-color: #5b8cff; }
+    .token button {
+      flex: none; padding: 11px 16px; border: none; border-radius: 10px;
+      background: #5b8cff; color: #fff; font: inherit; font-weight: 600; cursor: pointer;
+    }
+    .token button:disabled { opacity: .6; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="pulse" id="pulse"></div>
+    <h1 id="title">等待电脑确认</h1>
+    <div class="device" id="device">正在识别设备…</div>
+    <div class="status" id="status">已发送连接请求，请在电脑上点「允许」</div>
+    <div class="token" id="token-box" hidden>
+      <input id="token-input" type="text" placeholder="邀请令牌" autocomplete="off" autocapitalize="none" spellcheck="false" />
+      <button id="token-submit" type="button">提交</button>
+    </div>
+    <div class="err" id="token-err"></div>
+    <div class="hint" id="hint">电脑端打开「工作台管理」页面，在「设备授权」里确认这台设备。确认后本页会自动进入。</div>
+  </div>
+  <script src="/workbench/static/pair.js"></script>
+</body>
+</html>

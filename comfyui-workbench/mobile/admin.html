@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>工作台管理</title>
+  <style>
+    :root { color-scheme: dark; --bg:#111114; --card:#1b1b20; --line:#2b2b33; --text:#ececf1; --muted:#9a9aa6; --accent:#5b8cff; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--text); font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 32px 20px 60px; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    .sub { color: var(--muted); font-size: 13px; margin: 0 0 24px; }
+    .card { background: var(--card); border:1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 18px; overflow-x: auto; }
+    .card h2 { font-size: 14px; margin: 0 0 14px; font-weight: 600; }
+    .row { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
+    .row .label { width: 72px; color: var(--muted); flex:none; }
+    .row .val { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
+    button { padding: 7px 12px; border-radius: 8px; border:1px solid var(--line); background:#26262e; color:var(--text); font:inherit; font-size:13px; cursor:pointer; white-space: nowrap; flex: 0 0 auto; }
+    button:hover { background:#30303a; }
+    button.primary { background: var(--accent); border-color: var(--accent); color:#fff; }
+    button.danger { color:#ff8080; }
+    .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
+    .badge.ok { color:#7ee0a5; border-color:#2f5d45; }
+    .badge.bad { color:#ff8f8f; border-color:#5d2f2f; }
+    .err { color:#ff9d9d; font-size:12px; }
+    .mono { font-family: ui-monospace, Consolas, monospace; }
+    tr.detail td { background:#16161a; }
+    ol.params { margin:6px 0 0; padding-left:20px; color:var(--muted); font-size:12.5px; }
+    ol.params .mono { color:#7fb0ff; font-size:11.5px; margin-left:6px; }
+    table { width:100%; border-collapse: collapse; }
+    th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); font-size:13px; }
+    th { color:var(--muted); font-weight:500; }
+    tr:last-child td { border-bottom:none; }
+    .actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap: wrap; }
+    .empty { color:var(--muted); padding:18px 0; text-align:center; }
+    .note { color:var(--muted); font-size:12px; margin-top:10px; }
+    .dev-addr { display:block; color:var(--muted); font-size:11.5px; margin-top:2px; font-family: ui-monospace, Consolas, monospace; }
+    .tip { color:#7fb0ff; font-size:12px; }
+    .perm-cell { min-width: 220px; }
+    .perm-cell .chk { display:inline-flex; align-items:center; gap:6px; margin-bottom:6px; }
+    details.perm summary { cursor:pointer; color:var(--muted); font-size:12px; }
+    details.perm summary:hover { color:var(--text); }
+    .perm-list { display:flex; flex-direction:column; gap:5px; padding:8px 0 2px 2px; }
+    .perm-list label { display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--muted); }
+    .perm-list label.all { color:#7fb0ff; }
+    .perm-cell input[type=checkbox], .perm-list input[type=checkbox] { accent-color: var(--accent); }
+    .perm-cell input[type=checkbox]:disabled { opacity:.45; }
+    .input {
+      flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px;
+      border: 1px solid var(--line); background: #17171b; color: var(--text);
+      font: inherit; font-size: 13px; outline: none;
+    }
+    .input:focus { border-color: var(--accent); }
+    .tok { font-family: ui-monospace, Consolas, monospace; color:#7fb0ff; word-break: break-all; }
+    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 300; }
+    .modal[hidden] { display: none !important; }
+    .modal-card { width: min(92vw, 540px); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; }
+    .modal-card h3 { margin: 0 0 14px; font-size: 14px; }
+    .modal-card .row { margin-bottom: 14px; }
+    a { color: var(--accent); }
+
+    /* ---------------- 手机布局：≤760px 时单列 + 表格拆成卡片 ---------------- */
+    @media (max-width: 760px) {
+      .wrap { padding: 18px 12px 44px; }
+      h1 { font-size: 18px; }
+      .sub { font-size: 12.5px; margin-bottom: 16px; }
+      .card { padding: 14px 13px; border-radius: 12px; overflow: visible; }
+      .card h2 { font-size: 13px; margin-bottom: 12px; }
+      .row { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+      .row .label { width: auto; flex: 0 0 auto; font-size: 12.5px; }
+      .row .val { flex: 1 1 100%; white-space: normal; word-break: break-all; font-size: 12px; }
+      .row > .input { flex: 1 1 100%; }
+      button { min-height: 38px; padding: 8px 14px; border-radius: 9px; }
+      .input { font-size: 16px; padding: 10px 12px; min-height: 42px; }
+      .note { font-size: 11.5px; }
+      .actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
+      .perm-cell { min-width: 0; }
+      .perm-list { max-height: 220px; overflow: auto; }
+      .modal-card { width: 94vw; padding: 16px 14px; }
+
+      table, tbody { display: block; }
+      thead { display: none; }
+      tr {
+        display: block;
+        margin-bottom: 10px;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        background: #17171b;
+      }
+      tr:last-child { margin-bottom: 0; }
+      td {
+        display: grid;
+        grid-template-columns: 72px minmax(0, 1fr);
+        gap: 10px;
+        align-items: start;
+        padding: 5px 0;
+        border: none;
+        font-size: 13px;
+      }
+      td::before {
+        content: attr(data-label);
+        color: var(--muted);
+        font-size: 12px;
+        line-height: 1.55;
+      }
+      td.actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        justify-content: flex-start;
+        padding-top: 8px;
+      }
+      td.actions::before,
+      tr.detail td::before { content: none; }
+      tr.detail td { display: block; }
+      tr.detail { background: #141418; }
+      td > * { grid-column: 2; max-width: 100%; justify-self: start; }
+      /* 折叠面板/列表要占满值列，别 shrink 成一条 */
+      td details.perm { width: 100%; }
+      td details.perm summary { margin-bottom: 4px; }
+      .perm-list { padding-left: 0; }
+      .perm-list label { padding: 3px 0; }
+      /* 按钮不参与收缩，放不下就整颗换行，文字永远在一行里 */
+      td button, .row button { flex: 0 0 auto; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>工作台管理</h1>
+    <p class="sub">发布一次即可。模板保存在本地数据库里，重启 ComfyUI 不会丢，手机端直接可用。</p>
+
+    <section class="card">
+      <h2>访问地址</h2>
+      <div class="row">
+        <span class="label">局域网</span>
+        <span class="val" id="lan-url">读取中…</span>
+        <button data-copy="lan-url">复制</button>
+        <button data-open="lan-url">打开</button>
+      </div>
+      <div class="row">
+        <span class="label">固定</span>
+        <span class="val" id="ts-url">读取中…</span>
+        <button data-copy="ts-url">复制</button>
+        <button data-open="ts-url">打开</button>
+      </div>
+      <div class="note" id="ts-note" hidden>Tailscale 固定地址：手机装 Tailscale 并登录同一账号后，在任何网络下都能打开。</div>
+      <div class="note" id="token-note"></div>
+    </section>
+
+    <section class="card">
+      <h2>公网试用 <span class="badge" id="remote-badge">关闭</span></h2>
+      <div class="row">
+        <span class="label">线路</span>
+        <select id="remote-provider" class="input">
+          <option value="auto">自动（Cloudflare → localhost.run，地址每次变）</option>
+          <option value="tailscale">Tailscale Funnel（固定地址，推荐）</option>
+          <option value="cloudflare">Cloudflare 临时地址</option>
+          <option value="localhost-run">localhost.run 临时地址</option>
+        </select>
+      </div>
+      <div class="row">
+        <span class="label">公网地址</span>
+        <span class="val" id="remote-url">-</span>
+        <button id="remote-copy" disabled>复制</button>
+        <button id="remote-open" disabled>打开</button>
+      </div>
+      <div class="row">
+        <button class="primary" id="remote-start">开启</button>
+        <button id="remote-stop" disabled>关闭</button>
+        <span class="note" id="remote-note">临时给朋友试用：开启后把地址和口令发给对方。</span>
+      </div>
+      <div class="note" id="remote-fixed" hidden></div>
+      <div class="note err" id="remote-enable" hidden>
+        Funnel 还没开启：<a id="remote-enable-link" href="#" target="_blank" rel="noreferrer">点这里去 Tailscale 后台开启</a>（只需一次），然后回来点「开启」。
+      </div>
+      <p class="note">访客打开后先输邀请令牌（在下面的令牌卡片里建），然后停在「等待电脑确认」——来上面「设备授权」点「允许」。
+        Cloudflare / localhost.run 是免费临时线路：地址会变、可能限流；<b>Tailscale Funnel 是固定地址</b>，重启也不变。</p>
+    </section>
+
+    <section class="card">
+      <h2>运行状态 <span class="badge" id="status-badge">读取中…</span></h2>      <div class="row"><span class="label">队列</span><span class="val" id="status-queue">-</span></div>
+      <div class="row"><span class="label">显卡</span><span class="val" id="status-gpu">-</span></div>
+      <div class="row"><span class="label">CPU</span><span class="val" id="status-cpu">-</span></div>
+      <div class="row"><span class="label">显存</span><span class="val" id="status-vram">-</span></div>
+      <div class="row"><span class="label">内存</span><span class="val" id="status-ram">-</span></div>
+      <div class="row"><span class="label">磁盘</span><span class="val" id="status-disk">-</span></div>
+      <div class="row"><span class="label">Tailscale</span><span class="val" id="status-ts">-</span></div>
+      <div class="row"><span class="label">版本</span><span class="val" id="status-version">-</span></div>
+      <p class="note">每 3 秒自动刷新。生成变慢时先看这里：显存接近满、内存被吃光都会拖慢速度。</p>
+    </section>
+
+    <section class="card">
+      <h2>最近运行 <span class="badge" id="run-count">0</span></h2>
+      <table>
+        <thead>
+          <tr><th style="width:150px">时间</th><th>模板</th><th style="width:82px">状态</th><th style="width:70px">耗时</th><th>备注</th></tr>
+        </thead>
+        <tbody id="run-body"></tbody>
+      </table>
+      <div class="empty" id="run-empty" hidden>还没有运行记录</div>
+      <p class="note">失败的任务会把错误写在这里，不用再去翻 ComfyUI 控制台。</p>
+    </section>
+
+    <section class="card">
+      <h2>模型与空间 <span class="badge" id="model-badge">读取中…</span></h2>
+      <div class="row"><span class="label">模型目录</span><span class="val" id="model-space">-</span></div>
+      <div id="model-missing-box" hidden>
+        <div class="note">以下模板引用的模型文件已经找不到，手机端跑这些模板会直接报错：</div>
+        <table>
+          <thead><tr><th style="width:150px">模板</th><th style="width:110px">参数</th><th>缺失文件</th></tr></thead>
+          <tbody id="model-missing"></tbody>
+        </table>
+      </div>
+      <p class="note">每 30 秒刷新一次。换模型、删 lora 之后先看这里。</p>
+    </section>
+
+    <section class="card">
+      <h2>设备授权 <span class="badge" id="dev-count">0</span></h2>
+      <table>
+        <thead>
+          <tr><th>设备</th><th style="width:90px">状态</th><th style="width:230px">权限</th><th style="width:140px">首次请求</th><th style="width:150px"></th></tr>
+        </thead>
+        <tbody id="dev-body"></tbody>
+      </table>
+      <div class="empty" id="dev-empty" hidden>暂无设备</div>
+      <p class="note">手机第一次打开工作台会出现在这里，名称取自设备型号；点「允许」后，这台设备换浏览器、换网络都不用再授权。<br />
+        勾「管理员」= 能看全部工作流和图片，也能打开这个管理页；普通设备只看得到勾选的工作流、以及这些工作流出的图（新设备默认一个都不给）。电脑本机（127.0.0.1）永远是管理员。</p>
+    </section>
+
+    <section class="card">
+      <h2>公网邀请令牌 <span class="badge" id="tok-count">0</span></h2>
+      <p class="note">当前公网地址：<span class="tok" id="tok-link">未开启</span></p>
+      <div class="row">
+        <span class="label">新建</span>
+        <input id="tok-new" class="input" maxlength="60" placeholder="自定义令牌，比如 zhangsan-2026" autocomplete="off" spellcheck="false" />
+        <input id="tok-label" class="input" maxlength="40" placeholder="备注（给谁用，可空）" />
+        <button class="primary" id="tok-add">添加</button>
+      </div>
+      <div class="row">
+        <span class="label">有效期</span>
+        <input id="tok-expires" class="input" type="datetime-local" />
+        <span class="note">留空 = 永久有效</span>
+      </div>
+      <div class="row">
+        <span class="label">张数</span>
+        <input id="tok-images" class="input" type="number" min="0" max="100000" placeholder="最多生成多少张" />
+        <span class="note">留空 = 不限</span>
+      </div>
+      <div class="row">
+        <button id="tok-clear">清空失效令牌</button>
+        <span class="note" id="tok-hint">令牌和当前这条公网链接绑定：链接一变（重开隧道），旧令牌自动失效。</span>
+      </div>
+      <div class="err" id="tok-err"></div>
+      <table>
+        <thead>
+          <tr><th>令牌</th><th style="width:60px">备注</th><th style="width:104px">状态</th><th style="width:116px">额度</th><th style="width:112px">最近使用</th><th style="width:330px"></th></tr>
+        </thead>
+        <tbody id="tok-body"></tbody>
+      </table>
+      <div class="empty" id="tok-empty" hidden>还没有令牌</div>
+      <p class="note">公网访客要过两道门：<b>先输令牌</b>（对了才会出现在上面的「设备授权」里），<b>再由你在「设备授权」点「允许」</b>。
+        一个令牌只绑一台设备；<b>删掉令牌 = 撤销通过它进来的所有设备</b>（包括被「重置」解绑过的那台），对方立刻不能访问；
+        只是对方清了浏览器数据、想换设备用，才点「重置」（不踢人）。</p>
+    </section>
+
+    <section class="card">
+      <h2>已发布模板 <span class="badge" id="tpl-count">0</span></h2>
+      <table>
+        <thead>
+          <tr><th>模板名</th><th style="width:80px">参数</th><th style="width:170px">更新时间</th><th style="width:210px"></th></tr>
+        </thead>
+        <tbody id="tpl-body"></tbody>
+      </table>
+      <div class="empty" id="tpl-empty" hidden>还没有发布任何模板</div>
+      <p class="note">要新增或修改模板：回到 ComfyUI，打开工作流 → 点「📱 发布到工作台」。</p>
+    </section>
+
+    <section class="card">
+      <h2>备份</h2>
+      <div class="row">
+        <button class="primary" id="backup-export">导出备份</button>
+        <button id="backup-import-btn">导入备份</button>
+        <input type="file" id="backup-import" accept="application/json,.json" hidden />
+        <span class="note" id="backup-note">模板 + 提示词库打包成 JSON（不含图片）。换机器或误删时用它恢复。</span>
+      </div>
+    </section>
+  </div>
+
+  <div class="modal" id="tok-edit" hidden>
+    <div class="modal-card">
+      <h3>改限额</h3>
+      <div class="row">
+        <span class="label">有效期</span>
+        <input id="tok-edit-expires" class="input" type="datetime-local" />
+        <span class="note">留空 = 永久</span>
+      </div>
+      <div class="row">
+        <span class="label">张数</span>
+        <input id="tok-edit-images" class="input" type="number" min="0" max="100000" />
+        <span class="note">留空 = 不限</span>
+      </div>
+      <div class="row" style="justify-content:flex-end;margin-bottom:0">
+        <button id="tok-edit-cancel">取消</button>
+        <button class="primary" id="tok-edit-save">保存</button>
+      </div>
+    </div>
+  </div>
+  <script src="/workbench/static/admin.js"></script>
+</body>
+</html>

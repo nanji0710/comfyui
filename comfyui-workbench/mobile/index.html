@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#111114" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="manifest" href="/workbench/manifest.webmanifest" />
+  <link rel="apple-touch-icon" href="/workbench/icon/180" />
+  <link rel="icon" href="/workbench/icon/192" />
+  <title>工作台</title>
+  <link rel="stylesheet" href="/workbench/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <button id="back" class="icon-btn" hidden aria-label="返回">‹</button>
+    <h1 id="title">工作台</h1>
+    <button id="perf-chip" class="perf-chip" type="button" hidden>--</button>
+  </header>
+
+  <main id="view" class="view"></main>
+
+  <footer id="actionbar" class="actionbar" hidden>
+    <button id="save" class="ghost-btn" title="保存当前参数为默认值">💾</button>
+    <div class="batch" id="batch" role="group" aria-label="生成数量">
+      <button type="button" data-batch="1" class="active">1</button>
+      <button type="button" data-batch="2">2</button>
+      <button type="button" data-batch="4">4</button>
+      <button type="button" data-batch="8">8</button>
+    </div>
+    <button id="generate" class="primary">生成</button>
+  </footer>
+
+  <nav id="tabbar" class="tabbar">
+    <button data-tab="templates" class="active"><span class="tab-icon">🎨</span>生成</button>
+    <button data-tab="gallery"><span class="tab-icon">🖼️</span>图库</button>
+    <button data-tab="admin" id="tab-admin" hidden><span class="tab-icon">⚙️</span>管理</button>
+  </nav>
+
+  <iframe id="admin-frame" title="管理" hidden></iframe>
+
+  <div id="viewer" class="viewer" hidden>
+    <button class="viewer-fav" id="viewer-fav" hidden aria-label="收藏">♡</button>
+    <div class="viewer-scroll" id="viewer-scroll">
+      <img id="viewer-img" alt="" />
+      <div class="viewer-caption" id="viewer-caption" hidden></div>
+    </div>
+    <div class="viewer-actions">
+      <button class="viewer-reuse" id="viewer-reuse" hidden>↻ 用这张的参数再生成</button>
+      <div class="viewer-bar">
+        <a class="viewer-btn primary" id="viewer-save" download>保存原图</a>
+        <button class="viewer-btn" data-close>关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="compare" class="compare" hidden>
+    <div class="cmp-stage">
+      <img class="cmp-img" id="cmp-a" alt="" />
+      <img class="cmp-img cmp-overlay" id="cmp-b" alt="" />
+    </div>
+    <input id="cmp-slider" class="cmp-slider" type="range" min="0" max="100" value="50" aria-label="对比分割线" />
+    <div class="cmp-bar">
+      <button class="viewer-btn" data-close-compare>关闭对比</button>
+    </div>
+  </div>
+
+  <div id="perf-panel" class="perf-panel" hidden>
+    <div class="perf-card">
+      <div class="perf-head">
+        <h2>运行状态</h2>
+        <button class="mini-btn" type="button" data-close-perf>✕</button>
+      </div>
+      <div class="perf-list">
+        <div class="perf-row"><span>显卡</span><b id="perf-gpu">-</b></div>
+        <div class="perf-row"><span>显存</span><b id="perf-vram">-</b></div>
+        <div class="perf-row"><span>内存</span><b id="perf-ram">-</b></div>
+        <div class="perf-row"><span>CPU</span><b id="perf-cpu">-</b></div>
+        <div class="perf-row"><span>队列</span><b id="perf-queue">-</b></div>
+        <div class="perf-row"><span>磁盘</span><b id="perf-disk">-</b></div>
+      </div>
+      <div class="perf-tip">每 4 秒刷新 · 点 ✕ 关闭</div>
+    </div>
+  </div>
+
+  <script>
+    // 装成 App 需要 service worker；只在安全上下文（HTTPS / 127.0.0.1）里能注册
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("/workbench/sw.js", { scope: "/workbench/" }).catch(() => {});
+    }
+  </script>
+  <script src="/workbench/static/app.js"></script>
+</body>
+</html>
