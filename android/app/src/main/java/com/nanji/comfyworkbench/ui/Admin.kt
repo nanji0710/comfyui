@@ -88,6 +88,7 @@ fun AdminRoot(
 
     LaunchedEffect(reload) {
         loading = true
+        error = null
         try {
             runCatching { api.devices() }.onSuccess { devices = it }.onFailure { error = it.message }
             runCatching { api.tokens() }.onSuccess { (list, link) -> tokens = list; inviteLink = link }

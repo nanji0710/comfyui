@@ -12,6 +12,7 @@ import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.colorControls
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.capsule.ContinuousCapsule
@@ -35,25 +36,33 @@ fun ProvidePageBackdrop(backdrop: Backdrop, content: @Composable () -> Unit) {
 fun Modifier.liquidGlass(
     backdrop: Backdrop,
     shape: Shape = ContinuousCapsule,
-    surface: Color = Color(0x1FFFFFFF),
-    blurRadius: Dp = 12.dp,
-    lensRadius: Dp = 26.dp,
+    surface: Color = Color(0x14FFFFFF),
+    blurRadius: Dp = 20.dp,
+    lensRadius: Dp = 32.dp,
 ): Modifier = drawBackdrop(
     backdrop = backdrop,
     shape = { shape },
     effects = {
+        colorControls(brightness = 0.02f, saturation = 1.45f)
         vibrancy()
         blur(blurRadius.toPx())
         lens(lensRadius.toPx(), lensRadius.toPx())
     },
     onDrawSurface = {
-        // 一层很薄的奶白 + 顶部一道高光，模拟玻璃的镜面边缘
+        // 一层很薄的奶白 + 顶部镜面高光 + 底部一点点内反光
         drawRect(surface)
         drawRect(
             brush = Brush.verticalGradient(
-                colors = listOf(Color(0x33FFFFFF), Color(0x00FFFFFF)),
+                colors = listOf(Color(0x3DFFFFFF), Color(0x0FFFFFFF), Color(0x00FFFFFF)),
                 startY = 0f,
-                endY = size.height * 0.55f,
+                endY = size.height * 0.62f,
+            ),
+        )
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(Color(0x00FFFFFF), Color(0x14FFFFFF)),
+                startY = size.height * 0.72f,
+                endY = size.height,
             ),
         )
     },
