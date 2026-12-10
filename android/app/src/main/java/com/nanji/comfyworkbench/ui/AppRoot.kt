@@ -1,4 +1,4 @@
-﻿package com.nanji.comfyworkbench.ui
+package com.nanji.comfyworkbench.ui
 
 import android.content.ContentValues
 import android.os.Environment
@@ -160,7 +160,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         onSave = { url -> baseUrl = url; showSettings = false },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!)
-                    tab == Tab.Templates -> TemplatesScreen(api, onOpen = { id ->
+                    tab == Tab.Templates -> TemplatesScreen(api, settings.baseUrl, isAdmin, onOpen = { id ->
                         scope.launch {
                             runCatching { api.template(id) }
                                 .onSuccess { detail = it }
@@ -322,7 +322,7 @@ private fun EmptyState(title: String, hint: String? = null) {
 /* ───────────────────────── 模板列表 ───────────────────────── */
 
 @Composable
-private fun TemplatesScreen(api: WorkbenchApi, onOpen: (String) -> Unit) {
+private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boolean, onOpen: (String) -> Unit) {
     var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
 
@@ -336,21 +336,36 @@ private fun TemplatesScreen(api: WorkbenchApi, onOpen: (String) -> Unit) {
         items == null -> Loading()
         items!!.isEmpty() -> EmptyState(
             if (failed != null) "读取失败" else "还没有模板",
-            failed ?: "先在电脑上「发布到工作台」",
+            "${failed ?: "先在电脑上「发布到工作台」"}\n服务器：${serverLabel.removePrefix("http://").removePrefix("https://")}",
         )
         else -> LazyColumn(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
+            item {
+                Text(
+                    "${serverLabel.removePrefix("http://").removePrefix("https://")} · " +
+                        "${if (isAdmin) "管理员" else "普通设备"} · ${items!!.size} 个模板",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    modifier = Modifier.padding(bottom = 2.dp),
+                )
+            }
             items(items!!, key = { it.id }) { tpl ->
-                GlassCard(Modifier.fillMaxWidth(), onClick = { onOpen(tpl.id) }) {
-                    Text(tpl.name, style = MaterialTheme.typography.titleMedium)
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
-                    )
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(tpl.name, style = MaterialTheme.typography.titleMedium)
+                            Spacer(Modifier.height(4.dp))
+                            Text(
+                                "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        GlassButton(onClick = { onOpen(tpl.id) }) { Text("打开") }
+                    }
                 }
             }
         }
@@ -833,7 +848,7 @@ private fun SettingsScreen(
             )
         }
         Spacer(Modifier.height(24.dp))
-        Text("工作台 App 0.2 · 仅自己使用，访客请用公网链接", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Text("工作台 App ${com.nanji.comfyworkbench.BuildConfig.VERSION_NAME} · 仅自己使用，访客请用公网链接", style = MaterialTheme.typography.bodySmall, color = TextMuted)
     }
 }
 
