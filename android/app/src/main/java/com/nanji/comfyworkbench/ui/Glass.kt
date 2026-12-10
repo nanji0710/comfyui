@@ -41,9 +41,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 
-private val GlassFill = Color(0xF2262F39)
-private val GlassFillLight = Color(0xF22A3340)
-private val GlassStroke = Color(0x28E0E9F3)
+private val GlassFill = Color(0xF2E9F5EF)
+private val GlassFillLight = Color(0xF7FFFFFF)
+private val GlassStroke = Color(0x33407A62)
 private val Capsule = RoundedCornerShape(50)
 
 /** 胶囊按钮：玻璃底 + 轻微按压缩放，对齐 参考项目 的 LiquidGlassButton。 */
@@ -59,7 +59,7 @@ fun GlassButton(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val scale by animateFloatAsState(if (pressed && enabled) 0.96f else 1f, label = "glass-button")
-    val fill = if (filled) Brush.horizontalGradient(listOf(Color(0xFFA3E5CE), Color(0xFF87CBB4)))
+    val fill = if (filled) Brush.horizontalGradient(listOf(Color(0xFF58C3A2), Color(0xFF3FA98A)))
     else Brush.verticalGradient(listOf(GlassFillLight, GlassFill))
     Row(
         modifier = modifier
@@ -94,7 +94,7 @@ fun GlassChip(
         modifier = modifier
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(Capsule)
-            .background(if (selected) Color(0xFF29463F) else Color(0x99252D37))
+            .background(if (selected) Color(0xFFD7EFE6) else Color(0xB3FFFFFF))
             .border(1.dp, if (selected) AccentSoft.copy(alpha = 0.55f) else GlassStroke, Capsule)
             .clickable(interactionSource = interaction, indication = null) { onClick() }
             .padding(horizontal = 14.dp, vertical = 8.dp),
@@ -123,7 +123,7 @@ fun GlassSelectRow(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
-            .background(if (selected) Color(0xFF29463F) else Color(0x66252D37))
+            .background(if (selected) Color(0xFFD7EFE6) else Color(0x80FFFFFF))
             .clickable { onClick() }
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -154,7 +154,7 @@ fun OptionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFF252D37),
+        containerColor = Color(0xFFFFFFFF),
         scrimColor = Color(0x99000000),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 6.dp)) {
@@ -201,7 +201,7 @@ fun GlassBottomBar(
                 modifier = Modifier
                     .weight(1f)
                     .clip(Capsule)
-                    .background(if (selected) Color(0xFF29463F) else Color.Transparent)
+                    .background(if (selected) Color(0xFFD7EFE6) else Color.Transparent)
                     .clickable { onSelect(index) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,

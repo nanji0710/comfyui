@@ -1,4 +1,4 @@
-package com.nanji.comfyworkbench.data
+﻿package com.nanji.comfyworkbench.data
 
 import android.content.Context
 import android.content.SharedPreferences
