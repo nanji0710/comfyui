@@ -1,54 +1,58 @@
-﻿package com.nanji.comfyworkbench.ui
+package com.nanji.comfyworkbench.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val Indigo = Color(0xFF87CBB4)
-private val IndigoLight = Color(0xFFA3E5CE)
-private val Violet = Color(0xFF77B8A3)
-private val Bg = Color(0xFF1D232B)
-private val Surface = Color(0xFF252D37)
-private val Glass = Color(0xFF303A46)
-private val TextPrimary = Color(0xFFE8EEF4)
-private val Muted = Color(0xFFB8C4D1)
-private val Ok = Color(0xFF87CBB4)
-private val Warn = Color(0xFFDFC08A)
-private val Danger = Color(0xFFF1AB9D)
+/* 浅薄荷绿：参考 comfy-suishen 的浅色档，把蓝灰换成薄荷底 */
+private val Mint = Color(0xFF3FA98A)
+private val MintDeep = Color(0xFF2F8A70)
+private val MintLight = Color(0xFF6FD0B0)
+private val Bg = Color(0xFFF1F8F4)
+private val SurfaceWhite = Color(0xFFFFFFFF)
+private val SurfaceSoft = Color(0xFFE4F1EA)
+private val TextPrimary = Color(0xFF23342C)
+private val Muted = Color(0xFF5E7569)
+private val Ok = Color(0xFF2F9E77)
+private val Warn = Color(0xFFB07A2A)
+private val Danger = Color(0xFFC0503E)
 
-val AccentLight = IndigoLight
-val AccentSoft = Indigo
+val AccentLight = MintDeep
+val AccentSoft = Mint
 val TextMuted = Muted
 val StatusOk = Ok
 val StatusWarn = Warn
 val StatusDanger = Danger
 
-private val Colors = darkColorScheme(
-    primary = Indigo,
-    onPrimary = Color(0xFF152D26),
-    primaryContainer = Color(0xFF29463F),
-    onPrimaryContainer = IndigoLight,
-    secondary = Violet,
-    onSecondary = Color(0xFF152D26),
+private val Colors = lightColorScheme(
+    primary = Mint,
+    onPrimary = Color.White,
+    primaryContainer = SurfaceSoft,
+    onPrimaryContainer = MintDeep,
+    secondary = MintLight,
+    onSecondary = Color.White,
     background = Bg,
     onBackground = TextPrimary,
-    surface = Surface,
+    surface = SurfaceWhite,
     onSurface = TextPrimary,
-    surfaceVariant = Glass,
+    surfaceVariant = SurfaceSoft,
     onSurfaceVariant = Muted,
-    outline = Color(0x30BFCCD9),
-    outlineVariant = Color(0x1CBFCCD9),
+    outline = Color(0x33407A62),
+    outlineVariant = Color(0x1F407A62),
     error = Danger,
-    onError = Color(0xFF2A1310),
+    onError = Color.White,
 )
 
 private val Shapes = Shapes(
@@ -62,12 +66,16 @@ private val Shapes = Shapes(
 @Composable
 fun WorkbenchTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = Colors, shapes = Shapes) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(Color(0xFF232B35), Bg)))
-        ) {
-            content()
+        Surface(color = Color.Transparent, contentColor = TextPrimary) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFFF7FCF9), Bg)))
+            ) {
+                CompositionLocalProvider(LocalContentColor provides TextPrimary) {
+                    content()
+                }
+            }
         }
     }
 }
