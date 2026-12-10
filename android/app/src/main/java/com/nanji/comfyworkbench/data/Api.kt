@@ -54,10 +54,13 @@ data class RunInfo(
 
 data class GalleryRun(
     val id: String,
+    val templateId: String,
     val templateName: String,
     val createdAt: Double,
     val images: List<ImageRef>,
     val prompt: String,
+    val negative: String,
+    val params: Map<String, Any?>,
 )
 
 /** 队列页一行：一次生成任务（/api/runs）。 */
@@ -240,12 +243,18 @@ class WorkbenchApi(private val settings: Settings) {
         (0 until runs.length()).map { i ->
             val run = runs.getJSONObject(i)
             val images = run.optJSONArray("images")?.let { arr -> (0 until arr.length()).map { k -> parseImage(arr.getJSONObject(k)) } } ?: emptyList()
+            val paramsJson = run.optJSONObject("params")
             GalleryRun(
                 id = run.optString("id"),
+                templateId = run.text("template_id"),
                 templateName = run.optString("template_name"),
                 createdAt = run.optDouble("created_at", 0.0),
                 images = images,
-                prompt = run.optString("prompt"),
+                prompt = run.text("prompt"),
+                negative = run.text("negative"),
+                params = paramsJson?.let { obj ->
+                    buildMap { obj.keys().forEach { key -> put(key, obj.opt(key)) } }
+                } ?: emptyMap(),
             )
         }
     }
