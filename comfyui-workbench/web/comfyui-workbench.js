@@ -1,4 +1,4 @@
-import { app } from "../../scripts/app.js";
+﻿import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const AUTO_CHECK = /^(text|prompt|positive|negative|seed|width|height|batch_size|image)$/i;
@@ -127,7 +127,7 @@ function injectStyles() {
   style.id = "wb-style";
   style.textContent = `
     #wb-overlay{position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px}
-    #wb-panel{width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;background:#1b1b20;border:1px solid #32323c;border-radius:14px;color:#e8e8ee;font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-shadow:0 18px 60px rgba(0,0,0,.55)}
+    #wb-panel{width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;background:rgba(26,26,38,.94);border:1px solid rgba(255,255,255,.08);border-radius:14px;color:#e8e8ee;font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-shadow:0 18px 60px rgba(0,0,0,.55)}
     #wb-panel header{padding:16px 18px 12px;border-bottom:1px solid #2b2b33}
     #wb-panel header h2{margin:0;font-size:15px;font-weight:600}
     #wb-panel header p{margin:4px 0 0;font-size:12px;color:#9a9aa6}
@@ -150,7 +150,7 @@ function injectStyles() {
     #wb-panel footer{display:flex;justify-content:flex-end;gap:10px;padding:12px 18px;border-top:1px solid #2b2b33}
     #wb-panel footer button{padding:8px 16px;border-radius:9px;font:inherit;cursor:pointer}
     #wb-cancel{background:#26262e;border:1px solid #33333d;color:#c9c9d4}
-    #wb-ok{background:#5b8cff;border:none;color:#fff;font-weight:600}
+    #wb-ok{background:linear-gradient(180deg,#93a0ff,#7b8cff);border:none;color:#0b1020;font-weight:700}
     #wb-ok:disabled{opacity:.5;cursor:default}
     .wb-empty{padding:24px 10px;text-align:center;color:#8a8a96}
   `;
@@ -580,8 +580,8 @@ function createFloatingButton(id, text, top, handler) {
     cursor: "pointer",
     boxShadow: "0 2px 10px rgba(0,0,0,.35)",
   });
-  button.addEventListener("mouseenter", () => (button.style.background = "rgba(60,60,70,.95)"));
-  button.addEventListener("mouseleave", () => (button.style.background = "rgba(35,35,40,.92)"));
+  button.addEventListener("mouseenter", () => (button.style.background = "rgba(40,40,58,.95)"));
+  button.addEventListener("mouseleave", () => (button.style.background = "rgba(22,22,32,.92)"));
   button.addEventListener("click", handler);
   document.body.appendChild(button);
 }
