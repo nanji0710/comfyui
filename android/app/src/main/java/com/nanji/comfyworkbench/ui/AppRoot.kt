@@ -20,15 +20,19 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -69,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -207,7 +212,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         }
                     })
                     tab == Tab.Gallery -> GalleryScreen(api)
-                    tab == Tab.Queue -> QueueScreen(api)
+                    tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
                     else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
                 }
             }
@@ -215,22 +220,26 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         }
 
         ProvidePageBackdrop(pageBackdrop) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                GlassBottomBar(
-                    items = tabs.map { it.icon to it.label },
-                    selectedIndex = if (detail == null && !showSettings) index else -1,
-                    onSelect = { i ->
-                        tab = tabs[i]
-                        detail = null
-                        showSettings = false
-                    },
-                )
+            // 键盘弹出时收起底栏：否则它会被顶到键盘上面，挡住输入区
+            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+            if (!imeVisible) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                ) {
+                    GlassBottomBar(
+                        items = tabs.map { it.icon to it.label },
+                        selectedIndex = if (detail == null && !showSettings) index else -1,
+                        onSelect = { i ->
+                            tab = tabs[i]
+                            detail = null
+                            showSettings = false
+                        },
+                    )
+                }
             }
         }
     }
@@ -255,84 +264,134 @@ private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> U
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    Column(Modifier.fillMaxSize().padding(24.dp), verticalArrangement = Arrangement.Center) {
-        Text("连接工作台", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "手机连上 Tailscale 后直接点「配对」即可；\n家里局域网需要填访问口令。",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextMuted,
-        )
-        Spacer(Modifier.height(20.dp))
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("服务器地址") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(10.dp))
-        OutlinedTextField(
-            value = token,
-            onValueChange = { token = it },
-            label = { Text("访问口令（Tailscale 可留空）") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Spacer(Modifier.height(16.dp))
-        Button(
-            onClick = {
-                busy = true
-                status = null
-                settings.accessToken = token
-                settings.baseUrl = url
-                scope.launch {
-                    try {
-                        var state = api.pair(token.ifBlank { null })
-                        while (true) {
-                            when {
-                                state.approved -> {
-                                    status = "已授权，正在进入…"
-                                    onDone()
-                                    return@launch
-                                }
-                                state.blocked != null -> {
-                                    status = state.blocked
-                                    return@launch
-                                }
-                                state.needToken -> {
-                                    status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
-                                    return@launch
-                                }
-                                else -> status = "已发送配对请求，请在电脑上点「允许」…"
-                            }
-                            delay(2000)
-                            state = api.pair()
-                        }
-                    } catch (e: ApiException) {
-                        status = if (e.code == 401) "口令不对，或需要先在管理页设置访问口令" else e.message
-                    } catch (e: Exception) {
-                        status = e.message
-                    } finally {
-                        busy = false
-                    }
-                }
+    Box(
+        Modifier
+            .fillMaxSize()
+            .drawBehind {
+                drawRect(
+                    Brush.verticalGradient(
+                        listOf(Color(0xFFFAFDFB), Color(0xFFE9F6F0), Color(0xFFD7EFE4)),
+                    )
+                )
+                val center = Offset(size.width * 0.18f, size.height * 0.82f)
+                val radius = size.width
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        listOf(Color(0x668FE3C8), Color(0x008FE3C8)),
+                        center = center,
+                        radius = radius,
+                    ),
+                    radius = radius,
+                    center = center,
+                )
             },
-            modifier = Modifier.fillMaxWidth().height(50.dp),
-            enabled = !busy,
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 24.dp),
         ) {
-            Text(if (busy) "连接中…" else "配对 / 连接", fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(64.dp))
+            Box(
+                Modifier
+                    .width(56.dp)
+                    .height(56.dp)
+                    .clip(CircleShape)
+                    .background(Brush.linearGradient(listOf(Color(0xFF8FE3C8), Color(0xFF2F917A)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("工", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.height(16.dp))
+            Text("连接工作台", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "手机连上 Tailscale 后直接点「连接」即可；\n家里局域网需要填访问口令。",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(22.dp))
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = { Text("服务器地址") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it },
+                label = { Text("访问口令（Tailscale 可留空）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(18.dp))
+            GlassButton(
+                onClick = {
+                    val normalized = url.trim().trimEnd('/').let {
+                        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                    }
+                    url = normalized
+                    busy = true
+                    status = null
+                    settings.accessToken = token
+                    settings.baseUrl = normalized
+                    scope.launch {
+                        try {
+                            var state = api.pair(token.ifBlank { null })
+                            while (true) {
+                                when {
+                                    state.approved -> {
+                                        status = "已授权，正在进入…"
+                                        onDone()
+                                        return@launch
+                                    }
+                                    state.blocked != null -> {
+                                        status = state.blocked
+                                        return@launch
+                                    }
+                                    state.needToken -> {
+                                        status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
+                                        return@launch
+                                    }
+                                    else -> status = "已发送配对请求，请在电脑上点「允许」…"
+                                }
+                                delay(2000)
+                                state = api.pair()
+                            }
+                        } catch (e: ApiException) {
+                            status = if (e.code == 401) "口令不对，或需要先在管理页设置访问口令" else e.message
+                        } catch (e: Exception) {
+                            status = "连不上 $normalized：${e.message}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy,
+                filled = true,
+                contentPadding = PaddingValues(vertical = 14.dp),
+            ) {
+                Text(if (busy) "连接中…" else "配对 / 连接", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+            status?.let {
+                Spacer(Modifier.height(14.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = StatusWarn)
+            }
+            Spacer(Modifier.height(22.dp))
+            Text(
+                "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址（如 192.168.x.x:8189）。",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(40.dp))
         }
-        status?.let {
-            Spacer(Modifier.height(14.dp))
-            Text(it, style = MaterialTheme.typography.bodySmall, color = StatusWarn)
-        }
-        Spacer(Modifier.height(20.dp))
-        Text(
-            "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址。",
-            style = MaterialTheme.typography.bodySmall,
-            color = TextMuted,
-        )
     }
 }
 
@@ -606,6 +665,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     var error by remember { mutableStateOf<String?>(null) }
     var run by remember { mutableStateOf<RunInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var currentRunId by remember { mutableStateOf<String?>(null) }
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
     var library by remember { mutableStateOf<List<PromptItem>>(emptyList()) }
@@ -621,6 +681,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
             values[spec.key] = when (spec.type) {
                 "number" -> spec.default ?: 0
                 "bool" -> spec.default ?: false
+                "select" -> (spec.default as? String)?.takeIf { it.isNotBlank() }
+                    ?: spec.options.firstOrNull().orEmpty()
                 else -> spec.default ?: ""
             }
         }
@@ -635,8 +697,18 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     val extras = template.params.filter { it.type != "text" && it.type != "select" }
 
     Column(Modifier.fillMaxSize()) {
+        val listState = rememberLazyListState()
+        // 生成一开始/结束时自动滚到底部的结果卡，避免“点了没反应”
+        LaunchedEffect(run?.id, run?.status) {
+            if (run != null) {
+                runCatching {
+                    listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+                }
+            }
+        }
         LazyColumn(
-            Modifier.weight(1f),
+            modifier = Modifier.weight(1f),
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -646,7 +718,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         Column(Modifier.weight(1f)) {
                             Text(template.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${template.params.size} 个参数" + (template.source?.let { " · $it" } ?: ""),
+                                "${template.params.size} 个参数",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextMuted,
                                 maxLines = 1,
@@ -704,16 +776,37 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                 }
                             }
                             Spacer(Modifier.height(6.dp))
-                            if (library.isEmpty()) {
-                                Text("还没有收藏的提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            val mine = library.filter { it.template.isBlank() || it.template == template.name }
+                            if (mine.isEmpty()) {
+                                Text(
+                                    "这个工作流还没有收藏的提示词（输了字点「存起来」）",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                )
                             } else {
+                                var showAll by remember { mutableStateOf(false) }
                                 ChipRow(
-                                    options = library.map { it.title },
+                                    options = mine.take(6).map { it.title },
                                     selected = null,
                                     onSelect = { title ->
-                                        library.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
+                                        mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
                                     },
                                 )
+                                if (mine.size > 6) {
+                                    Spacer(Modifier.height(8.dp))
+                                    GlassChip("全部 ${mine.size} 条", false, onClick = { showAll = true })
+                                }
+                                if (showAll) {
+                                    OptionSheet(
+                                        title = "提示词库",
+                                        options = mine.map { it.title },
+                                        selected = null,
+                                        onSelect = { title ->
+                                            mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
+                                        },
+                                        onDismiss = { showAll = false },
+                                    )
+                                }
                             }
                         }
                     }
@@ -776,6 +869,18 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 }
             }
 
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Text("一次生成几张", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(1, 2, 4, 8).forEach { option ->
+                            GlassChip(option.toString(), batch == option, onClick = { batch = option })
+                        }
+                    }
+                }
+            }
+
             error?.let {
                 item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) }
             }
@@ -831,13 +936,13 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 .padding(bottom = 96.dp)
                 .navigationBarsPadding(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text("张数", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-            listOf(1, 2, 4, 8).forEach { option ->
-                GlassChip(option.toString(), batch == option, onClick = { batch = option })
+            if (busy) {
+                GlassChip("取消", false) {
+                    scope.launch { runCatching { currentRunId?.let { api.cancel(it) } } }
+                }
             }
-            Spacer(Modifier.weight(1f))
             GlassButton(
                 onClick = {
                     if (!busy) {
@@ -847,6 +952,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         scope.launch {
                             try {
                                 val id = api.generate(template.id, values.toMap(), batch)
+                                currentRunId = id
                                 while (true) {
                                     val info = api.run(id)
                                     run = info
@@ -861,11 +967,18 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         }
                     }
                 },
+                modifier = Modifier.weight(1f),
                 enabled = !busy,
                 filled = true,
-                contentPadding = PaddingValues(horizontal = 30.dp, vertical = 13.dp),
+                contentPadding = PaddingValues(vertical = 14.dp),
             ) {
-                Text(if (busy) "生成中…" else "生成", fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text(
+                    if (busy) "生成中…" else if (batch > 1) "生成 $batch 张" else "生成",
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }
@@ -895,7 +1008,9 @@ private fun ChoiceField(
         return
     }
 
-    if (spec.options.size <= 4) {
+    // 选项少且字都不长（flow / euler 这种）才铺胶囊；模型文件名那种长选项一律收成一行
+    val shortOptions = spec.options.size <= 4 && spec.options.sumOf { it.length } <= 26
+    if (shortOptions) {
         Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
         Spacer(Modifier.height(6.dp))
         ChipRow(spec.options, current, onSelect = onChange)
@@ -1078,12 +1193,22 @@ private fun GalleryScreen(api: WorkbenchApi) {
     var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
     var viewer by remember { mutableStateOf<GalleryItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var updatedAt by remember { mutableStateOf(0L) }
+    var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    LaunchedEffect(Unit) {
-        runCatching { api.gallery() }.onSuccess { runs = it }.onFailure { runs = emptyList() }
-        runCatching { api.favorites() }.onSuccess { favorites = it }
+    LaunchedEffect(reload) {
+        loading = true
+        try {
+            runCatching { api.gallery() }.onSuccess { runs = it }
+                .onFailure { if (runs == null) runs = emptyList() }
+            runCatching { api.favorites() }.onSuccess { favorites = it }
+            updatedAt = System.currentTimeMillis()
+        } finally {
+            loading = false
+        }
     }
 
     val groups = remember(runs) {
@@ -1092,16 +1217,41 @@ private fun GalleryScreen(api: WorkbenchApi) {
             .groupBy { dayLabel(it.run.createdAt) }
             .map { (day, items) -> DayGroup(day, items) }
     }
+    val total = remember(runs) { runs.orEmpty().sumOf { it.images.size } }
 
     when {
         runs == null -> Loading()
-        groups.isEmpty() -> EmptyState("图库还是空的", "生成成功的图会出现在这里")
+        groups.isEmpty() -> Column(
+            Modifier.fillMaxSize().padding(24.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text("图库还是空的", color = TextMuted)
+            Spacer(Modifier.height(6.dp))
+            Text("生成成功的图会出现在这里", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Spacer(Modifier.height(14.dp))
+            RefreshChip(loading, onClick = { reload += 1 })
+        }
         else -> LazyVerticalGrid(
             columns = GridCells.Fixed(3),
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 128.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-head") {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        buildString {
+                            append(if (loading) "刷新中…" else "共 $total 张")
+                            if (updatedAt > 0 && !loading) append(" · ${formatClock(updatedAt)} 刷新")
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        modifier = Modifier.weight(1f),
+                    )
+                    RefreshChip(loading, onClick = { reload += 1 })
+                }
+            }
             groups.forEach { group ->
                 item(span = { GridItemSpan(maxLineSpan) }, key = "day-${group.day}") {
                     Text(
@@ -1236,7 +1386,11 @@ private fun GalleryScreen(api: WorkbenchApi) {
                 }
                 (note ?: toast)?.let {
                     Spacer(Modifier.height(6.dp))
-                    Text(it, style = MaterialTheme.typography.bodySmall, color = StatusOk)
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (it.contains("失败") || it.contains("连不上")) StatusDanger else StatusOk,
+                    )
                 }
             }
         }
@@ -1259,71 +1413,6 @@ private fun saveImageToGallery(context: android.content.Context, bytes: ByteArra
     resolver.update(uri, values, null, null)
 }
 
-/* ───────────────────────── 管理（P1 只读） ───────────────────────── */
-
-@Composable
-private fun AdminScreen(api: WorkbenchApi) {
-    var status by remember { mutableStateOf<JSONObject?>(null) }
-    var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    LaunchedEffect(Unit) {
-        runCatching { api.status() }.onSuccess { status = it }.onFailure { error = it.message }
-        runCatching { api.devices() }.onSuccess { devices = it }.onFailure { error = it.message }
-    }
-
-    LazyColumn(
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Text("运行状态", style = MaterialTheme.typography.titleSmall)
-                Spacer(Modifier.height(8.dp))
-                val queue = status?.optJSONObject("queue")
-                val system = status?.optJSONObject("system")
-                StatusRow("队列", "${queue?.optInt("running") ?: 0} 运行 / ${queue?.optInt("pending") ?: 0} 排队")
-                StatusRow("显卡", system?.optString("device")?.takeIf { it.isNotBlank() } ?: "-")
-                StatusRow("CPU", status?.optJSONArray("load")?.optDouble(0)?.let { "${it.toInt()}%" } ?: "-")
-            }
-        }
-        item { Text("设备授权", style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 6.dp)) }
-        if (devices.isEmpty()) {
-            item { Text("暂无设备", color = TextMuted, style = MaterialTheme.typography.bodySmall) }
-        } else {
-            items(devices, key = { it.id }) { device ->
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(device.name, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                listOfNotNull(device.addr.takeIf { it.isNotBlank() }, if (device.admin) "管理员" else null).joinToString(" · "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                            )
-                        }
-                        Text(
-                            if (device.status == "approved") "已授权" else "待确认",
-                            color = if (device.status == "approved") StatusOk else StatusWarn,
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                    }
-                }
-            }
-        }
-        item { Text("批准/撤销、令牌、公网、备份在 P3 接入", color = TextMuted, style = MaterialTheme.typography.bodySmall) }
-        error?.let { item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) } }
-    }
-}
-
-@Composable
-private fun StatusRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, color = TextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-        Text(value, style = MaterialTheme.typography.bodySmall)
-    }
-}
-
 /* ───────────────────────── 设置 ───────────────────────── */
 
 @Composable
@@ -1339,7 +1428,13 @@ private fun SettingsScreen(
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .imePadding()
+            .padding(16.dp),
+    ) {
         OutlinedTextField(
             value = url,
             onValueChange = { url = it },
@@ -1362,27 +1457,32 @@ private fun SettingsScreen(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassButton(
                 onClick = {
+                    val normalized = url.trim().trimEnd('/').let {
+                        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
+                    }
+                    url = normalized
                     busy = true
                     result = null
                     settings.accessToken = token
-                    settings.baseUrl = url
-                    onSave(url.trim())
+                    settings.baseUrl = normalized
+                    onSave(normalized)
                     scope.launch {
                         val ok = runCatching { api.health() }.getOrDefault(false)
                         val me = runCatching { api.me() }.getOrNull()
                         result = if (ok && me != null) {
                             "连接成功" + if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
                         } else {
-                            "连不上：检查 Tailscale、口令或 ComfyUI 是否在运行"
+                            "连不上 $normalized：检查 Tailscale、口令或 ComfyUI 是否在运行"
                         }
                         busy = false
                     }
                 },
                 enabled = !busy,
-            ) { Text(if (busy) "测试中…" else "保存并测试") }
+                filled = true,
+            ) { Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold) }
             Text(
                 "保存后按左上角 ← 回管理页",
                 style = MaterialTheme.typography.bodySmall,

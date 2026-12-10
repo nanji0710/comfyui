@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,6 +51,7 @@ import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.TokenInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 /** 管理页：单页分组 + 行右侧实时摘要 + 就地展开的设备/令牌卡。 */
 @Composable
@@ -72,7 +74,7 @@ fun AdminRoot(
     var updatedAt by remember { mutableStateOf(0L) }
     var reload by remember { mutableStateOf(0) }
 
-    var openDevices by remember { mutableStateOf(true) }
+    var openDevices by remember { mutableStateOf(false) }
     var openTokens by remember { mutableStateOf(false) }
     var openRemote by remember { mutableStateOf(false) }
     var openTemplates by remember { mutableStateOf(false) }
@@ -81,6 +83,7 @@ fun AdminRoot(
     var rename by remember { mutableStateOf<TemplateInfo?>(null) }
     var renameText by remember { mutableStateOf("") }
     var creatingToken by remember { mutableStateOf(false) }
+    var confirm by remember { mutableStateOf<PendingConfirm?>(null) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
@@ -111,7 +114,13 @@ fun AdminRoot(
 
     val pending = devices.count { it.status == "pending" }
     val running = runs.count { it.status == "running" || it.status == "queued" }
-    val remaining = tokens.sumOf { t -> (t.quota ?: 0) - t.used }.coerceAtLeast(0)
+    val limitedTokens = tokens.filter { it.quota != null }
+    val remaining = limitedTokens.sumOf { (it.quota ?: 0) - it.used }.coerceAtLeast(0)
+    val tokenSummary = when {
+        tokens.isEmpty() -> "还没有"
+        limitedTokens.isEmpty() -> "${tokens.size} 个 · 不限张数"
+        else -> "${tokens.size} 个 · 剩 $remaining 张"
+    }
     val remoteOn = remote?.status == "running"
 
     LazyColumn(
@@ -151,7 +160,13 @@ fun AdminRoot(
                     device = d,
                     onApprove = { act { api.deviceAction(d.id, "approve") } },
                     onReject = { act { api.deviceAction(d.id, "reject") } },
-                    onRevoke = { act { api.deleteDevice(d.id) } },
+                    onRevoke = {
+                        confirm = PendingConfirm(
+                            title = "撤销这台设备？",
+                            message = "「${d.name}」撤销后要重新配对才能访问工作台，它绑定的邀请令牌也会松开。",
+                            confirmLabel = "撤销",
+                        ) { act { api.deleteDevice(d.id) } }
+                    },
                     onToggleAdmin = { act { api.updateDevice(d.id, admin = !d.admin) } },
                     onPickTemplates = { picking = d },
                 )
@@ -165,7 +180,7 @@ fun AdminRoot(
             AdminRow(
                 icon = "🎟️",
                 title = "邀请令牌",
-                summary = "${tokens.size} 个 · 剩 $remaining 张",
+                summary = tokenSummary,
                 expanded = openTokens,
                 onClick = { openTokens = !openTokens },
             )
@@ -190,7 +205,13 @@ fun AdminRoot(
                     inviteLink = inviteLink,
                     onReset = { act { api.resetToken(t.id) } },
                     onClear = { act { api.clearTokenUsage(t.id) } },
-                    onDelete = { act { api.deleteToken(t.id) } },
+                    onDelete = {
+                        confirm = PendingConfirm(
+                            title = "删除令牌？",
+                            message = "「${t.label.ifBlank { t.token }}」删除后，用它领用的设备会被一起撤销，对方要重新邀请。",
+                            confirmLabel = "删除",
+                        ) { act { api.deleteToken(t.id) } }
+                    },
                 )
             }
             if (tokens.isEmpty()) item { HintRow("还没有令牌：公网试用要靠它邀请别人。") }
@@ -252,7 +273,13 @@ fun AdminRoot(
                         }
                         GlassChip("重命名", false) { rename = tpl; renameText = tpl.name }
                         Spacer(Modifier.width(6.dp))
-                        GlassChip("删除", false) { act { api.deleteTemplate(tpl.id) } }
+                        GlassChip("删除", false) {
+                            confirm = PendingConfirm(
+                                title = "删除这个工作流？",
+                                message = "「${tpl.name}」会从工作台下线（PC 上的 ComfyUI 原文件不动），已生成的图还在图库。",
+                                confirmLabel = "删除",
+                            ) { act { api.deleteTemplate(tpl.id) } }
+                        }
                     }
                 }
             }
@@ -318,6 +345,7 @@ fun AdminRoot(
 
     if (creatingToken) {
         CreateTokenSheet(
+            linkOpen = inviteLink.isNotBlank(),
             onDismiss = { creatingToken = false },
             onCreate = { token, label, days, images ->
                 creatingToken = false
@@ -342,12 +370,36 @@ fun AdminRoot(
         )
     }
 
-    BackHandler(enabled = picking != null || creatingToken || rename != null) {
+    BackHandler(enabled = picking != null || creatingToken || rename != null || confirm != null) {
         picking = null
         creatingToken = false
         rename = null
+        confirm = null
+    }
+
+    confirm?.let { c ->
+        AlertDialog(
+            onDismissRequest = { confirm = null },
+            title = { Text(c.title) },
+            text = { Text(c.message) },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirm = null
+                    c.action()
+                }) { Text(c.confirmLabel, color = StatusDanger, fontWeight = FontWeight.SemiBold) }
+            },
+            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
+        )
     }
 }
+
+/** 危险操作前的确认（撤销设备 / 删令牌 / 删模板）。 */
+private class PendingConfirm(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val action: () -> Unit,
+)
 
 /* ───────────────────────── 概览卡 ───────────────────────── */
 
@@ -448,7 +500,7 @@ private fun AdminRow(
                 color = if (warn) StatusWarn else TextMuted,
             )
             Spacer(Modifier.width(6.dp))
-            Text(if (expanded) "⌃" else "›", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            Text(if (expanded) "⌄" else "›", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
@@ -506,7 +558,7 @@ private fun DeviceCard(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     listOfNotNull(
-                        device.addr.takeIf { it.isNotBlank() },
+                        device.addr.takeIf { it.isNotBlank() } ?: "局域网/本机",
                         device.templates?.let { "${it.size} 个可见工作流" } ?: "全部工作流",
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
@@ -567,12 +619,20 @@ private fun TokenCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
-                    token.token,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
-                    maxLines = 1,
-                )
+                if (token.label.isNotBlank()) {
+                    Text(
+                        token.token,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 1,
+                    )
+                } else {
+                    Text(
+                        "未填备注",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
             }
             Badge(
                 when {
@@ -638,7 +698,9 @@ private fun RemotePanel(
     onStart: (String) -> Unit,
     onStop: () -> Unit,
 ) {
-    var provider by remember { mutableStateOf(info?.provider?.takeIf { it.isNotBlank() } ?: "tailscale") }
+    var provider by remember(info?.provider) {
+        mutableStateOf(info?.provider?.takeIf { it.isNotBlank() } ?: "tailscale")
+    }
     val clipboard = LocalClipboardManager.current
     val status = info?.status.orEmpty()
 
@@ -685,6 +747,7 @@ private fun RemotePanel(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateTokenSheet(
+    linkOpen: Boolean,
     onDismiss: () -> Unit,
     onCreate: (token: String, label: String, days: Int?, images: Int?) -> Unit,
 ) {
@@ -692,6 +755,7 @@ private fun CreateTokenSheet(
     var label by remember { mutableStateOf("") }
     var days by remember { mutableStateOf("") }
     var images by remember { mutableStateOf("") }
+    var localError by remember { mutableStateOf<String?>(null) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     ModalBottomSheet(
@@ -703,8 +767,23 @@ private fun CreateTokenSheet(
             Text("新建邀请令牌", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(4.dp))
             Text("填了有效期/张数才是试用：过期或张数用完会自动停。", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            if (!linkOpen) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    "公网试用还没开：令牌要绑定当前公网地址，先去「公网试用」开一条线路再建。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = StatusWarn,
+                )
+            }
             Spacer(Modifier.height(14.dp))
-            OutlinedTextField(token, { token = it }, label = { Text("令牌") }, placeholder = { Text("留空自动生成") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(
+                token,
+                { token = it; localError = null },
+                label = { Text("令牌（3~60 个字符）") },
+                placeholder = { Text("留空自动生成") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(label, { label = it }, label = { Text("备注（给谁用）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
@@ -726,9 +805,28 @@ private fun CreateTokenSheet(
                     modifier = Modifier.weight(1f),
                 )
             }
+            localError?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+            }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassButton(onClick = { onCreate(token.trim(), label.trim(), days.toIntOrNull(), images.toIntOrNull()) }, filled = true) {
+                GlassButton(
+                    onClick = {
+                        val name = token.trim().ifBlank {
+                            // 后端要求令牌 3~60 字符（不认空），这里补一个随机可读名
+                            "wb" + UUID.randomUUID().toString().replace("-", "").take(6)
+                        }
+                        when {
+                            name.length < 3 -> localError = "令牌至少 3 个字符"
+                            name.length > 60 -> localError = "令牌最多 60 个字符"
+                            name.any { it.isWhitespace() } -> localError = "令牌里不能有空格"
+                            else -> onCreate(name, label.trim(), days.toIntOrNull(), images.toIntOrNull())
+                        }
+                    },
+                    enabled = linkOpen,
+                    filled = true,
+                ) {
                     Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
                 GlassButton(onClick = onDismiss) { Text("取消", color = TextMuted) }
@@ -762,10 +860,12 @@ private fun TemplatePickerSheet(
                 Checkbox(checked = all, onCheckedChange = { onToggleAll(it) })
                 Text("全部（新发布的自动可见）", style = MaterialTheme.typography.bodyMedium)
             }
-            templates.forEach { tpl ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = all || tpl.id in selected, enabled = !all, onCheckedChange = { onToggle(tpl.id) })
-                    Text(tpl.name, style = MaterialTheme.typography.bodyMedium)
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+                items(templates, key = { it.id }) { tpl ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = all || tpl.id in selected, enabled = !all, onCheckedChange = { onToggle(tpl.id) })
+                        Text(tpl.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
             }
             Spacer(Modifier.height(10.dp))
