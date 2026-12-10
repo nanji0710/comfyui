@@ -219,15 +219,15 @@ class WorkbenchApi(private val settings: Settings) {
             val images = item.optJSONArray("images")?.let { arr -> (0 until arr.length()).map { k -> parseImage(arr.getJSONObject(k)) } } ?: emptyList()
             RunItem(
                 index = item.optInt("index", i),
-                status = item.optString("status"),
-                error = item.optString("error").takeIf { it.isNotBlank() },
+                status = item.text("status"),
+                error = item.text("error").takeIf { it.isNotBlank() },
                 images = images,
             )
         }
         RunInfo(
             id = json.optString("id"),
-            templateName = json.optString("template_name"),
-            status = json.optString("status"),
+            templateName = json.text("template_name"),
+            status = json.text("status"),
             items = parsed,
         )
     }

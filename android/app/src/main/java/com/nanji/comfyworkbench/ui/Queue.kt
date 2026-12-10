@@ -24,6 +24,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
@@ -57,12 +59,13 @@ private fun clockSuffix(ms: Long): String = if (ms <= 0) "" else " · ${formatCl
 
 /** 队列：最近 30 条生成任务，有任务在跑时每 2 秒自动刷新。 */
 @Composable
-fun QueueScreen(api: WorkbenchApi) {
+fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
     var runs by remember { mutableStateOf<List<QueueRun>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(0L) }
     var tick by remember { mutableStateOf(0) }
+    val scope = rememberCoroutineScope()
 
     LaunchedEffect(tick) {
         loading = true
@@ -101,6 +104,10 @@ fun QueueScreen(api: WorkbenchApi) {
                             style = MaterialTheme.typography.bodySmall,
                             color = TextMuted,
                         )
+                        Spacer(Modifier.height(14.dp))
+                        GlassButton(onClick = onGoGenerate, filled = true) {
+                            Text("去生成一张", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        }
                     }
                 }
             } else {
@@ -159,7 +166,7 @@ fun QueueScreen(api: WorkbenchApi) {
                                     fontWeight = FontWeight.Medium,
                                 )
                             }
-                            run.error?.let {
+                            run.error?.takeIf { it != statusLabel(run.status) }?.let {
                                 Spacer(Modifier.height(6.dp))
                                 Text(
                                     it,
@@ -168,6 +175,23 @@ fun QueueScreen(api: WorkbenchApi) {
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
+                            }
+                            if (run.status == "queued" || run.status == "running") {
+                                Spacer(Modifier.height(8.dp))
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "还在排队/生成，可以取消",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TextMuted,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    GlassChip("取消", false) {
+                                        scope.launch {
+                                            runCatching { api.cancel(run.id) }
+                                            tick += 1
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
