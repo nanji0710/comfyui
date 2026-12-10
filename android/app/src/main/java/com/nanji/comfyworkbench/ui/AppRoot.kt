@@ -10,6 +10,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -1065,13 +1068,15 @@ private fun ParamField(
 
 /* ───────────────────────── 图库 ───────────────────────── */
 
-private data class DayGroup(val day: String, val images: List<ImageRef>)
+private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
+
+private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
 @Composable
 private fun GalleryScreen(api: WorkbenchApi) {
     var runs by remember { mutableStateOf<List<GalleryRun>?>(null) }
     var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var viewer by remember { mutableStateOf<ImageRef?>(null) }
+    var viewer by remember { mutableStateOf<GalleryItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -1083,9 +1088,9 @@ private fun GalleryScreen(api: WorkbenchApi) {
 
     val groups = remember(runs) {
         runs.orEmpty()
-            .flatMap { run -> run.images.map { it to run.createdAt } }
-            .groupBy { dayLabel(it.second) }
-            .map { (day, pairs) -> DayGroup(day, pairs.map { it.first }) }
+            .flatMap { run -> run.images.map { GalleryItem(it, run) } }
+            .groupBy { dayLabel(it.run.createdAt) }
+            .map { (day, items) -> DayGroup(day, items) }
     }
 
     when {
@@ -1106,41 +1111,81 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
                 }
-                gridItems(group.images, key = { favKey(it) }) { image ->
+                gridItems(group.items, key = { favKey(it.image) }) { item ->
                     AuthedImage(
                         api = api,
-                        image = image,
+                        image = item.image,
                         width = 360,
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(MaterialTheme.shapes.small)
-                            .clickable { viewer = image },
+                            .clickable { toast = null; viewer = item },
                     )
                 }
             }
         }
     }
 
-    viewer?.let { image ->
+    viewer?.let { item ->
+        val image = item.image
+        val run = item.run
         val key = favKey(image)
+        var busy by remember(key) { mutableStateOf(false) }
+        var note by remember(key) { mutableStateOf<String?>(null) }
+
         Dialog(onDismissRequest = { viewer = null }) {
             Column(
-                Modifier.fillMaxWidth().background(Color(0xFFFFFFFF), MaterialTheme.shapes.large).padding(10.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFFFFFFF), MaterialTheme.shapes.large)
+                    .verticalScroll(rememberScrollState())
+                    .padding(12.dp),
             ) {
                 AuthedImage(
                     api = api,
                     image = image,
                     width = 1280,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().aspectRatio(1f),
+                    modifier = Modifier.fillMaxWidth().height(240.dp).clip(MaterialTheme.shapes.medium),
                 )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    run.templateName.ifBlank { "未命名工作流" } + " · " + formatTime(run.createdAt),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+                if (run.prompt.isNotBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    SelectionContainer {
+                        Text(
+                            run.prompt,
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 4,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(8.dp))
+                    Text("这张图没记录提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                }
+                if (run.negative.isNotBlank()) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "负面：${run.negative}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     TextButton(
                         onClick = {
                             scope.launch {
                                 val on = runCatching { api.toggleFavorite(image, key !in favorites) }.getOrDefault(false)
                                 favorites = if (on) favorites + key else favorites - key
-                                toast = if (on) "已收藏" else "已取消收藏"
+                                note = if (on) "已收藏" else "已取消收藏"
                             }
                         },
                     ) { Text(if (key in favorites) "♥ 已收藏" else "♡ 收藏") }
@@ -1150,17 +1195,49 @@ private fun GalleryScreen(api: WorkbenchApi) {
                                 try {
                                     val bytes = api.download(image)
                                     saveImageToGallery(context, bytes, image.filename)
-                                    toast = "已保存到相册"
+                                    note = "已保存到相册"
                                 } catch (e: Exception) {
-                                    toast = "保存失败：${e.message}"
+                                    note = "保存失败：${e.message}"
                                 }
                             }
                         },
                     ) { Text("保存到相册") }
+                }
+                Spacer(Modifier.height(6.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    GlassButton(
+                        onClick = {
+                            if (!busy && run.templateId.isNotBlank()) {
+                                busy = true
+                                note = null
+                                scope.launch {
+                                    try {
+                                        api.generate(run.templateId, run.params, 1)
+                                        note = "已按这条提示词提交 1 张，去「队列」看进度"
+                                    } catch (e: Exception) {
+                                        note = "提交失败：${e.message}"
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        },
+                        enabled = !busy && run.templateId.isNotBlank(),
+                        filled = true,
+                    ) {
+                        Text(
+                            if (busy) "提交中…" else "按这条再来一张",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = { viewer = null }) { Text("关闭") }
                 }
-                toast?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = TextMuted) }
+                (note ?: toast)?.let {
+                    Spacer(Modifier.height(6.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = StatusOk)
+                }
             }
         }
     }
