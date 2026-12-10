@@ -60,6 +60,28 @@ data class GalleryRun(
     val prompt: String,
 )
 
+/** 队列页一行：一次生成任务（/api/runs）。 */
+data class QueueRun(
+    val id: String,
+    val templateName: String,
+    val status: String,
+    val createdAt: Double,
+    val duration: Double?,
+    val imageCount: Int,
+    val error: String?,
+)
+
+/** 提示词库一条：label 为空时用正文前几个字当标题。 */
+data class PromptItem(
+    val id: String,
+    val text: String,
+    val label: String,
+    val template: String,
+) {
+    val title: String
+        get() = label.ifBlank { text.replace("\n", " ").take(14) }
+}
+
 data class Me(val admin: Boolean, val remaining: Int?, val expired: Boolean)
 
 data class DeviceInfo(
@@ -228,8 +250,53 @@ class WorkbenchApi(private val settings: Settings) {
         }
     }
 
-    suspend fun me(): Me = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/me"))
+    suspend fun runs(limit: Int = 30): List<QueueRun> = withContext(Dispatchers.IO) {
+        val json = readJson(open("/workbench/api/runs?limit=$limit"))
+        val list = json.optJSONArray("runs") ?: JSONArray()
+        (0 until list.length()).map { i ->
+            val run = list.getJSONObject(i)
+            QueueRun(
+                id = run.optString("id"),
+                templateName = run.optString("template_name"),
+                status = run.optString("status"),
+                createdAt = run.optDouble("created_at", 0.0),
+                duration = run.optDouble("duration", -1.0).takeIf { it >= 0 },
+                imageCount = run.optInt("image_count", 0),
+                error = run.optString("error").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+    }
+
+    suspend fun prompts(): List<PromptItem> = withContext(Dispatchers.IO) {
+        val json = readJson(open("/workbench/api/prompts"))
+        val list = json.optJSONArray("prompts") ?: JSONArray()
+        (0 until list.length()).map { i ->
+            val item = list.getJSONObject(i)
+            PromptItem(
+                id = item.optString("id"),
+                text = item.text("text"),
+                label = item.text("label"),
+                template = item.text("template"),
+            )
+        }
+    }
+
+    suspend fun savePrompt(text: String, label: String, template: String?) = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("text", text)
+            put("label", label)
+            if (!template.isNullOrBlank()) put("template", template)
+        }
+        readJson(open("/workbench/api/prompts", "POST", body.toString()))
+        Unit
+    }
+
+    suspend fun deletePrompt(id: String) = withContext(Dispatchers.IO) {
+        readJson(open("/workbench/api/prompts/$id", "DELETE"))
+        Unit
+    }
+
+    suspend fun me(): Me = withContext(Dispatchers.IO) {        val json = readJson(open("/workbench/api/me"))
         val limit = json.optJSONObject("limit")
         Me(
             admin = json.optBoolean("admin"),
@@ -286,9 +353,9 @@ class WorkbenchApi(private val settings: Settings) {
             TokenInfo(
                 id = item.optString("id"),
                 token = item.optString("token"),
-                label = item.optString("label"),
-                deviceId = item.optString("device_id").takeIf { it.isNotBlank() },
-                deviceName = item.optString("device_name"),
+                label = item.text("label"),
+                deviceId = item.text("device_id").takeIf { it.isNotBlank() },
+                deviceName = item.text("device_name"),
                 quota = item.optInt("quota", -1).takeIf { it >= 0 },
                 used = item.optInt("used"),
                 expiresAt = item.optDouble("expires_at", 0.0).takeIf { it > 0 },
@@ -297,7 +364,7 @@ class WorkbenchApi(private val settings: Settings) {
                 active = item.optBoolean("active"),
             )
         }
-        tokens to json.optString("link")
+        tokens to json.text("link")
     }
 
     suspend fun createToken(token: String, label: String, days: Int?, images: Int?) = withContext(Dispatchers.IO) {
@@ -429,6 +496,12 @@ class WorkbenchApi(private val settings: Settings) {
         conn.inputStream.use { it.readBytes() }
     }
 
+    /** 加载图片时也要带的身份头：图片接口和 JSON 接口一样要鉴权。 */
+    fun authHeaders(): Map<String, String> = buildMap {
+        if (settings.accessToken.isNotBlank()) put("X-Workbench-Token", settings.accessToken)
+        if (settings.deviceCookie.isNotBlank()) put("Cookie", "wb_device=${settings.deviceCookie}")
+    }
+
     fun imageUrl(image: ImageRef, width: Int? = null): String {
         val query = buildString {
             append("filename=").append(enc(image.filename))
@@ -455,4 +528,8 @@ class WorkbenchApi(private val settings: Settings) {
     )
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+
+    /** JSONObject.optString 对 JSON null 会返回字面量 "null"，这里统一当成空串。 */
+    private fun JSONObject.text(key: String): String =
+        optString(key).takeIf { it.isNotBlank() && it != "null" }.orEmpty()
 }

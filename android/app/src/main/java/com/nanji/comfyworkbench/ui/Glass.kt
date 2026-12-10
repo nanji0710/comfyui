@@ -1,4 +1,4 @@
-﻿package com.nanji.comfyworkbench.ui
+package com.nanji.comfyworkbench.ui
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -178,7 +178,7 @@ fun OptionSheet(
     }
 }
 
-/** 胶囊底栏：对应 参考项目 的 LiquidGlassBottomBar（简化版，无 backdrop 采样）。 */
+/** 胶囊底栏：真有 backdrop 时走液态玻璃（模糊+折射），没有则退化为半透明实色。 */
 @Composable
 fun GlassBottomBar(
     items: List<Pair<String, String>>,
@@ -186,13 +186,18 @@ fun GlassBottomBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val backdrop = LocalPageBackdrop.current
+    val shell = if (backdrop != null) {
+        Modifier
+            .liquidGlass(backdrop, shape = Capsule, surface = Color(0x0FFFFFFF), blurRadius = 22.dp, lensRadius = 34.dp)
+            .border(1.dp, Color(0x47FFFFFF), Capsule)
+    } else {
+        Modifier.background(GlassFillLight).border(1.dp, GlassStroke, Capsule)
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(Capsule)
-            .background(GlassFillLight)
-            .border(1.dp, GlassStroke, Capsule)
+            .then(shell)
             .padding(6.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -202,17 +207,62 @@ fun GlassBottomBar(
                 modifier = Modifier
                     .weight(1f)
                     .clip(Capsule)
-                    .background(if (selected) Color(0xFFD7EFE6) else Color.Transparent)
+                    .background(
+                        if (selected) Brush.verticalGradient(listOf(Color(0xFF4FB492), Color(0xFF3FA98A)))
+                        else Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
+                    )
                     .clickable { onSelect(index) }
                     .padding(vertical = 7.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Text(icon, style = MaterialTheme.typography.titleMedium)
+                Text(
+                    icon,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = if (selected) Color.White else TextMuted,
+                )
                 Text(
                     label,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (selected) AccentLight else TextMuted,
+                    color = if (selected) Color.White else TextMuted,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+/** 分段控件（普通 / 专业）：胶囊外壳 + 选中半块薄荷色。 */
+@Composable
+fun GlassSegmented(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(Capsule)
+            .background(Color(0x8CF2F8F4))
+            .border(1.dp, GlassStroke, Capsule)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        options.forEachIndexed { index, label ->
+            val selected = index == selectedIndex
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(Capsule)
+                    .background(if (selected) Color(0xFFD9F0E7) else Color.Transparent)
+                    .clickable { onSelect(index) }
+                    .padding(vertical = 7.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (selected) AccentLight else TextMuted,
                 )
             }
         }

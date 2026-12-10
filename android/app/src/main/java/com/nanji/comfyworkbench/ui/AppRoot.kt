@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,6 +60,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -67,11 +72,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.DeviceInfo
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
+import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.TemplateDetail
@@ -84,9 +93,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 本机自测用：临时把界面按「普通设备」渲染，验证管理页签与参数锁定；发版前置 false。 */
+private const val GUEST_PREVIEW = false
+
 private enum class Tab(val label: String, val icon: String) {
     Templates("生成", "🎨"),
     Gallery("图库", "🖼️"),
+    Queue("队列", "📋"),
     Admin("管理", "⚙️"),
 }
 
@@ -103,7 +116,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 
     LaunchedEffect(Unit) {
         runCatching { api.me() }
-            .onSuccess { isAdmin = it.admin }
+            .onSuccess { isAdmin = it.admin && !GUEST_PREVIEW }
             .onFailure { pairGate = true }
     }
 
@@ -118,33 +131,57 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     BackHandler(enabled = detail != null) { detail = null }
     BackHandler(enabled = detail == null && showSettings) { showSettings = false }
 
-    Scaffold(
-        containerColor = Color.Transparent,
-        bottomBar = {
-            val tabs = remember(isAdmin) {
-                buildList { add(Tab.Templates); add(Tab.Gallery); if (isAdmin) add(Tab.Admin) }
-            }
-            val index = tabs.indexOf(tab).coerceAtLeast(0)
-            Box(Modifier.fillMaxWidth().navigationBarsPadding().padding(bottom = 8.dp)) {
-                GlassBottomBar(
-                    items = tabs.map { it.icon to it.label },
-                    selectedIndex = if (detail == null && !showSettings) index else -1,
-                    onSelect = { i ->
-                        tab = tabs[i]
-                        detail = null
-                        showSettings = false
-                    },
-                )
-            }
-        },
-    ) { inner ->
-        Column(Modifier.padding(inner).fillMaxSize()) {
+    val pageBackdrop = rememberLayerBackdrop()
+    val tabs = remember(isAdmin) {
+        buildList { add(Tab.Templates); add(Tab.Gallery); add(Tab.Queue); if (isAdmin) add(Tab.Admin) }
+    }
+    val index = tabs.indexOf(tab).coerceAtLeast(0)
+
+    Box(Modifier.fillMaxSize()) {
+        // 被采样的一层：渐变底 + 页面内容。底栏必须画在它外面，否则会自己采自己。
+        Column(
+            Modifier
+                .fillMaxSize()
+                .layerBackdrop(pageBackdrop)
+                .drawBehind {
+                    // 浅薄荷底 + 两团彩色光斑：底栏的模糊/折射要有东西可看，玻璃才不像一块实色板
+                    drawRect(
+                        Brush.verticalGradient(
+                            listOf(Color(0xFFFAFDFB), Color(0xFFEEF8F3), Color(0xFFDFF2E9)),
+                        )
+                    )
+                    val warm = Offset(size.width * 0.12f, size.height * 0.78f)
+                    val warmRadius = size.width * 0.78f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(Color(0x7A8FE3C8), Color(0x1A8FE3C8), Color(0x008FE3C8)),
+                            center = warm,
+                            radius = warmRadius,
+                        ),
+                        radius = warmRadius,
+                        center = warm,
+                    )
+                    val cool = Offset(size.width * 0.92f, size.height * 0.36f)
+                    val coolRadius = size.width * 0.6f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            listOf(Color(0x598FD3EF), Color(0x148FD3EF), Color(0x008FD3EF)),
+                            center = cool,
+                            radius = coolRadius,
+                        ),
+                        radius = coolRadius,
+                        center = cool,
+                    )
+                }
+                .statusBarsPadding(),
+        ) {
             Header(
                 title = when {
                     detail != null -> detail!!.name
                     showSettings -> "设置"
                     tab == Tab.Templates -> "工作台"
                     tab == Tab.Gallery -> "图库"
+                    tab == Tab.Queue -> "队列"
                     else -> "管理"
                 },
                 showBack = detail != null || showSettings,
@@ -168,8 +205,30 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         }
                     })
                     tab == Tab.Gallery -> GalleryScreen(api)
+                    tab == Tab.Queue -> QueueScreen(api)
                     else -> AdminRoot(api, isAdmin)
                 }
+            }
+            // 内容故意滚到底栏下面，玻璃才有东西可折射；各列表自己留 128dp 底部内边距
+        }
+
+        ProvidePageBackdrop(pageBackdrop) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                GlassBottomBar(
+                    items = tabs.map { it.icon to it.label },
+                    selectedIndex = if (detail == null && !showSettings) index else -1,
+                    onSelect = { i ->
+                        tab = tabs[i]
+                        detail = null
+                        showSettings = false
+                    },
+                )
             }
         }
     }
@@ -306,6 +365,33 @@ private fun Loading() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
 }
 
+/** 带鉴权头的图片：/api/image 和 JSON 接口一样要令牌/设备 cookie，Coil 默认请求带不上。 */
+@Composable
+private fun AuthedImage(
+    api: WorkbenchApi,
+    image: ImageRef,
+    width: Int,
+    modifier: Modifier = Modifier,
+    contentScale: ContentScale = ContentScale.Crop,
+) {
+    val context = LocalContext.current
+    val request = remember(image.filename, image.subfolder, image.type, width) {
+        ImageRequest.Builder(context)
+            .data(api.imageUrl(image, width))
+            .apply {
+                api.authHeaders().forEach { (key, value) -> addHeader(key, value) }
+                crossfade(true)
+            }
+            .build()
+    }
+    AsyncImage(
+        model = request,
+        contentDescription = null,
+        contentScale = contentScale,
+        modifier = modifier,
+    )
+}
+
 @Composable
 private fun EmptyState(title: String, hint: String? = null) {
     Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
@@ -351,6 +437,7 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
     var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
     var failed by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var remaining by remember { mutableStateOf<Int?>(null) }
     var reload by remember { mutableStateOf(0) }
 
     LaunchedEffect(reload) {
@@ -360,13 +447,14 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
         val health = runCatching { api.health() }
             .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
         val me = runCatching { api.me() }
-            .fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
+        me.onSuccess { remaining = it.remaining }
+        val identity = me.fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
         val templates = runCatching { api.templates() }
         val count = templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" })
         checks = listOf(
             "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
             "健康检查" to health,
-            "身份" to me,
+            "身份" to identity,
             "模板" to count,
         )
         templates.onSuccess { items = it.first }
@@ -387,27 +475,98 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
             )
         }
         else -> LazyColumn(
-            contentPadding = PaddingValues(16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { DiagCard(checks) { reload += 1 } }
-            items(items!!, key = { it.id }) { tpl ->
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(tpl.name, style = MaterialTheme.typography.titleMedium)
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                            )
-                        }
-                        Spacer(Modifier.width(10.dp))
-                        GlassButton(onClick = { onOpen(tpl.id) }) { Text("打开") }
-                    }
-                }
+            item {
+                StatusStrip(
+                    server = serverLabel.removePrefix("http://").removePrefix("https://"),
+                    isAdmin = isAdmin,
+                    remaining = remaining,
+                    count = items!!.size,
+                    onRefresh = { reload += 1 },
+                )
             }
+            if (failed != null) item { DiagCard(checks) { reload += 1 } }
+            items(items!!, key = { it.id }) { tpl ->
+                WorkflowCard(tpl) { onOpen(tpl.id) }
+            }
+        }
+    }
+}
+
+/** 顶部连接条：一个点 + 服务器 + 身份/额度 + 刷新。 */
+@Composable
+private fun StatusStrip(
+    server: String,
+    isAdmin: Boolean,
+    remaining: Int?,
+    count: Int,
+    onRefresh: () -> Unit,
+) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.width(8.dp).height(8.dp).clip(CircleShape).background(Color(0xFF45B08C)))
+        Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "已连接 · $count 个工作流",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                buildString {
+                    append(server)
+                    append(" · ")
+                    append(if (isAdmin) "管理员" else "普通设备")
+                    remaining?.let { append(" · 剩 $it 张") }
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        GlassChip("刷新", false, onClick = onRefresh)
+    }
+}
+
+/** 工作流卡：左侧渐变小方块 + 名称/参数 + 打开。 */
+@Composable
+private fun WorkflowCard(tpl: TemplateInfo, onClick: () -> Unit) {
+    GlassCard(Modifier.fillMaxWidth(), onClick = onClick) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .width(44.dp)
+                    .height(44.dp)
+                    .clip(MaterialTheme.shapes.medium)
+                    .background(Brush.linearGradient(listOf(Color(0xFF9FF0D8), Color(0xFF4FB492)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    tpl.name.trim().take(1).ifBlank { "?" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    tpl.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                )
+            }
+            Text("›", color = TextMuted, style = MaterialTheme.typography.titleMedium)
         }
     }
 }
@@ -421,8 +580,14 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     var run by remember { mutableStateOf<RunInfo?>(null) }
     var busy by remember { mutableStateOf(false) }
     var batch by remember { mutableStateOf(1) }
+    var pro by remember { mutableStateOf(false) }
+    var library by remember { mutableStateOf<List<PromptItem>>(emptyList()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    LaunchedEffect(template.id) {
+        runCatching { api.prompts() }.onSuccess { library = it }
+    }
 
     LaunchedEffect(template.id) {
         template.params.forEach { spec ->
@@ -434,15 +599,224 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
         }
     }
 
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(template.params, key = { it.key }) { spec ->
-                ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
+    fun isNegative(spec: ParamSpec): Boolean =
+        spec.key.contains("negative", true) || spec.label.contains("负面") || spec.label.contains("反向")
+
+    val prompts = template.params.filter { it.type == "text" && !isNegative(it) }
+    val negatives = template.params.filter { it.type == "text" && isNegative(it) }
+    val choices = template.params.filter { it.type == "select" }
+    val extras = template.params.filter { it.type != "text" && it.type != "select" }
+
+    Column(Modifier.fillMaxSize()) {
+        LazyColumn(
+            Modifier.weight(1f),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            item {
+                GlassCard(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(template.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${template.params.size} 个参数" + (template.source?.let { " · $it" } ?: ""),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        GlassSegmented(
+                            options = listOf("普通", "专业"),
+                            selectedIndex = if (pro) 1 else 0,
+                            onSelect = { pro = it == 1 },
+                            modifier = Modifier.width(132.dp),
+                        )
+                    }
+                }
+            }
+
+            if (prompts.isNotEmpty()) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Text("提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        Spacer(Modifier.height(6.dp))
+                        prompts.forEachIndexed { index, spec ->
+                            if (index > 0) Spacer(Modifier.height(10.dp))
+                            OutlinedTextField(
+                                value = values[spec.key]?.toString().orEmpty(),
+                                onValueChange = { values[spec.key] = it },
+                                label = { Text(spec.label) },
+                                placeholder = { Text("描述你想要的画面…") },
+                                minLines = if (spec.multiline) 4 else 2,
+                                maxLines = 8,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (prompts.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            val firstKey = prompts.first().key
+                            val current = values[firstKey]?.toString().orEmpty()
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "提示词库",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = TextMuted,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (current.isNotBlank()) {
+                                    GlassChip("＋ 存起来", false) {
+                                        scope.launch {
+                                            runCatching {
+                                                api.savePrompt(current, current.replace("\n", " ").take(12), template.name)
+                                            }
+                                            library = runCatching { api.prompts() }.getOrDefault(library)
+                                        }
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            if (library.isEmpty()) {
+                                Text("还没有收藏的提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            } else {
+                                ChipRow(
+                                    options = library.map { it.title },
+                                    selected = null,
+                                    onSelect = { title ->
+                                        library.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (choices.isNotEmpty()) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        choices.forEachIndexed { index, spec ->
+                            if (index > 0) Spacer(Modifier.height(12.dp))
+                            Text(
+                                spec.label + if (isAdmin) "" else " 🔒",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            if (isAdmin) {
+                                ChipRow(spec.options, values[spec.key] as? String, onSelect = { values[spec.key] = it })
+                            } else {
+                                Text(
+                                    values[spec.key]?.toString().orEmpty().ifBlank { spec.options.firstOrNull().orEmpty() },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = TextMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (pro && extras.isNotEmpty()) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Text("专业参数", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                        Spacer(Modifier.height(10.dp))
+                        extras.forEachIndexed { index, spec ->
+                            if (index > 0) Spacer(Modifier.height(12.dp))
+                            ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
+                        }
+                        if (negatives.isNotEmpty()) {
+                            Spacer(Modifier.height(12.dp))
+                            negatives.forEach { spec ->
+                                OutlinedTextField(
+                                    value = values[spec.key]?.toString().orEmpty(),
+                                    onValueChange = { values[spec.key] = it },
+                                    label = { Text(spec.label) },
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(Modifier.height(10.dp))
+                            }
+                        }
+                    }
+                }
+            } else if (extras.isNotEmpty() || negatives.isNotEmpty()) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth(), onClick = { pro = true }) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                "还有 ${extras.size + negatives.size} 个专业参数",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextMuted,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text("展开 ›", style = MaterialTheme.typography.bodySmall, color = AccentLight)
+                        }
+                    }
+                }
+            }
+
+            error?.let {
+                item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) }
+            }
+
+            run?.let { info ->
+                item {
+                    val images = info.items.flatMap { it.images }
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                when (info.status) {
+                                    "done" -> "已完成"
+                                    "error" -> "出错了"
+                                    "cancelled" -> "已取消"
+                                    else -> "排队/生成中…"
+                                },
+                                style = MaterialTheme.typography.titleSmall,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (busy) CircularProgressIndicator(Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
+                        }
+                        if (images.isNotEmpty()) {
+                            Spacer(Modifier.height(10.dp))
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(2),
+                                modifier = Modifier.fillMaxWidth().height(230.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                gridItems(images) { image ->
+                                    AuthedImage(
+                                        api = api,
+                                        image = image,
+                                        width = 400,
+                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
+                                    )
+                                }
+                            }
+                        }
+                        info.items.firstOrNull { it.error != null }?.error?.let {
+                            Spacer(Modifier.height(6.dp))
+                            Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                        }
+                    }
+                }
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp)
+                .padding(bottom = 96.dp)
+                .navigationBarsPadding(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text("张数", style = MaterialTheme.typography.bodySmall, color = TextMuted)
             listOf(1, 2, 4, 8).forEach { option ->
                 GlassChip(option.toString(), batch == option, onClick = { batch = option })
             }
@@ -472,46 +846,9 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 },
                 enabled = !busy,
                 filled = true,
-                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                contentPadding = PaddingValues(horizontal = 30.dp, vertical = 13.dp),
             ) {
                 Text(if (busy) "生成中…" else "生成", fontWeight = FontWeight.SemiBold, color = Color.White)
-            }
-        }
-
-        error?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall)
-        }
-
-        run?.let { info ->
-            Spacer(Modifier.height(10.dp))
-            Text(
-                when (info.status) {
-                    "done" -> "已完成"
-                    "error" -> "出错了"
-                    "cancelled" -> "已取消"
-                    else -> "排队/生成中…"
-                },
-                style = MaterialTheme.typography.titleSmall,
-            )
-            val images = info.items.flatMap { it.images }
-            if (images.isNotEmpty()) {
-                Spacer(Modifier.height(8.dp))
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier.fillMaxWidth().height(220.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    gridItems(images) { image ->
-                        AsyncImage(
-                            model = api.imageUrl(image, 400),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
-                        )
-                    }
-                }
             }
         }
     }
@@ -605,10 +942,10 @@ private fun ParamField(
                 Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (name.isNotBlank()) {
-                        AsyncImage(
-                            model = api.imageUrl(ImageRef(name, "", "input"), 160),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                        AuthedImage(
+                            api = api,
+                            image = ImageRef(name, "", "input"),
+                            width = 160,
                             modifier = Modifier.width(56.dp).height(56.dp).clip(MaterialTheme.shapes.small),
                         )
                     }
@@ -669,7 +1006,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
         groups.isEmpty() -> EmptyState("图库还是空的", "生成成功的图会出现在这里")
         else -> LazyVerticalGrid(
             columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(12.dp),
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 128.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -683,10 +1020,10 @@ private fun GalleryScreen(api: WorkbenchApi) {
                     )
                 }
                 gridItems(group.images, key = { favKey(it) }) { image ->
-                    AsyncImage(
-                        model = api.imageUrl(image, 360),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    AuthedImage(
+                        api = api,
+                        image = image,
+                        width = 360,
                         modifier = Modifier
                             .aspectRatio(1f)
                             .clip(MaterialTheme.shapes.small)
@@ -703,9 +1040,10 @@ private fun GalleryScreen(api: WorkbenchApi) {
             Column(
                 Modifier.fillMaxWidth().background(Color(0xFFFFFFFF), MaterialTheme.shapes.large).padding(10.dp),
             ) {
-                AsyncImage(
-                    model = api.imageUrl(image, 1280),
-                    contentDescription = null,
+                AuthedImage(
+                    api = api,
+                    image = image,
+                    width = 1280,
                     contentScale = ContentScale.Fit,
                     modifier = Modifier.fillMaxWidth().aspectRatio(1f),
                 )
@@ -894,7 +1232,7 @@ private fun SettingsScreen(
     }
 }
 
-private fun formatTime(ts: Double): String {
+internal fun formatTime(ts: Double): String {
     if (ts <= 0) return "-"
     return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date((ts * 1000).toLong()))
 }
