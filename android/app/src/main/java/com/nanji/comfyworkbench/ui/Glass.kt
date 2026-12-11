@@ -42,7 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.Color
@@ -231,31 +231,45 @@ fun GlassBottomBar(
     val backdrop = LocalPageBackdrop.current
     val shell = if (backdrop != null) {
         Modifier
-            .shadow(
-                elevation = 16.dp,
-                shape = Capsule,
-                clip = false,
-                ambientColor = Color(0x33003D2E),
-                spotColor = Color(0x40003D2E),
-            )
             .liquidGlass(
                 backdrop,
                 shape = Capsule,
-                surface = Color(0x17FFFFFF),
+                surface = Color(0x0EFFFFFF),
                 blurRadius = 20.dp,
                 lensRadius = 34.dp,
             )
-            .border(1.dp, Color(0x6BFFFFFF), Capsule)
+            .border(1.dp, Color(0x59FFFFFF), Capsule)
     } else {
-        Modifier.background(GlassFillLight).border(1.dp, GlassStroke, Capsule)
+        Modifier.border(1.dp, Color(0x59FFFFFF), Capsule)
     }
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(shell)
-            .padding(6.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
+    Box(modifier.fillMaxWidth().then(shell)) {
+        // 兜底玻璃底：一条和页面同色系的极光渐变。拿不到实时模糊的设备上也还是彩色玻璃，
+        // 拿得到模糊时它会和采样结果叠在一起，颜色更「厚」。
+        Box(
+            Modifier
+                .matchParentSize()
+                .drawBehind {
+                    drawRect(
+                        Brush.horizontalGradient(
+                            0f to Color(0x00FFFFFF),
+                            0.16f to Color(0x8C6FE0BE),
+                            0.40f to Color(0x8C55C2E8),
+                            0.66f to Color(0x8CFFC79F),
+                            0.86f to Color(0x8C6FE0BE),
+                            1f to Color(0x00FFFFFF),
+                        )
+                    )
+                    drawRect(
+                        Brush.verticalGradient(
+                            listOf(Color(0x38FFFFFF), Color(0x00FFFFFF), Color(0x1AFFFFFF)),
+                        )
+                    )
+                },
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
         items.forEachIndexed { index, (icon, label) ->
             val selected = index == selectedIndex
             Column(
@@ -282,6 +296,7 @@ fun GlassBottomBar(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                 )
             }
+        }
         }
     }
 }

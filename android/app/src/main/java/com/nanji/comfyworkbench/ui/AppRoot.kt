@@ -37,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -73,8 +74,10 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +88,7 @@ import coil.request.ImageRequest
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.nanji.comfyworkbench.data.ApiException
+import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.DeviceInfo
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
@@ -92,6 +96,7 @@ import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.Settings
+import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
@@ -121,16 +126,24 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var baseUrl by remember { mutableStateOf(settings.baseUrl) }
     var error by remember { mutableStateOf<String?>(null) }
     var pairGate by remember { mutableStateOf(false) }
+    var autoTailscale by remember { mutableStateOf(false) }
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         runCatching { api.me() }
             .onSuccess { isAdmin = it.admin && !GUEST_PREVIEW }
-            .onFailure { pairGate = true }
+            .onFailure {
+                pairGate = true
+                // 像是网络不通（不是 401）且装了 Tailscale：顺手把 Tailscale 拉起来
+                if ((it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
+                    autoTailscale = Tailscale.open(context)
+                }
+            }
     }
 
     if (pairGate) {
-        PairingScreen(api, settings) {
+        PairingScreen(api, settings, autoTailscale) {
             pairGate = false
             scope.launch { runCatching { api.me() }.onSuccess { isAdmin = it.admin } }
         }
@@ -152,60 +165,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             Modifier
                 .fillMaxSize()
                 .layerBackdrop(pageBackdrop)
-                .drawBehind {
-                    // 浅薄荷底 + 三团彩色光斑 + 几颗光点：底栏的模糊/折射要「有东西可看」，玻璃才有存在感
-                    drawRect(
-                        Brush.verticalGradient(
-                            0f to Color(0xFFF8FDFB),
-                            0.55f to Color(0xFFE7F7F0),
-                            1f to Color(0xFFCDEDE1),
-                        )
-                    )
-                    fun orb(center: Offset, radius: Float, core: Color) {
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(core, core.copy(alpha = core.alpha * 0.35f), Color.Transparent),
-                                center = center,
-                                radius = radius,
-                            ),
-                            radius = radius,
-                            center = center,
-                        )
-                    }
-                    orb(Offset(size.width * 0.05f, size.height * 0.86f), size.width * 0.82f, Color(0xB35ED6AE))
-                    orb(Offset(size.width * 0.98f, size.height * 0.60f), size.width * 0.72f, Color(0x9946BEE4))
-                    orb(Offset(size.width * 0.86f, size.height * 0.10f), size.width * 0.52f, Color(0x80FFC9A0))
-                    orb(Offset(size.width * 0.42f, size.height * 0.34f), size.width * 0.34f, Color(0x66A8EAD4))
-                    // 底栏正后面的一条「极光带」：玻璃的模糊/折射主要靠它显形
-                    drawRect(
-                        brush = Brush.horizontalGradient(
-                            0f to Color(0x00FFFFFF),
-                            0.18f to Color(0x8067E3C0),
-                            0.42f to Color(0x804CB6E8),
-                            0.68f to Color(0x80FFC59E),
-                            0.86f to Color(0x8067E3C0),
-                            1f to Color(0x00FFFFFF),
-                        ),
-                        topLeft = Offset(0f, size.height * 0.865f),
-                        size = Size(size.width, size.height * 0.11f),
-                    )
-                    // 小光点，模糊后在玻璃里会变成柔和的色块
-                    drawCircle(
-                        color = Color(0xCC6FE0BC),
-                        radius = size.width * 0.06f,
-                        center = Offset(size.width * 0.18f, size.height * 0.72f),
-                    )
-                    drawCircle(
-                        color = Color(0xCC67C7EC),
-                        radius = size.width * 0.05f,
-                        center = Offset(size.width * 0.72f, size.height * 0.88f),
-                    )
-                    drawCircle(
-                        color = Color(0x99FFD3B0),
-                        radius = size.width * 0.04f,
-                        center = Offset(size.width * 0.90f, size.height * 0.42f),
-                    )
-                }
+                .drawBehind { drawPageBackdrop() }
                 .statusBarsPadding(),
         ) {
             Header(
@@ -241,19 +201,6 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
                     else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
                 }
-                // 顶部过渡：滚到标题下面的内容淡出，不再从标题边缘被硬切一刀
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(16.dp)
-                        .drawBehind {
-                            drawRect(
-                                Brush.verticalGradient(
-                                    listOf(Color(0xFFF7FDFA), Color(0x00F7FDFA)),
-                                )
-                            )
-                        },
-                )
             }
             // 内容故意滚到底栏下面，玻璃才有东西可折射；各列表自己留 128dp 底部内边距
         }
@@ -296,12 +243,30 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 /* ───────────────────────── 配对（局域网/首次） ───────────────────────── */
 
 @Composable
-private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> Unit) {
+private fun PairingScreen(
+    api: WorkbenchApi,
+    settings: Settings,
+    autoTailscale: Boolean,
+    onDone: () -> Unit,
+) {
     var url by remember { mutableStateOf(settings.baseUrl) }
     var token by remember { mutableStateOf(settings.accessToken) }
     var status by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
+
+    // Tailscale 连上后自动重连进入，不用手动点
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2500)
+            val me = runCatching { api.me() }.getOrNull() ?: continue
+            status = "已连上服务器，正在进入…"
+            onDone()
+            return@LaunchedEffect
+        }
+    }
 
     Box(
         Modifier
@@ -423,7 +388,26 @@ private fun PairingScreen(api: WorkbenchApi, settings: Settings, onDone: () -> U
                 Spacer(Modifier.height(14.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = StatusWarn)
             }
+            if (tailscaleInstalled) {
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(onClick = { Tailscale.open(context) }) {
+                        Text("打开 Tailscale", color = AccentLight, fontWeight = FontWeight.Medium)
+                    }
+                    Text(
+                        if (autoTailscale) "已帮你拉起 Tailscale，连上后自动进入" else "连上后会自动进入，不用再点",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TextMuted,
+                    )
+                }
+            }
             Spacer(Modifier.height(22.dp))
+            Text(
+                "安卓不允许第三方 App 直接开关 VPN，所以只能一键跳到 Tailscale；连上后本页 2.5 秒轮询一次，会自动进来。",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextMuted,
+            )
+            Spacer(Modifier.height(10.dp))
             Text(
                 "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址（如 192.168.x.x:8189）。",
                 style = MaterialTheme.typography.bodySmall,
@@ -1299,7 +1283,8 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
                 }
-                gridItems(group.items, key = { favKey(it.image) }) { item ->
+                itemsIndexed(group.items) { _, item ->
+                    // 不传 key：用位置做 key，同一张图重复出现也不会撞 key 崩页面
                     AuthedImage(
                         api = api,
                         image = item.image,
@@ -1465,6 +1450,9 @@ private fun SettingsScreen(
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var crashText by remember { mutableStateOf(CrashLog.lastCrash(context)) }
 
     Column(
         Modifier
@@ -1538,6 +1526,33 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(24.dp))
         Text("工作台 App ${com.nanji.comfyworkbench.BuildConfig.VERSION_NAME} · 仅自己使用，访客请用公网链接", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+
+        Spacer(Modifier.height(20.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (Tailscale.isInstalled(context)) {
+                GlassChip("打开 Tailscale", false) { Tailscale.open(context) }
+            }
+            GlassChip("清空崩溃日志", false) {
+                CrashLog.clear(context)
+                crashText = null
+            }
+        }
+        crashText?.let { log ->
+            Spacer(Modifier.height(14.dp))
+            GlassCard(Modifier.fillMaxWidth()) {
+                Text("上次崩溃（把这段发给我就能定位）", style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    log.lineSequence().take(8).joinToString("\n"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextMuted,
+                    maxLines = 8,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(8.dp))
+                GlassChip("复制日志", false) { clipboard.setText(AnnotatedString(log)) }
+            }
+        }
     }
 }
 
