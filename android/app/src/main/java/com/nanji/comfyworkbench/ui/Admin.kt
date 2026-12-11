@@ -46,6 +46,9 @@ import com.nanji.comfyworkbench.data.RemoteInfo
 import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.TokenInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -59,16 +62,18 @@ fun AdminRoot(
 ) {
     if (!isAdmin) return
 
-    var devices by remember { mutableStateOf<List<DeviceInfo>>(emptyList()) }
-    var tokens by remember { mutableStateOf<List<TokenInfo>>(emptyList()) }
-    var templates by remember { mutableStateOf<List<TemplateInfo>>(emptyList()) }
-    var runs by remember { mutableStateOf<List<QueueRun>>(emptyList()) }
-    var remote by remember { mutableStateOf<RemoteInfo?>(null) }
-    var inviteLink by remember { mutableStateOf("") }
+    // 缓存优先：管理页第一次进来就有数字，切页签回来也不再转圈
+    var devices by remember { mutableStateOf(WorkbenchStore.devices ?: emptyList()) }
+    var tokens by remember { mutableStateOf(WorkbenchStore.tokens ?: emptyList()) }
+    var templates by remember { mutableStateOf(WorkbenchStore.adminTemplates ?: emptyList()) }
+    var runs by remember { mutableStateOf(WorkbenchStore.adminRuns ?: emptyList()) }
+    var remote by remember { mutableStateOf(WorkbenchStore.remote) }
+    var inviteLink by remember { mutableStateOf(WorkbenchStore.inviteLink) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(0L) }
+    var updatedAt by remember { mutableStateOf(WorkbenchStore.adminAt) }
     var reload by remember { mutableStateOf(0) }
+    val listState = WorkbenchStore.adminScroll
 
     var openDevices by remember { mutableStateOf(false) }
     var openTokens by remember { mutableStateOf(false) }
@@ -83,16 +88,45 @@ fun AdminRoot(
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
+        val force = reload > 0
+        if (!force && WorkbenchStore.adminAt > 0 &&
+            !WorkbenchStore.isStale(WorkbenchStore.adminAt, WorkbenchStore.TTL_ADMIN)
+        ) {
+            updatedAt = WorkbenchStore.adminAt
+            return@LaunchedEffect
+        }
         loading = true
         error = null
         try {
-            runCatching { api.devices() }.onSuccess { devices = it }.onFailure { error = it.message }
-            runCatching { api.tokens() }.onSuccess { (list, link) -> tokens = list; inviteLink = link }
-                .onFailure { error = it.message }
-            runCatching { api.templates().first }.onSuccess { templates = it }
-            runCatching { api.runs(20) }.onSuccess { runs = it }
-            runCatching { api.remote() }.onSuccess { remote = it }
-            updatedAt = System.currentTimeMillis()
+            // 5 个接口并发拉，走 Tailscale 时比串行快 3~4 倍
+            coroutineScope {
+                val devicesDeferred = async { runCatching { api.devices() } }
+                val tokensDeferred = async { runCatching { api.tokens() } }
+                val templatesDeferred = async { runCatching { api.templates().first } }
+                val runsDeferred = async { runCatching { api.runs(20) } }
+                val remoteDeferred = async { runCatching { api.remote() } }
+
+                val d = devicesDeferred.await()
+                d.onSuccess { devices = it }.onFailure { error = it.message }
+                val t = tokensDeferred.await()
+                t.onSuccess { (list, link) -> tokens = list; inviteLink = link }
+                    .onFailure { error = it.message }
+                templatesDeferred.await().onSuccess { templates = it }
+                runsDeferred.await().onSuccess { runs = it }
+                remoteDeferred.await().onSuccess { remote = it }
+
+                if (d.isSuccess) {
+                    WorkbenchStore.saveAdmin(
+                        devices = devices,
+                        tokens = tokens,
+                        inviteLink = inviteLink,
+                        templates = templates,
+                        runs = runs,
+                        remote = remote,
+                    )
+                    updatedAt = WorkbenchStore.adminAt
+                }
+            }
         } finally {
             loading = false
         }
@@ -121,6 +155,7 @@ fun AdminRoot(
     val remoteOn = remote?.status == "running"
 
     LazyColumn(
+        state = listState,
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {

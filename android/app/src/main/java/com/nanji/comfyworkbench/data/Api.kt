@@ -129,6 +129,8 @@ class WorkbenchApi(private val settings: Settings) {
         conn.requestMethod = method
         conn.connectTimeout = 8000
         conn.readTimeout = 20000
+        // 复用 TCP 连接：走 Tailscale 时每次新建连接都要多花一个 RTT
+        conn.setRequestProperty("Connection", "keep-alive")
         conn.setRequestProperty("Accept", "application/json")
         if (settings.accessToken.isNotBlank()) {
             conn.setRequestProperty("X-Workbench-Token", settings.accessToken)

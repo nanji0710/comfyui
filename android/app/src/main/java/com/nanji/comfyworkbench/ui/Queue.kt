@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -61,21 +62,36 @@ private fun clockSuffix(ms: Long): String = if (ms <= 0) "" else " · ${formatCl
 /** 队列：最近 30 条生成任务，有任务在跑时每 2 秒自动刷新。 */
 @Composable
 fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
-    var runs by remember { mutableStateOf<List<QueueRun>?>(null) }
+    // 缓存优先：切页签回来立刻有列表
+    var runs by remember { mutableStateOf(WorkbenchStore.queue) }
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(0L) }
+    var updatedAt by remember { mutableStateOf(WorkbenchStore.queueAt) }
     var tick by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
+    val listState = WorkbenchStore.queueScroll
 
     LaunchedEffect(tick) {
+        val force = tick > 0
+        if (!force && runs != null &&
+            !WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE)
+        ) {
+            updatedAt = WorkbenchStore.queueAt
+            return@LaunchedEffect
+        }
         loading = true
         failed = null
         try {
             runCatching { api.runs(30) }
-                .onSuccess { runs = it; failed = null }
-                .onFailure { failed = it.message; if (runs == null) runs = emptyList() }
-            updatedAt = System.currentTimeMillis()
+                .onSuccess {
+                    WorkbenchStore.saveQueue(it)
+                    runs = it
+                    updatedAt = WorkbenchStore.queueAt
+                }
+                .onFailure {
+                    failed = it.message
+                    if (runs == null) runs = emptyList()
+                }
         } finally {
             loading = false
         }
@@ -85,7 +101,11 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
     LaunchedEffect(hasActive) {
         while (hasActive) {
             delay(2000)
-            runCatching { api.runs(30) }.onSuccess { runs = it }
+            runCatching { api.runs(30) }.onSuccess {
+                WorkbenchStore.saveQueue(it)
+                runs = it
+                updatedAt = WorkbenchStore.queueAt
+            }
         }
     }
 
@@ -116,6 +136,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
