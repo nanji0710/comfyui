@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,14 +19,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -37,7 +34,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
@@ -125,7 +121,7 @@ fun AdminRoot(
     val remoteOn = remote?.status == "running"
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
@@ -140,11 +136,11 @@ fun AdminRoot(
             )
         }
 
-        item { SectionLabel("访问与权限") }
+        item { GlassSectionLabel("访问与权限") }
 
         item {
             AdminRow(
-                icon = "📱",
+                icon = GlassIcon.Phone,
                 title = "设备授权",
                 summary = buildString {
                     if (pending > 0) append("$pending 待确认 · ")
@@ -173,13 +169,13 @@ fun AdminRoot(
                 )
             }
             if (devices.isEmpty()) {
-                item { HintRow("还没有设备连过来：手机打开工作台点「配对」即可。") }
+                item { GlassHint("还没有设备连过来：手机打开工作台点「配对」即可。") }
             }
         }
 
         item {
             AdminRow(
-                icon = "🎟️",
+                icon = GlassIcon.Ticket,
                 title = "邀请令牌",
                 summary = tokenSummary,
                 expanded = openTokens,
@@ -191,12 +187,17 @@ fun AdminRoot(
                 val clipboard = LocalClipboardManager.current
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlassButton(onClick = { creatingToken = true }, filled = true) {
-                        Text("＋ 新建令牌", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
+                        Spacer(Modifier.width(6.dp))
+                        Text("新建令牌", color = Color.White, fontWeight = FontWeight.SemiBold)
                     }
                     if (inviteLink.isNotBlank()) {
-                        GlassChip("复制入口", false) {
-                            clipboard.setText(AnnotatedString(inviteLink))
-                        }
+                        GlassChip(
+                            label = "复制入口",
+                            selected = false,
+                            onClick = { clipboard.setText(AnnotatedString(inviteLink)) },
+                            leadingIcon = GlassIcon.Copy,
+                        )
                     }
                 }
             }
@@ -215,14 +216,14 @@ fun AdminRoot(
                     },
                 )
             }
-            if (tokens.isEmpty()) item { HintRow("还没有令牌：公网试用要靠它邀请别人。") }
+            if (tokens.isEmpty()) item { GlassHint("还没有令牌：公网试用要靠它邀请别人。") }
         }
 
-        item { SectionLabel("发布与运行") }
+        item { GlassSectionLabel("发布与运行") }
 
         item {
             AdminRow(
-                icon = "🌐",
+                icon = GlassIcon.Globe,
                 title = "公网试用",
                 summary = when {
                     remoteOn -> "● 已开 · ${remote?.provider.orEmpty()}"
@@ -247,7 +248,7 @@ fun AdminRoot(
 
         item {
             AdminRow(
-                icon = "🗂️",
+                icon = GlassIcon.Folder,
                 title = "模板管理",
                 summary = "${templates.size} 个工作流",
                 expanded = openTemplates,
@@ -263,59 +264,73 @@ fun AdminRoot(
                                 tpl.name,
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
+                                color = GlassColors.Ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
+                                color = GlassColors.InkSoft,
                             )
                         }
-                        GlassChip("重命名", false) { rename = tpl; renameText = tpl.name }
-                        Spacer(Modifier.width(6.dp))
-                        GlassChip("删除", false) {
-                            confirm = PendingConfirm(
-                                title = "删除这个工作流？",
-                                message = "「${tpl.name}」会从工作台下线（PC 上的 ComfyUI 原文件不动），已生成的图还在图库。",
-                                confirmLabel = "删除",
-                            ) { act { api.deleteTemplate(tpl.id) } }
-                        }
+                        GlassChip(
+                            label = "重命名",
+                            selected = false,
+                            onClick = { rename = tpl; renameText = tpl.name },
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        GlassChip(
+                            label = "删除",
+                            selected = false,
+                            onClick = {
+                                confirm = PendingConfirm(
+                                    title = "删除这个工作流？",
+                                    message = "「${tpl.name}」会从工作台下线（PC 上的 ComfyUI 原文件不动），已生成的图还在图库。",
+                                    confirmLabel = "删除",
+                                ) { act { api.deleteTemplate(tpl.id) } }
+                            },
+                        )
                     }
                 }
             }
         }
 
-        item { SectionLabel("运行状态") }
+        item { GlassSectionLabel("运行状态") }
 
         item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("生成队列", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            "生成队列",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Medium,
+                            color = GlassColors.Ink,
+                        )
                         Text(
                             if (runs.isEmpty()) "还没有任务" else "最近 ${runs.size} 条",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
+                            color = GlassColors.InkSoft,
                         )
                     }
                     Text(
                         if (running > 0) "$running 个在跑" else "空闲",
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (running > 0) Color(0xFF4A8FD6) else TextMuted,
+                        color = if (running > 0) GlassColors.Info else GlassColors.InkSoft,
                         fontWeight = FontWeight.Medium,
                     )
                 }
             }
         }
 
-        error?.let { item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) } }
+        error?.let { item { Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall) } }
 
-        item { SectionLabel("本机") }
+        item { GlassSectionLabel("本机") }
 
         item {
             AdminRow(
-                icon = "⚙️",
+                icon = GlassIcon.Server,
                 title = "服务器与口令",
                 summary = serverLabel.removePrefix("http://").removePrefix("https://"),
                 expanded = false,
@@ -356,19 +371,51 @@ fun AdminRoot(
     }
 
     rename?.let { tpl ->
-        AlertDialog(
-            onDismissRequest = { rename = null },
-            title = { Text("重命名模板") },
-            text = { OutlinedTextField(renameText, { renameText = it }, singleLine = true) },
-            confirmButton = {
-                TextButton(onClick = {
-                    val name = renameText.trim()
-                    rename = null
-                    if (name.isNotBlank()) act { api.renameTemplate(tpl.id, name) }
-                }) { Text("保存") }
-            },
-            dismissButton = { TextButton(onClick = { rename = null }) { Text("取消") } },
-        )
+        GlassDialogSurface(onDismiss = { rename = null }) {
+            Text(
+                "重命名模板",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+                modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+            )
+            Spacer(Modifier.height(14.dp))
+            GlassTextField(
+                value = renameText,
+                onValueChange = { renameText = it },
+                label = "新名字",
+                modifier = Modifier.padding(horizontal = 8.dp),
+                placeholder = tpl.name,
+                singleLine = true,
+            )
+            Spacer(Modifier.height(16.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            ) {
+                Spacer(Modifier.weight(1f))
+                GlassButton(onClick = { rename = null }) {
+                    Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+                }
+                GlassButton(
+                    onClick = {
+                        val name = renameText.trim()
+                        rename = null
+                        if (name.isNotBlank()) act { api.renameTemplate(tpl.id, name) }
+                    },
+                    filled = true,
+                ) {
+                    Text(
+                        "保存",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
+        }
     }
 
     BackHandler(enabled = picking != null || creatingToken || rename != null || confirm != null) {
@@ -379,17 +426,16 @@ fun AdminRoot(
     }
 
     confirm?.let { c ->
-        AlertDialog(
-            onDismissRequest = { confirm = null },
-            title = { Text(c.title) },
-            text = { Text(c.message) },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirm = null
-                    c.action()
-                }) { Text(c.confirmLabel, color = StatusDanger, fontWeight = FontWeight.SemiBold) }
+        GlassDialog(
+            title = c.title,
+            message = c.message,
+            confirmLabel = c.confirmLabel,
+            onConfirm = {
+                confirm = null
+                c.action()
             },
-            dismissButton = { TextButton(onClick = { confirm = null }) { Text("取消") } },
+            onDismiss = { confirm = null },
+            danger = true,
         )
     }
 }
@@ -414,25 +460,30 @@ private fun AdminHero(
     updatedAt: Long,
     onRefresh: () -> Unit,
 ) {
+    // 绿色渐变不再是死色块：走统一玻璃材质（薄荷实心玻璃），高光/描边/阴影都跟着全局走。
     Box(
         Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF4FB492), Color(0xFF3F9E86))))
+            .liquidGlass(RoundedCornerShape(26.dp), GlassTone.Mint, elevation = 10.dp)
             .padding(18.dp),
     ) {
         Column {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(Color(0xFFCFF6E7)))
+                Box(
+                    Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.86f)),
+                )
                 Spacer(Modifier.width(8.dp))
                 Text(
                     if (online) "公网试用已开启" else "仅供本机 / 局域网使用",
-                    color = Color(0xFFEAFBF4),
+                    color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
-                RefreshChip(loading, onRefresh)
+                RefreshChip(loading = loading, onClick = onRefresh, onDark = true)
             }
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
@@ -444,7 +495,7 @@ private fun AdminHero(
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "最近刷新 ${formatClock(updatedAt)}",
-                    color = Color(0x99EAFBF4),
+                    color = Color.White.copy(alpha = 0.8f),
                     style = MaterialTheme.typography.labelSmall,
                 )
             }
@@ -455,26 +506,21 @@ private fun AdminHero(
 @Composable
 private fun HeroStat(value: String, label: String) {
     Column {
-        Text(value, color = Color.White, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
-        Text(label, color = Color(0xCCEAFBF4), style = MaterialTheme.typography.bodySmall)
+        Text(
+            value,
+            color = Color.White,
+            style = MaterialTheme.typography.headlineSmall,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Text(label, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
     }
 }
 
 /* ───────────────────────── 分组 / 行 ───────────────────────── */
 
 @Composable
-private fun SectionLabel(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.labelMedium,
-        color = TextMuted,
-        modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
-    )
-}
-
-@Composable
 private fun AdminRow(
-    icon: String,
+    icon: GlassIcon,
     title: String,
     summary: String,
     expanded: Boolean,
@@ -486,34 +532,24 @@ private fun AdminRow(
         onClick = onClick,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(Color(0xFFE1F3EA)),
-                contentAlignment = Alignment.Center,
-            ) { Text(icon, style = MaterialTheme.typography.bodyMedium) }
+            GlassIconTile(icon = icon, size = 36.dp)
             Spacer(Modifier.width(12.dp))
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = GlassColors.Ink,
+                modifier = Modifier.weight(1f),
+            )
             Text(
                 summary,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (warn) StatusWarn else TextMuted,
+                color = if (warn) GlassColors.Warn else GlassColors.InkFaint,
             )
             Spacer(Modifier.width(6.dp))
-            Text(if (expanded) "⌄" else "›", color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            GlassChevron(down = expanded)
         }
     }
-}
-
-@Composable
-private fun HintRow(text: String) {
-    Text(
-        text,
-        style = MaterialTheme.typography.bodySmall,
-        color = TextMuted,
-        modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 4.dp),
-    )
 }
 
 /* ───────────────────────── 设备卡 ───────────────────────── */
@@ -530,13 +566,10 @@ private fun DeviceCard(
     val approved = device.status == "approved"
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFD9F0E7)),
-                contentAlignment = Alignment.Center,
-            ) {
+            Box(Modifier.size(40.dp).liquidGlass(CircleShape, GlassTone.Mint, elevation = 2.dp), contentAlignment = Alignment.Center) {
                 Text(
                     device.name.trim().take(1).ifBlank { "?" },
-                    color = AccentLight,
+                    color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                 )
             }
@@ -547,13 +580,14 @@ private fun DeviceCard(
                         device.name,
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = FontWeight.Medium,
+                        color = GlassColors.Ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     if (device.admin) {
                         Spacer(Modifier.width(6.dp))
-                        Badge("管理员", Color(0xFF3FA98A))
+                        Badge("管理员", GlassColors.Mint)
                     }
                 }
                 Spacer(Modifier.height(2.dp))
@@ -563,35 +597,39 @@ private fun DeviceCard(
                         device.templates?.let { "${it.size} 个可见工作流" } ?: "全部工作流",
                     ).joinToString(" · "),
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = GlassColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Spacer(Modifier.width(8.dp))
-            Badge(if (approved) "已授权" else "待确认", if (approved) Color(0xFF3FA98A) else Color(0xFFD19A3C))
+            Badge(if (approved) "已授权" else "待确认", if (approved) GlassColors.Ok else GlassColors.Warn)
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             if (!approved) {
-                GlassChip("允许", true, onClick = onApprove)
-                GlassChip("拒绝", false, onClick = onReject)
+                GlassChip(label = "允许", selected = true, onClick = onApprove, leadingIcon = GlassIcon.Check)
+                GlassChip(label = "拒绝", selected = false, onClick = onReject, leadingIcon = GlassIcon.Close)
             } else {
-                GlassChip("撤销", false, onClick = onRevoke)
-                GlassChip(if (device.admin) "取消管理员" else "设为管理员", device.admin, onClick = onToggleAdmin)
+                GlassChip(label = "撤销", selected = false, onClick = onRevoke)
+                GlassChip(
+                    label = if (device.admin) "取消管理员" else "设为管理员",
+                    selected = device.admin,
+                    onClick = onToggleAdmin,
+                )
             }
-            GlassChip("可见工作流", false, onClick = onPickTemplates)
+            GlassChip(label = "可见工作流", selected = false, onClick = onPickTemplates, leadingIcon = GlassIcon.Folder)
         }
     }
 }
 
+/** 状态徽标：玻璃胶囊 + 状态色文字（不再用老式的淡底色块）。 */
 @Composable
 private fun Badge(text: String, color: Color) {
     Box(
         Modifier
-            .clip(RoundedCornerShape(50))
-            .background(color.copy(alpha = 0.13f))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .liquidGlass(RoundedCornerShape(50), GlassTone.Clear, elevation = 0.dp)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
     ) {
         Text(text, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
     }
@@ -617,6 +655,7 @@ private fun TokenCard(
                     token.label.ifBlank { token.token },
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
+                    color = GlassColors.Ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -624,14 +663,14 @@ private fun TokenCard(
                     Text(
                         token.token,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                         maxLines = 1,
                     )
                 } else {
                     Text(
                         "未填备注",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                     )
                 }
             }
@@ -643,9 +682,9 @@ private fun TokenCard(
                     else -> "未领用"
                 },
                 when {
-                    token.expired || token.exhausted -> Color(0xFFD1584F)
-                    token.deviceId != null -> Color(0xFF3FA98A)
-                    else -> Color(0xFF8A9A92)
+                    token.expired || token.exhausted -> GlassColors.Danger
+                    token.deviceId != null -> GlassColors.Ok
+                    else -> GlassColors.InkFaint
                 },
             )
         }
@@ -656,7 +695,7 @@ private fun TokenCard(
                     .weight(1f)
                     .height(6.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Color(0xFFE3EFE8)),
+                    .background(GlassColors.Mint.copy(alpha = 0.16f)),
             ) {
                 if (fraction > 0f) {
                     Box(
@@ -664,7 +703,7 @@ private fun TokenCard(
                             .fillMaxWidth(fraction)
                             .height(6.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(if (fraction >= 1f) Color(0xFFD1584F) else Color(0xFF5BBFA0)),
+                            .background(if (fraction >= 1f) GlassColors.Danger else GlassColors.Mint),
                     )
                 }
             }
@@ -672,21 +711,26 @@ private fun TokenCard(
             Text(
                 quota?.let { "${token.used}/$it 张" } ?: "不限张数",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
             )
         }
         Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            GlassChip("复制邀请", false) {
-                clipboard.setText(
-                    AnnotatedString(
-                        "${inviteLink.ifBlank { "（公网未开启）" }}/workbench\n令牌：${token.token}",
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassChip(
+                label = "复制邀请",
+                selected = false,
+                onClick = {
+                    clipboard.setText(
+                        AnnotatedString(
+                            "${inviteLink.ifBlank { "（公网未开启）" }}/workbench\n令牌：${token.token}",
+                        )
                     )
-                )
-            }
-            if (token.deviceId != null) GlassChip("重置", false, onClick = onReset)
-            if (token.used > 0) GlassChip("清零", false, onClick = onClear)
-            GlassChip("删除", false, onClick = onDelete)
+                },
+                leadingIcon = GlassIcon.Copy,
+            )
+            if (token.deviceId != null) GlassChip(label = "重置", selected = false, onClick = onReset)
+            if (token.used > 0) GlassChip(label = "清零", selected = false, onClick = onClear)
+            GlassChip(label = "删除", selected = false, onClick = onDelete)
         }
     }
 }
@@ -706,12 +750,12 @@ private fun RemotePanel(
     val status = info?.status.orEmpty()
 
     GlassCard(Modifier.fillMaxWidth()) {
-        Text("线路", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Text("线路", style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft)
         Spacer(Modifier.height(6.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("tailscale" to "Funnel", "cloudflare" to "Cloudflare", "localhost-run" to "localhost.run", "auto" to "自动")
                 .forEach { (value, label) ->
-                    GlassChip(label, provider == value, onClick = { provider = value })
+                    GlassChip(label = label, selected = provider == value, onClick = { provider = value })
                 }
         }
         Spacer(Modifier.height(12.dp))
@@ -723,29 +767,69 @@ private fun RemotePanel(
                 else -> "当前关闭"
             },
             style = MaterialTheme.typography.bodySmall,
-            color = if (status == "error") StatusDanger else TextMuted,
+            color = if (status == "error") GlassColors.Danger else GlassColors.InkSoft,
         )
         if (status == "running" && !info?.url.isNullOrBlank()) {
             Spacer(Modifier.height(8.dp))
-            GlassChip("复制地址", false) { clipboard.setText(AnnotatedString(info?.url.orEmpty())) }
+            GlassChip(
+                label = "复制地址",
+                selected = false,
+                onClick = { clipboard.setText(AnnotatedString(info?.url.orEmpty())) },
+                leadingIcon = GlassIcon.Link,
+            )
         }
         info?.enableUrl?.takeIf { it.isNotBlank() }?.let {
             Spacer(Modifier.height(8.dp))
-            Text("Funnel 未开启，先去后台启用：$it", style = MaterialTheme.typography.bodySmall, color = StatusWarn)
+            Text(
+                "Funnel 未开启，先去后台启用：$it",
+                style = MaterialTheme.typography.bodySmall,
+                color = GlassColors.Warn,
+            )
         }
         Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(onClick = { onStart(provider) }, filled = true) {
                 Text("开启", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
-            GlassButton(onClick = onStop) { Text("关闭", color = TextMuted) }
+            GlassButton(onClick = onStop) {
+                Text("关闭", color = GlassColors.InkSoft)
+            }
         }
     }
 }
 
+/* ───────────────────────── 底部面板外壳 ───────────────────────── */
+
+/** 统一底部面板：浅薄荷底、28dp 圆角、一条 38×4 的半透明抓握条。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AdminSheet(
+    onDismiss: () -> Unit,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFFF3FAF6),
+        scrimColor = Color(0x66001810),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 12.dp, bottom = 8.dp)) {
+                Box(
+                    Modifier
+                        .width(38.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x33000000)),
+                )
+            }
+        },
+        content = content,
+    )
+}
+
 /* ───────────────────────── 新建令牌 ───────────────────────── */
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateTokenSheet(
     linkOpen: Boolean,
@@ -757,58 +841,66 @@ private fun CreateTokenSheet(
     var days by remember { mutableStateOf("") }
     var images by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color.White,
-    ) {
+    AdminSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text("新建邀请令牌", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(
+                "新建邀请令牌",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+            )
             Spacer(Modifier.height(4.dp))
-            Text("填了有效期/张数才是试用：过期或张数用完会自动停。", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Text(
+                "填了有效期/张数才是试用：过期或张数用完会自动停。",
+                style = MaterialTheme.typography.bodySmall,
+                color = GlassColors.InkSoft,
+            )
             if (!linkOpen) {
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "公网试用还没开：令牌要绑定当前公网地址，先去「公网试用」开一条线路再建。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = StatusWarn,
+                    color = GlassColors.Warn,
                 )
             }
             Spacer(Modifier.height(14.dp))
-            OutlinedTextField(
-                token,
-                { token = it; localError = null },
-                label = { Text("令牌（3~60 个字符）") },
-                placeholder = { Text("留空自动生成") },
+            GlassTextField(
+                value = token,
+                onValueChange = { token = it; localError = null },
+                label = "令牌（3~60 个字符）",
+                placeholder = "留空自动生成",
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(8.dp))
-            OutlinedTextField(label, { label = it }, label = { Text("备注（给谁用）") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(12.dp))
+            GlassTextField(
+                value = label,
+                onValueChange = { label = it },
+                label = "备注（给谁用）",
+                singleLine = true,
+            )
+            Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    days,
-                    { days = it.filter(Char::isDigit) },
-                    label = { Text("有效天数") },
-                    placeholder = { Text("空=永久") },
-                    singleLine = true,
+                GlassTextField(
+                    value = days,
+                    onValueChange = { days = it.filter(Char::isDigit) },
+                    label = "有效天数",
                     modifier = Modifier.weight(1f),
+                    placeholder = "空=永久",
+                    singleLine = true,
                 )
-                OutlinedTextField(
-                    images,
-                    { images = it.filter(Char::isDigit) },
-                    label = { Text("张数上限") },
-                    placeholder = { Text("空=不限") },
-                    singleLine = true,
+                GlassTextField(
+                    value = images,
+                    onValueChange = { images = it.filter(Char::isDigit) },
+                    label = "张数上限",
                     modifier = Modifier.weight(1f),
+                    placeholder = "空=不限",
+                    singleLine = true,
                 )
             }
             localError?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -830,7 +922,9 @@ private fun CreateTokenSheet(
                 ) {
                     Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
-                GlassButton(onClick = onDismiss) { Text("取消", color = TextMuted) }
+                GlassButton(onClick = onDismiss) {
+                    Text("取消", color = GlassColors.InkSoft)
+                }
             }
         }
     }
@@ -838,7 +932,6 @@ private fun CreateTokenSheet(
 
 /* ───────────────────────── 可见工作流 ───────────────────────── */
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TemplatePickerSheet(
     templates: List<TemplateInfo>,
@@ -849,30 +942,49 @@ private fun TemplatePickerSheet(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color.White,
-    ) {
+    AdminSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-            Text("可见工作流", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Checkbox(checked = all, onCheckedChange = { onToggleAll(it) })
-                Text("全部（新发布的自动可见）", style = MaterialTheme.typography.bodyMedium)
+            Text(
+                "可见工作流",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassCheckbox(checked = all, onCheckedChange = onToggleAll)
+                Text("全部（新发布的自动可见）", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
             }
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
+            Spacer(Modifier.height(6.dp))
+            LazyColumn(
+                Modifier.fillMaxWidth().heightIn(max = 360.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 items(templates, key = { it.id }) { tpl ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = all || tpl.id in selected, enabled = !all, onCheckedChange = { onToggle(tpl.id) })
-                        Text(tpl.name, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassCheckbox(
+                            checked = all || tpl.id in selected,
+                            onCheckedChange = { onToggle(tpl.id) },
+                            enabled = !all,
+                        )
+                        Text(
+                            tpl.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = GlassColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassChip("取消", false, onClick = onDismiss)
-                GlassChip("保存", true, onClick = onSave)
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassButton(onClick = onDismiss) {
+                    Text("取消", color = GlassColors.InkSoft)
+                }
+                GlassButton(onClick = onSave, filled = true) {
+                    Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

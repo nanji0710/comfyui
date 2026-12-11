@@ -7,16 +7,11 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,6 +24,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -39,24 +35,15 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -69,8 +56,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -82,14 +67,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.kyant.backdrop.backdrops.layerBackdrop
-import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.CrashLog
-import com.nanji.comfyworkbench.data.DeviceInfo
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
@@ -102,7 +83,6 @@ import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -110,11 +90,14 @@ import java.util.Locale
 /** 本机自测用：临时把界面按「普通设备」渲染，验证管理页签与参数锁定；发版前置 false。 */
 private const val GUEST_PREVIEW = false
 
-private enum class Tab(val label: String, val icon: String) {
-    Templates("生成", "🎨"),
-    Gallery("图库", "🖼️"),
-    Queue("队列", "📋"),
-    Admin("管理", "⚙️"),
+/** 列表底部留白：保证最后一项能完整滑出来，并且停在底栏上方、不被遮住。 */
+private const val LIST_BOTTOM_PAD = 28
+
+private enum class Tab(val label: String, val icon: GlassIcon) {
+    Templates("生成", GlassIcon.Sparkles),
+    Gallery("图库", GlassIcon.Image),
+    Queue("队列", GlassIcon.List),
+    Admin("管理", GlassIcon.Gear),
 }
 
 @Composable
@@ -127,24 +110,36 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var error by remember { mutableStateOf<String?>(null) }
     var pairGate by remember { mutableStateOf(false) }
     var autoTailscale by remember { mutableStateOf(false) }
+    var booting by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        // 服务器填的是 Tailscale 固定地址（100.64/10 或 *.ts.net）而手机端 VPN 还没连上：
+        // 安卓不允许第三方 App 直接开别人的 VPN，只能先把 Tailscale 拉到前台，等它自己连上。
+        if (Tailscale.isTailscaleAddress(settings.baseUrl) && !Tailscale.isVpnActive(context)) {
+            booting = "正在唤起 Tailscale…"
+            autoTailscale = Tailscale.isInstalled(context) && Tailscale.open(context)
+            if (!autoTailscale) booting = null
+        }
         runCatching { api.me() }
-            .onSuccess { isAdmin = it.admin && !GUEST_PREVIEW }
+            .onSuccess {
+                isAdmin = it.admin && !GUEST_PREVIEW
+                booting = null
+            }
             .onFailure {
                 pairGate = true
                 // 像是网络不通（不是 401）且装了 Tailscale：顺手把 Tailscale 拉起来
-                if ((it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
+                if (!autoTailscale && (it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
                     autoTailscale = Tailscale.open(context)
                 }
             }
     }
 
     if (pairGate) {
-        PairingScreen(api, settings, autoTailscale) {
+        PairingScreen(api, settings, autoTailscale, booting) {
             pairGate = false
+            booting = null
             scope.launch { runCatching { api.me() }.onSuccess { isAdmin = it.admin } }
         }
         return
@@ -153,18 +148,16 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     BackHandler(enabled = detail != null) { detail = null }
     BackHandler(enabled = detail == null && showSettings) { showSettings = false }
 
-    val pageBackdrop = rememberLayerBackdrop()
+    // 页面内容层：渐变底 + 页面内容
     val tabs = remember(isAdmin) {
         buildList { add(Tab.Templates); add(Tab.Gallery); add(Tab.Queue); if (isAdmin) add(Tab.Admin) }
     }
     val index = tabs.indexOf(tab).coerceAtLeast(0)
 
     Box(Modifier.fillMaxSize()) {
-        // 被采样的一层：渐变底 + 页面内容。底栏必须画在它外面，否则会自己采自己。
         Column(
             Modifier
                 .fillMaxSize()
-                .layerBackdrop(pageBackdrop)
                 .drawBehind { drawPageBackdrop() }
                 .statusBarsPadding(),
         ) {
@@ -180,8 +173,15 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 showBack = detail != null || showSettings,
                 onBack = { if (detail != null) detail = null else showSettings = false },
             )
-            // 内容区比屏幕底再收 26dp：落到玻璃底栏下沿以内，底栏下面不漏内容
-            Box(Modifier.weight(1f).navigationBarsPadding().padding(bottom = 26.dp)) {
+            // 内容到玻璃底栏上方为止（底栏 64dp + 上下留白 20dp + 8dp 间隔 = 92dp）：
+            // 内容不会钻到底栏下面，从根上杜绝“内容从玻璃里透出来”；各列表自己再留 128dp 底部内边距
+            Box(
+                Modifier
+                    .weight(1f)
+                    .navigationBarsPadding()
+                    .padding(bottom = 92.dp)
+                    .fadeOutBottom(56.dp),
+            ) {
                 when {
                     showSettings -> SettingsScreen(
                         api = api,
@@ -201,41 +201,49 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
                     else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
                 }
+                booting?.let { hint ->
+                    Box(
+                        Modifier.fillMaxWidth().padding(top = 6.dp),
+                        contentAlignment = Alignment.TopCenter,
+                    ) {
+                        GlassChip(hint, false, onClick = {})
+                    }
+                }
             }
-            // 内容故意滚到底栏下面，玻璃才有东西可折射；各列表自己留 128dp 底部内边距
+            // 内容止于底栏上方，玻璃后面只有页面渐变 + 极光
         }
 
-        ProvidePageBackdrop(pageBackdrop) {
-            // 键盘弹出时收起底栏：否则它会被顶到键盘上面，挡住输入区
-            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-            if (!imeVisible) {
-                Box(
-                    Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    GlassBottomBar(
-                        items = tabs.map { it.icon to it.label },
-                        selectedIndex = if (detail == null && !showSettings) index else -1,
-                        onSelect = { i ->
-                            tab = tabs[i]
-                            detail = null
-                            showSettings = false
-                        },
-                    )
-                }
+        // 键盘弹出时收起底栏：否则它会被顶到键盘上面，挡住输入区
+        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        if (!imeVisible) {
+            Box(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+            ) {
+                GlassBottomBar(
+                    items = tabs.map { GlassTab(it.icon, it.label) },
+                    selectedIndex = if (detail == null && !showSettings) index else -1,
+                    onSelect = { i ->
+                        tab = tabs[i]
+                        detail = null
+                        showSettings = false
+                    },
+                )
             }
         }
     }
 
     error?.let { message ->
-        AlertDialog(
-            onDismissRequest = { error = null },
-            confirmButton = { TextButton(onClick = { error = null }) { Text("知道了") } },
-            title = { Text("出错了") },
-            text = { Text(message) },
+        GlassDialog(
+            title = "出错了",
+            message = message,
+            confirmLabel = "知道了",
+            dismissLabel = "关闭",
+            onConfirm = { error = null },
+            onDismiss = { error = null },
         )
     }
 }
@@ -247,11 +255,12 @@ private fun PairingScreen(
     api: WorkbenchApi,
     settings: Settings,
     autoTailscale: Boolean,
+    initialStatus: String?,
     onDone: () -> Unit,
 ) {
     var url by remember { mutableStateOf(settings.baseUrl) }
     var token by remember { mutableStateOf(settings.accessToken) }
-    var status by remember { mutableStateOf<String?>(null) }
+    var status by remember { mutableStateOf(initialStatus) }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -271,24 +280,7 @@ private fun PairingScreen(
     Box(
         Modifier
             .fillMaxSize()
-            .drawBehind {
-                drawRect(
-                    Brush.verticalGradient(
-                        listOf(Color(0xFFFAFDFB), Color(0xFFE9F6F0), Color(0xFFD7EFE4)),
-                    )
-                )
-                val center = Offset(size.width * 0.18f, size.height * 0.82f)
-                val radius = size.width
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        listOf(Color(0x668FE3C8), Color(0x008FE3C8)),
-                        center = center,
-                        radius = radius,
-                    ),
-                    radius = radius,
-                    center = center,
-                )
-            },
+            .drawBehind { drawPageBackdrop() },
     ) {
         Column(
             Modifier
@@ -297,42 +289,44 @@ private fun PairingScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 24.dp),
+                .padding(horizontal = 16.dp),
         ) {
             Spacer(Modifier.height(64.dp))
             Box(
                 Modifier
-                    .width(56.dp)
-                    .height(56.dp)
+                    .size(56.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(Color(0xFF8FE3C8), Color(0xFF2F917A)))),
+                    .background(Brush.linearGradient(listOf(GlassColors.MintLight, GlassColors.MintDeep))),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("工", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                GlassIconView(GlassIcon.Sparkles, Modifier.size(26.dp), tint = Color.White)
             }
             Spacer(Modifier.height(16.dp))
-            Text("连接工作台", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                "连接工作台",
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+            )
             Spacer(Modifier.height(6.dp))
             Text(
                 "手机连上 Tailscale 后直接点「连接」即可；\n家里局域网需要填访问口令。",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
             )
             Spacer(Modifier.height(22.dp))
-            OutlinedTextField(
+            GlassTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = { Text("服务器地址") },
+                label = "服务器地址",
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
+            Spacer(Modifier.height(12.dp))
+            GlassTextField(
                 value = token,
                 onValueChange = { token = it },
-                label = { Text("访问口令（Tailscale 可留空）") },
+                label = "访问口令（Tailscale 可留空）",
                 singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
             )
             Spacer(Modifier.height(18.dp))
             GlassButton(
@@ -386,18 +380,16 @@ private fun PairingScreen(
             }
             status?.let {
                 Spacer(Modifier.height(14.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = StatusWarn)
+                Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Warn)
             }
             if (tailscaleInstalled) {
                 Spacer(Modifier.height(14.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassButton(onClick = { Tailscale.open(context) }) {
-                        Text("打开 Tailscale", color = AccentLight, fontWeight = FontWeight.Medium)
-                    }
+                    GlassChip("打开 Tailscale", false, onClick = { Tailscale.open(context) })
                     Text(
                         if (autoTailscale) "已帮你拉起 Tailscale，连上后自动进入" else "连上后会自动进入，不用再点",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                     )
                 }
             }
@@ -405,13 +397,13 @@ private fun PairingScreen(
             Text(
                 "安卓不允许第三方 App 直接开关 VPN，所以只能一键跳到 Tailscale；连上后本页 2.5 秒轮询一次，会自动进来。",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
             )
             Spacer(Modifier.height(10.dp))
             Text(
                 "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址（如 192.168.x.x:8189）。",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
             )
             Spacer(Modifier.height(40.dp))
         }
@@ -423,41 +415,30 @@ private fun PairingScreen(
 @Composable
 private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showBack) {
-            TextButton(onClick = onBack) { Text("←", style = MaterialTheme.typography.titleLarge) }
+            GlassIconButton(GlassIcon.ArrowLeft, onClick = onBack)
+            Spacer(Modifier.width(10.dp))
         }
         Text(
             title,
             style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.SemiBold,
+            color = GlassColors.Ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f).padding(start = if (showBack) 0.dp else 4.dp),
+            modifier = Modifier.weight(1f),
         )
     }
 }
 
 @Composable
-fun GlassCard(
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Card(
-        modifier = modifier.then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
-        colors = CardDefaults.cardColors(containerColor = Color(0xF7FFFFFF), contentColor = MaterialTheme.colorScheme.onSurface),
-        border = BorderStroke(1.dp, Color(0x2E407A62)),
-    ) {
-        Column(Modifier.padding(16.dp), content = content)
-    }
-}
-
-@Composable
 private fun Loading() {
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = GlassColors.MintDeep, strokeWidth = 2.5.dp)
+    }
 }
 
 /** 带鉴权头的图片：/api/image 和 JSON 接口一样要令牌/设备 cookie，Coil 默认请求带不上。 */
@@ -487,39 +468,31 @@ private fun AuthedImage(
     )
 }
 
-@Composable
-private fun EmptyState(title: String, hint: String? = null) {
-    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = TextMuted)
-            if (hint != null) {
-                Spacer(Modifier.height(6.dp))
-                Text(hint, style = MaterialTheme.typography.bodySmall, color = TextMuted)
-            }
-        }
-    }
-}
-
 /* ───────────────────────── 模板列表 ───────────────────────── */
 
 @Composable
 private fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
     GlassCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text("连接", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
+            Text("连接", style = MaterialTheme.typography.titleSmall, color = GlassColors.Ink, modifier = Modifier.weight(1f))
             GlassChip("重新检查", false, onClick = onRetry)
         }
         Spacer(Modifier.height(6.dp))
         if (checks == null) {
-            Text("检查中…", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Text("检查中…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
         } else {
             checks.forEach { (label, value) ->
                 Row(Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
-                    Text(label, color = TextMuted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.width(72.dp))
+                    Text(
+                        label,
+                        color = GlassColors.InkSoft,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.width(72.dp),
+                    )
                     Text(
                         value,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (value.startsWith("❌")) StatusDanger else MaterialTheme.colorScheme.onSurface,
+                        color = if (value.startsWith("❌")) GlassColors.Danger else GlassColors.Ink,
                     )
                 }
             }
@@ -574,12 +547,12 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
             DiagCard(checks) { reload += 1 }
             Text(
                 failed ?: "还没有模板：先在电脑上「发布到工作台」",
-                color = TextMuted,
+                color = GlassColors.InkSoft,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         else -> LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LIST_BOTTOM_PAD.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
@@ -613,13 +586,13 @@ private fun StatusStrip(
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Box(Modifier.width(8.dp).height(8.dp).clip(CircleShape).background(Color(0xFF45B08C)))
+        Box(Modifier.size(8.dp).clip(CircleShape).background(GlassColors.Mint))
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 if (loading) "正在刷新…" else "已连接 · $count 个工作流",
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = GlassColors.Ink,
                 fontWeight = FontWeight.Medium,
             )
             Text(
@@ -631,7 +604,7 @@ private fun StatusStrip(
                     if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 刷新")
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -647,10 +620,9 @@ private fun WorkflowCard(tpl: TemplateInfo, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box(
                 Modifier
-                    .width(44.dp)
-                    .height(44.dp)
-                    .clip(MaterialTheme.shapes.medium)
-                    .background(Brush.linearGradient(listOf(Color(0xFF9FF0D8), Color(0xFF4FB492)))),
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(Brush.linearGradient(listOf(GlassColors.MintLight, GlassColors.Mint))),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -666,16 +638,17 @@ private fun WorkflowCard(tpl: TemplateInfo, onClick: () -> Unit) {
                     tpl.name,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    color = GlassColors.Ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = GlassColors.InkSoft,
                 )
             }
-            Text("›", color = TextMuted, style = MaterialTheme.typography.titleMedium)
+            GlassChevron()
         }
     }
 }
@@ -729,223 +702,259 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 }
             }
         }
-        LazyColumn(
-            modifier = Modifier.weight(1f),
-            state = listState,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+        // 生成按钮固定在列表下方的布局流里（不浮动），列表最后一项不会被它和底栏遮住
+        // 列表外面再包一层 36dp 渐隐：滚到视口下沿被截断的卡片自然淡出，不再是硬切边
+        Box(
+            Modifier
+                .weight(1f)
+                .fadeIntoPageBottom(36.dp),
         ) {
-            item {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(template.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${template.params.size} 个参数",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    template.name,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = GlassColors.Ink,
+                                )
+                                Text(
+                                    "${template.params.size} 个参数",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GlassColors.InkSoft,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(Modifier.width(10.dp))
+                            GlassSegmented(
+                                options = listOf("普通", "专业"),
+                                selectedIndex = if (pro) 1 else 0,
+                                onSelect = { pro = it == 1 },
+                                modifier = Modifier.width(132.dp),
                             )
                         }
-                        Spacer(Modifier.width(10.dp))
-                        GlassSegmented(
-                            options = listOf("普通", "专业"),
-                            selectedIndex = if (pro) 1 else 0,
-                            onSelect = { pro = it == 1 },
-                            modifier = Modifier.width(132.dp),
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            if (pro) {
+                                "专业：显示采样步数 / CFG / 采样器 / 模型 / 参考图等全部 ${template.params.size} 项参数"
+                            } else {
+                                "普通：只留提示词和常用下拉（其余参数用默认值）"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GlassColors.InkFaint,
                         )
                     }
                 }
-            }
 
-            if (prompts.isNotEmpty()) {
-                item {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Text("提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                        Spacer(Modifier.height(6.dp))
-                        prompts.forEachIndexed { index, spec ->
-                            if (index > 0) Spacer(Modifier.height(10.dp))
-                            OutlinedTextField(
-                                value = values[spec.key]?.toString().orEmpty(),
-                                onValueChange = { values[spec.key] = it },
-                                label = { Text(spec.label) },
-                                placeholder = { Text("描述你想要的画面…") },
-                                minLines = if (spec.multiline) 4 else 2,
-                                maxLines = 8,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        }
-                        if (prompts.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
-                            val firstKey = prompts.first().key
-                            val current = values[firstKey]?.toString().orEmpty()
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    "提示词库",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextMuted,
-                                    modifier = Modifier.weight(1f),
+                if (prompts.isNotEmpty()) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Text("提示词", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                            Spacer(Modifier.height(6.dp))
+                            prompts.forEachIndexed { index, spec ->
+                                if (index > 0) Spacer(Modifier.height(10.dp))
+                                GlassTextField(
+                                    value = values[spec.key]?.toString().orEmpty(),
+                                    onValueChange = { values[spec.key] = it },
+                                    label = spec.label,
+                                    placeholder = "描述你想要的画面…",
+                                    minLines = if (spec.multiline) 4 else 2,
+                                    maxLines = 8,
+                                    modifier = Modifier.fillMaxWidth(),
                                 )
-                                if (current.isNotBlank()) {
-                                    GlassChip("＋ 存起来", false) {
-                                        scope.launch {
-                                            runCatching {
-                                                api.savePrompt(current, current.replace("\n", " ").take(12), template.name)
-                                            }
-                                            library = runCatching { api.prompts() }.getOrDefault(library)
-                                        }
+                            }
+                            if (prompts.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                val firstKey = prompts.first().key
+                                val current = values[firstKey]?.toString().orEmpty()
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        "提示词库",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GlassColors.InkSoft,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    if (current.isNotBlank()) {
+                                        GlassChip(
+                                            label = "＋ 存起来",
+                                            selected = false,
+                                            onClick = {
+                                                scope.launch {
+                                                    runCatching {
+                                                        api.savePrompt(current, current.replace("\n", " ").take(12), template.name)
+                                                    }
+                                                    library = runCatching { api.prompts() }.getOrDefault(library)
+                                                }
+                                            },
+                                        )
                                     }
                                 }
-                            }
-                            Spacer(Modifier.height(6.dp))
-                            val mine = library.filter { it.template.isBlank() || it.template == template.name }
-                            if (mine.isEmpty()) {
-                                Text(
-                                    "这个工作流还没有收藏的提示词（输了字点「存起来」）",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TextMuted,
-                                )
-                            } else {
-                                var showAll by remember { mutableStateOf(false) }
-                                ChipRow(
-                                    options = mine.take(6).map { it.title },
-                                    selected = null,
-                                    onSelect = { title ->
-                                        mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
-                                    },
-                                )
-                                if (mine.size > 6) {
-                                    Spacer(Modifier.height(8.dp))
-                                    GlassChip("全部 ${mine.size} 条", false, onClick = { showAll = true })
-                                }
-                                if (showAll) {
-                                    OptionSheet(
-                                        title = "提示词库",
-                                        options = mine.map { it.title },
+                                Spacer(Modifier.height(6.dp))
+                                val mine = library.filter { it.template.isBlank() || it.template == template.name }
+                                if (mine.isEmpty()) {
+                                    Text(
+                                        "这个工作流还没有收藏的提示词（输了字点「存起来」）",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GlassColors.InkSoft,
+                                    )
+                                } else {
+                                    var showAll by remember { mutableStateOf(false) }
+                                    ChipRow(
+                                        options = mine.take(6).map { it.title },
                                         selected = null,
                                         onSelect = { title ->
                                             mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
                                         },
-                                        onDismiss = { showAll = false },
                                     )
+                                    if (mine.size > 6) {
+                                        Spacer(Modifier.height(8.dp))
+                                        GlassChip("全部 ${mine.size} 条", false, onClick = { showAll = true })
+                                    }
+                                    if (showAll) {
+                                        OptionSheet(
+                                            title = "提示词库",
+                                            options = mine.map { it.title },
+                                            selected = null,
+                                            onSelect = { title ->
+                                                mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
+                                            },
+                                            onDismiss = { showAll = false },
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (choices.isNotEmpty()) {
-                item {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        choices.forEachIndexed { index, spec ->
-                            if (index > 0) Spacer(Modifier.height(14.dp))
-                            ChoiceField(
-                                spec = spec,
-                                value = values[spec.key] as? String,
-                                enabled = isAdmin,
-                            ) { values[spec.key] = it }
-                        }
-                    }
-                }
-            }
-
-            if (pro && extras.isNotEmpty()) {
-                item {
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Text("专业参数", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                        Spacer(Modifier.height(10.dp))
-                        extras.forEachIndexed { index, spec ->
-                            if (index > 0) Spacer(Modifier.height(12.dp))
-                            ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
-                        }
-                        if (negatives.isNotEmpty()) {
-                            Spacer(Modifier.height(12.dp))
-                            negatives.forEach { spec ->
-                                OutlinedTextField(
-                                    value = values[spec.key]?.toString().orEmpty(),
-                                    onValueChange = { values[spec.key] = it },
-                                    label = { Text(spec.label) },
-                                    minLines = 2,
-                                    maxLines = 6,
-                                    modifier = Modifier.fillMaxWidth(),
-                                )
-                                Spacer(Modifier.height(10.dp))
+                if (choices.isNotEmpty()) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            choices.forEachIndexed { index, spec ->
+                                if (index > 0) Spacer(Modifier.height(14.dp))
+                                ChoiceField(
+                                    spec = spec,
+                                    value = values[spec.key] as? String,
+                                    enabled = isAdmin,
+                                ) { values[spec.key] = it }
                             }
                         }
                     }
                 }
-            } else if (extras.isNotEmpty() || negatives.isNotEmpty()) {
-                item {
-                    GlassCard(Modifier.fillMaxWidth(), onClick = { pro = true }) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                "还有 ${extras.size + negatives.size} 个专业参数",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Text("展开 ›", style = MaterialTheme.typography.bodySmall, color = AccentLight)
-                        }
-                    }
-                }
-            }
 
-            item {
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Text("一次生成几张", style = MaterialTheme.typography.bodySmall, color = TextMuted)
-                    Spacer(Modifier.height(8.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1, 2, 4, 8).forEach { option ->
-                            GlassChip(option.toString(), batch == option, onClick = { batch = option })
-                        }
-                    }
-                }
-            }
-
-            error?.let {
-                item { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) }
-            }
-
-            run?.let { info ->
-                item {
-                    val images = info.items.flatMap { it.images }
-                    GlassCard(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                when (info.status) {
-                                    "done" -> "已完成"
-                                    "error" -> "出错了"
-                                    "cancelled" -> "已取消"
-                                    else -> "排队/生成中…"
-                                },
-                                style = MaterialTheme.typography.titleSmall,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (busy) CircularProgressIndicator(Modifier.width(18.dp).height(18.dp), strokeWidth = 2.dp)
-                        }
-                        if (images.isNotEmpty()) {
+                if (pro && extras.isNotEmpty()) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Text("专业参数", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
                             Spacer(Modifier.height(10.dp))
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(2),
-                                modifier = Modifier.fillMaxWidth().height(230.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                gridItems(images) { image ->
-                                    AuthedImage(
-                                        api = api,
-                                        image = image,
-                                        width = 400,
-                                        modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
+                            extras.forEachIndexed { index, spec ->
+                                if (index > 0) Spacer(Modifier.height(12.dp))
+                                ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
+                            }
+                            if (negatives.isNotEmpty()) {
+                                Spacer(Modifier.height(12.dp))
+                                negatives.forEach { spec ->
+                                    GlassTextField(
+                                        value = values[spec.key]?.toString().orEmpty(),
+                                        onValueChange = { values[spec.key] = it },
+                                        label = spec.label,
+                                        minLines = 2,
+                                        maxLines = 6,
+                                        modifier = Modifier.fillMaxWidth(),
                                     )
+                                    Spacer(Modifier.height(10.dp))
                                 }
                             }
                         }
-                        info.items.firstOrNull { it.error != null }?.error?.let {
-                            Spacer(Modifier.height(6.dp))
-                            Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                    }
+                } else if (extras.isNotEmpty() || negatives.isNotEmpty()) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth(), onClick = { pro = true }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "还有 ${extras.size + negatives.size} 个专业参数",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GlassColors.InkSoft,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text("展开", style = MaterialTheme.typography.bodySmall, color = GlassColors.MintDeep)
+                                Spacer(Modifier.width(4.dp))
+                                GlassChevron(tint = GlassColors.MintDeep)
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    GlassCard(Modifier.fillMaxWidth()) {
+                        Text("一次生成几张", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                        Spacer(Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(1, 2, 4, 8).forEach { option ->
+                                GlassChip(option.toString(), batch == option, onClick = { batch = option })
+                            }
+                        }
+                    }
+                }
+
+                error?.let {
+                    item { Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall) }
+                }
+
+                run?.let { info ->
+                    item {
+                        val images = info.items.flatMap { it.images }
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    when (info.status) {
+                                        "done" -> "已完成"
+                                        "error" -> "出错了"
+                                        "cancelled" -> "已取消"
+                                        else -> "排队/生成中…"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = GlassColors.Ink,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                if (busy) {
+                                    CircularProgressIndicator(
+                                        Modifier.size(18.dp),
+                                        strokeWidth = 2.dp,
+                                        color = GlassColors.MintDeep,
+                                    )
+                                }
+                            }
+                            if (images.isNotEmpty()) {
+                                Spacer(Modifier.height(10.dp))
+                                LazyVerticalGrid(
+                                    columns = GridCells.Fixed(2),
+                                    modifier = Modifier.fillMaxWidth().height(230.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    gridItems(images) { image ->
+                                        AuthedImage(
+                                            api = api,
+                                            image = image,
+                                            width = 400,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
+                                        )
+                                    }
+                                }
+                            }
+                            info.items.firstOrNull { it.error != null }?.error?.let {
+                                Spacer(Modifier.height(6.dp))
+                                Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                            }
                         }
                     }
                 }
@@ -956,14 +965,16 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
             Modifier
                 .fillMaxWidth()
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp)
-                .padding(bottom = 96.dp),
+                .padding(bottom = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             if (busy) {
-                GlassChip("取消", false) {
-                    scope.launch { runCatching { currentRunId?.let { api.cancel(it) } } }
-                }
+                GlassChip(
+                    label = "取消",
+                    selected = false,
+                    onClick = { scope.launch { runCatching { currentRunId?.let { api.cancel(it) } } } },
+                )
             }
             GlassButton(
                 onClick = {
@@ -1020,12 +1031,14 @@ private fun ChoiceField(
     if (!enabled) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
-                spec.label + " 🔒",
+                spec.label,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
                 modifier = Modifier.weight(1f),
             )
-            Text(current, style = MaterialTheme.typography.bodyMedium, color = TextMuted)
+            GlassIconView(GlassIcon.Lock, Modifier.size(13.dp), tint = GlassColors.InkFaint)
+            Spacer(Modifier.width(6.dp))
+            Text(current, style = MaterialTheme.typography.bodyMedium, color = GlassColors.InkSoft)
         }
         return
     }
@@ -1033,7 +1046,7 @@ private fun ChoiceField(
     // 选项少且字都不长（flow / euler 这种）才铺胶囊；模型文件名那种长选项一律收成一行
     val shortOptions = spec.options.size <= 4 && spec.options.sumOf { it.length } <= 26
     if (shortOptions) {
-        Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Text(spec.label, style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
         Spacer(Modifier.height(6.dp))
         ChipRow(spec.options, current, onSelect = onChange)
         return
@@ -1042,8 +1055,7 @@ private fun ChoiceField(
     Row(
         Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.medium)
-            .background(Color(0x8CF2F8F4))
+            .liquidGlass(RoundedCornerShape(14.dp), GlassTone.Clear, elevation = 1.dp)
             .clickable { sheet = true }
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1052,7 +1064,7 @@ private fun ChoiceField(
             Text(
                 spec.label,
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -1061,13 +1073,14 @@ private fun ChoiceField(
                 current,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
+                color = GlassColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Text("${spec.options.size} 项", style = MaterialTheme.typography.labelSmall, color = TextMuted)
+        Text("${spec.options.size} 项", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
         Spacer(Modifier.width(6.dp))
-        Text("›", color = TextMuted)
+        GlassChevron()
     }
 
     if (sheet) {
@@ -1092,14 +1105,24 @@ private fun ParamField(
 ) {
     when (spec.type) {
         "bool" -> Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(spec.label + if (isAdmin) "" else " 🔒", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Switch(checked = value == true, enabled = isAdmin, onCheckedChange = { onChange(it) })
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    spec.label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = GlassColors.Ink,
+                )
+                if (!isAdmin) {
+                    Spacer(Modifier.width(6.dp))
+                    GlassIconView(GlassIcon.Lock, Modifier.size(13.dp), tint = GlassColors.InkFaint)
+                }
+            }
+            GlassSwitch(checked = value == true, onCheckedChange = { onChange(it) }, enabled = isAdmin)
         }
 
         "select" -> {
             var sheet by remember { mutableStateOf(false) }
             Column {
-                Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text(spec.label, style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
                 Spacer(Modifier.height(6.dp))
                 if (spec.options.size <= 8) {
                     ChipRow(spec.options, value as? String, onSelect = { onChange(it) })
@@ -1108,8 +1131,12 @@ private fun ParamField(
                         Text(
                             (value as? String).orEmpty().ifBlank { "选择…" },
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
+                            color = GlassColors.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
+                        Spacer(Modifier.weight(1f))
+                        GlassChevron()
                     }
                     if (sheet) {
                         OptionSheet(
@@ -1124,13 +1151,13 @@ private fun ParamField(
             }
         }
 
-        "number" -> OutlinedTextField(
+        "number" -> GlassTextField(
             enabled = isAdmin,
             value = value?.toString().orEmpty(),
             onValueChange = { text ->
                 onChange(if (spec.integer) text.filter { it.isDigit() || it == '-' } else text.filter { it.isDigit() || it == '-' || it == '.' })
             },
-            label = { Text(spec.label) },
+            label = spec.label,
             singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             modifier = Modifier.fillMaxWidth(),
@@ -1166,36 +1193,49 @@ private fun ParamField(
                 }
             }
             Column {
-                Text(spec.label, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                Text(spec.label, style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                Spacer(Modifier.height(6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (name.isNotBlank()) {
                         AuthedImage(
                             api = api,
                             image = ImageRef(name, "", "input"),
                             width = 160,
-                            modifier = Modifier.width(56.dp).height(56.dp).clip(MaterialTheme.shapes.small),
+                            modifier = Modifier.size(56.dp).clip(MaterialTheme.shapes.small),
                         )
                     }
-                    OutlinedButton(
+                    GlassButton(
                         onClick = {
                             launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         },
                         enabled = !uploading,
                     ) {
-                        Text(if (uploading) "上传中…" else if (name.isBlank()) "选择图片" else "换一张")
+                        GlassIconView(GlassIcon.Upload, Modifier.size(15.dp), tint = GlassColors.InkSoft)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (uploading) "上传中…" else if (name.isBlank()) "选择图片" else "换一张",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GlassColors.Ink,
+                        )
                     }
                     if (name.isNotBlank()) {
-                        Text(name, style = MaterialTheme.typography.bodySmall, color = TextMuted, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            name,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                uploadError?.let { Text(it, color = StatusDanger, style = MaterialTheme.typography.bodySmall) }
+                uploadError?.let { Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall) }
             }
         }
 
-        else -> OutlinedTextField(
+        else -> GlassTextField(
             value = value?.toString().orEmpty(),
             onValueChange = { onChange(it) },
-            label = { Text(spec.label) },
+            label = spec.label,
             minLines = if (spec.multiline) 3 else 1,
             maxLines = if (spec.multiline) 8 else 3,
             modifier = Modifier.fillMaxWidth(),
@@ -1248,17 +1288,17 @@ private fun GalleryScreen(api: WorkbenchApi) {
             verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text("图库还是空的", color = TextMuted)
+            Text("图库还是空的", color = GlassColors.InkSoft)
             Spacer(Modifier.height(6.dp))
-            Text("生成成功的图会出现在这里", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+            Text("生成成功的图会出现在这里", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
             Spacer(Modifier.height(14.dp))
             RefreshChip(loading, onClick = { reload += 1 })
         }
         else -> LazyVerticalGrid(
             columns = GridCells.Fixed(3),
-            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 128.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LIST_BOTTOM_PAD.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-head") {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -1268,7 +1308,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                             if (updatedAt > 0 && !loading) append(" · ${formatClock(updatedAt)} 刷新")
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                         modifier = Modifier.weight(1f),
                     )
                     RefreshChip(loading, onClick = { reload += 1 })
@@ -1279,7 +1319,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                     Text(
                         group.day,
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                         modifier = Modifier.padding(vertical = 6.dp),
                     )
                 }
@@ -1291,7 +1331,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         width = 360,
                         modifier = Modifier
                             .aspectRatio(1f)
-                            .clip(MaterialTheme.shapes.small)
+                            .clip(RoundedCornerShape(14.dp))
                             .clickable { toast = null; viewer = item },
                     )
                 }
@@ -1306,26 +1346,24 @@ private fun GalleryScreen(api: WorkbenchApi) {
         var busy by remember(key) { mutableStateOf(false) }
         var note by remember(key) { mutableStateOf<String?>(null) }
 
-        Dialog(onDismissRequest = { viewer = null }) {
+        GlassDialogSurface(onDismiss = { viewer = null }) {
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .background(Color(0xFFFFFFFF), MaterialTheme.shapes.large)
-                    .verticalScroll(rememberScrollState())
-                    .padding(12.dp),
+                    .verticalScroll(rememberScrollState()),
             ) {
                 AuthedImage(
                     api = api,
                     image = image,
                     width = 1280,
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(240.dp).clip(MaterialTheme.shapes.medium),
+                    modifier = Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(18.dp)),
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     run.templateName.ifBlank { "未命名工作流" } + " · " + formatTime(run.createdAt),
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = GlassColors.InkSoft,
                 )
                 if (run.prompt.isNotBlank()) {
                     Spacer(Modifier.height(8.dp))
@@ -1333,27 +1371,28 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         Text(
                             run.prompt,
                             style = MaterialTheme.typography.bodyMedium,
+                            color = GlassColors.Ink,
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
                 } else {
                     Spacer(Modifier.height(8.dp))
-                    Text("这张图没记录提示词", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                    Text("这张图没记录提示词", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
                 }
                 if (run.negative.isNotBlank()) {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         "负面：${run.negative}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = TextMuted,
+                        color = GlassColors.InkSoft,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    TextButton(
+                    GlassButton(
                         onClick = {
                             scope.launch {
                                 val on = runCatching { api.toggleFavorite(image, key !in favorites) }.getOrDefault(false)
@@ -1361,8 +1400,21 @@ private fun GalleryScreen(api: WorkbenchApi) {
                                 note = if (on) "已收藏" else "已取消收藏"
                             }
                         },
-                    ) { Text(if (key in favorites) "♥ 已收藏" else "♡ 收藏") }
-                    TextButton(
+                    ) {
+                        GlassIconView(
+                            GlassIcon.Heart,
+                            Modifier.size(15.dp),
+                            tint = if (key in favorites) GlassColors.Danger else GlassColors.InkSoft,
+                            filled = key in favorites,
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (key in favorites) "已收藏" else "收藏",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = GlassColors.Ink,
+                        )
+                    }
+                    GlassButton(
                         onClick = {
                             scope.launch {
                                 try {
@@ -1374,9 +1426,13 @@ private fun GalleryScreen(api: WorkbenchApi) {
                                 }
                             }
                         },
-                    ) { Text("保存到相册") }
+                    ) {
+                        GlassIconView(GlassIcon.Download, Modifier.size(15.dp), tint = GlassColors.InkSoft)
+                        Spacer(Modifier.width(6.dp))
+                        Text("保存到相册", style = MaterialTheme.typography.labelLarge, color = GlassColors.Ink)
+                    }
                 }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                     GlassButton(
                         onClick = {
@@ -1398,21 +1454,26 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         enabled = !busy && run.templateId.isNotBlank(),
                         filled = true,
                     ) {
+                        GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                        Spacer(Modifier.width(6.dp))
                         Text(
                             if (busy) "提交中…" else "按这条再来一张",
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge,
                         )
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = { viewer = null }) { Text("关闭") }
+                    GlassButton(onClick = { viewer = null }) {
+                        Text("关闭", style = MaterialTheme.typography.labelLarge, color = GlassColors.InkSoft)
+                    }
                 }
                 (note ?: toast)?.let {
                     Spacer(Modifier.height(6.dp))
                     Text(
                         it,
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (it.contains("失败") || it.contains("连不上")) StatusDanger else StatusOk,
+                        color = if (it.contains("失败") || it.contains("连不上")) GlassColors.Danger else GlassColors.Ok,
                     )
                 }
             }
@@ -1461,26 +1522,24 @@ private fun SettingsScreen(
             .imePadding()
             .padding(16.dp),
     ) {
-        OutlinedTextField(
+        GlassTextField(
             value = url,
             onValueChange = { url = it },
-            label = { Text("服务器地址") },
+            label = "服务器地址",
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(8.dp))
         Text(
             "Tailscale：http://100.x.y.z:8189\n局域网：http://192.168.x.x:8189",
             style = MaterialTheme.typography.bodySmall,
-            color = TextMuted,
+            color = GlassColors.InkSoft,
         )
         Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
+        GlassTextField(
             value = token,
             onValueChange = { token = it },
-            label = { Text("访问口令（仅局域网需要）") },
+            label = "访问口令（仅局域网需要）",
             singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1508,11 +1567,13 @@ private fun SettingsScreen(
                 },
                 enabled = !busy,
                 filled = true,
-            ) { Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold) }
+            ) {
+                Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
             Text(
                 "保存后按左上角 ← 回管理页",
                 style = MaterialTheme.typography.bodySmall,
-                color = TextMuted,
+                color = GlassColors.InkSoft,
                 modifier = Modifier.align(Alignment.CenterVertically),
             )
         }
@@ -1521,36 +1582,54 @@ private fun SettingsScreen(
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (it.startsWith("连接成功")) StatusOk else StatusWarn,
+                color = if (it.startsWith("连接成功")) GlassColors.Ok else GlassColors.Warn,
             )
         }
         Spacer(Modifier.height(24.dp))
-        Text("工作台 App ${com.nanji.comfyworkbench.BuildConfig.VERSION_NAME} · 仅自己使用，访客请用公网链接", style = MaterialTheme.typography.bodySmall, color = TextMuted)
+        Text(
+            "工作台 App ${com.nanji.comfyworkbench.BuildConfig.VERSION_NAME} · 仅自己使用，访客请用公网链接",
+            style = MaterialTheme.typography.bodySmall,
+            color = GlassColors.InkSoft,
+        )
 
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (Tailscale.isInstalled(context)) {
-                GlassChip("打开 Tailscale", false) { Tailscale.open(context) }
+                GlassChip("打开 Tailscale", false, onClick = { Tailscale.open(context) })
             }
-            GlassChip("清空崩溃日志", false) {
-                CrashLog.clear(context)
-                crashText = null
-            }
+            GlassChip("系统 VPN 设置", false, onClick = { Tailscale.openVpnSettings(context) })
+        }
+        Spacer(Modifier.height(6.dp))
+        GlassHint("想开机自动连，请在系统设置里给 Tailscale 开「始终开启的 VPN」")
+        Spacer(Modifier.height(10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlassChip(
+                label = "清空崩溃日志",
+                selected = false,
+                onClick = {
+                    CrashLog.clear(context)
+                    crashText = null
+                },
+            )
         }
         crashText?.let { log ->
             Spacer(Modifier.height(14.dp))
             GlassCard(Modifier.fillMaxWidth()) {
-                Text("上次崩溃（把这段发给我就能定位）", style = MaterialTheme.typography.bodySmall, color = StatusDanger)
+                Text("上次崩溃（把这段发给我就能定位）", style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     log.lineSequence().take(8).joinToString("\n"),
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextMuted,
+                    color = GlassColors.InkSoft,
                     maxLines = 8,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(8.dp))
-                GlassChip("复制日志", false) { clipboard.setText(AnnotatedString(log)) }
+                GlassChip(
+                    label = "复制日志",
+                    selected = false,
+                    onClick = { clipboard.setText(AnnotatedString(log)) },
+                )
             }
         }
     }
