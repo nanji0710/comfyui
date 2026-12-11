@@ -1,24 +1,25 @@
 package com.nanji.comfyworkbench.data
 
+import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
- * 进程内缓存（0.9.1 新增）。
+ * 进程内 + 磁盘缓存（0.9.1 内存版 / 0.9.2 加磁盘持久化）。
  *
- * 背景：以前每个页面都在自己的 `remember` 里存数据，切页签 / 进工作流再返回时页面被销毁重建，
- * 数据全部丢失 → 每次都要重新走一遍网络（走 Tailscale 固定 IP 时尤其慢），表现为“转圈圈”。
+ * 背景：每个页面原来把数据存在自己的 `remember` 里，切页签 / 进工作流再返回时页面被销毁重建，
+ * 数据全丢 → 每次重新走网络（走 Tailscale 中继时单程 RTT ~420ms），表现为“转圈圈”。
  *
- * 这里把最近一次成功的数据留在进程里：
- *  - 页面一进来先用缓存**立即显示**，不再白屏转圈；
- *  - 数据超过 TTL 才在后台静默刷新（手动点「刷新」永远强制刷新）；
- *  - 顺带把列表滚动位置也存下来，切回来不会跳回顶部。
- *
- * 不持久化（App 重启就清空），也不含敏感内容（只有模板/图库/任务等元数据）。
+ * 现在的策略：
+ *  - 内存缓存：页面一进来立即渲染，超过 TTL 才后台静默刷新；
+ *  - 磁盘缓存：App 被系统杀掉再打开也先显示上次的数据（再后台刷新），冷启动不白屏；
+ *  - 换服务器 / 重新配对时 `clear()`，不会串台。
  */
 object WorkbenchStore {
 
-    /** 各类数据的“新鲜期”，超过就在后台刷一次。 */
     const val TTL_TEMPLATES = 20_000L
     const val TTL_DETAIL = 5 * 60_000L
     const val TTL_GALLERY = 15_000L
@@ -26,6 +27,10 @@ object WorkbenchStore {
     const val TTL_ME = 30_000L
     const val TTL_ADMIN = 15_000L
     const val TTL_PROMPTS = 60_000L
+
+    private const val PREFS = "wb_cache_v2"
+    private const val KEY_SERVER = "server"
+    private var prefs: SharedPreferences? = null
 
     var templates: List<TemplateInfo>? = null
         private set
@@ -73,7 +78,6 @@ object WorkbenchStore {
     var adminAt: Long = 0L
         private set
 
-    // 滚动位置（同一时刻只有一个页面在用）
     val templatesScroll = LazyListState()
     val galleryScroll = LazyGridState()
     val queueScroll = LazyListState()
@@ -84,35 +88,122 @@ object WorkbenchStore {
 
     fun detail(id: String): TemplateDetail? = details[id]
 
+    /* ───────────────── 读取磁盘缓存 ───────────────── */
+
+    /** 在 Activity 启动、setContent 之前调用：把上次的数据装回内存，界面可以立刻渲染。 */
+    fun load(context: Context, server: String) {
+        val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = sp
+        // 服务器变了（换电脑 / 换地址）就丢弃旧缓存，避免串台
+        if (sp.getString(KEY_SERVER, null) != server) {
+            sp.edit().clear().putString(KEY_SERVER, server).apply()
+            return
+        }
+        runCatching {
+            sp.getString("templates", null)?.let { text ->
+                val obj = JSONObject(text)
+                templates = parseTemplates(obj.optJSONArray("list") ?: JSONArray())
+                templatesAdmin = obj.optBoolean("admin")
+                templatesAt = obj.optLong("at")
+            }
+            sp.getString("me", null)?.let { text ->
+                val obj = JSONObject(text)
+                me = Me(
+                    admin = obj.optBoolean("admin"),
+                    remaining = if (obj.isNull("remaining")) null else obj.optInt("remaining"),
+                    expired = obj.optBoolean("expired"),
+                )
+                meAt = obj.optLong("at")
+            }
+            sp.getString("prompts", null)?.let { text ->
+                val obj = JSONObject(text)
+                prompts = parsePrompts(obj.optJSONArray("list") ?: JSONArray())
+                promptsAt = obj.optLong("at")
+            }
+            sp.getString("gallery", null)?.let { text ->
+                val obj = JSONObject(text)
+                gallery = parseGallery(obj.optJSONArray("list") ?: JSONArray())
+                favorites = obj.optJSONArray("favorites")?.let { arr ->
+                    (0 until arr.length()).map { arr.getString(it) }.toSet()
+                }
+                galleryAt = obj.optLong("at")
+            }
+            sp.getString("queue", null)?.let { text ->
+                val obj = JSONObject(text)
+                queue = parseQueue(obj.optJSONArray("list") ?: JSONArray())
+                queueAt = obj.optLong("at")
+            }
+            sp.getString("details", null)?.let { text ->
+                val obj = JSONObject(text)
+                obj.keys().forEach { id ->
+                    runCatching { details[id] = parseDetail(obj.getJSONObject(id)) }
+                }
+            }
+        }
+    }
+
+    private fun persist(key: String, value: JSONObject) {
+        prefs?.edit()?.putString(key, value.toString())?.apply()
+    }
+
+    /* ───────────────── 写入 ───────────────── */
+
     fun saveTemplates(list: List<TemplateInfo>, admin: Boolean) {
         templates = list
         templatesAdmin = admin
         templatesAt = System.currentTimeMillis()
+        persist("templates", JSONObject().apply {
+            put("at", templatesAt)
+            put("admin", admin)
+            put("list", templatesJson(list))
+        })
     }
 
     fun saveDetail(detail: TemplateDetail) {
         details[detail.id] = detail
+        val all = JSONObject()
+        details.forEach { (id, value) -> all.put(id, detailJson(value)) }
+        persist("details", all)
     }
 
     fun savePrompts(list: List<PromptItem>) {
         prompts = list
         promptsAt = System.currentTimeMillis()
+        persist("prompts", JSONObject().apply {
+            put("at", promptsAt)
+            put("list", promptsJson(list))
+        })
     }
 
     fun saveGallery(list: List<GalleryRun>, favs: Set<String>?) {
         gallery = list
         galleryAt = System.currentTimeMillis()
         if (favs != null) favorites = favs
+        persist("gallery", JSONObject().apply {
+            put("at", galleryAt)
+            put("list", galleryJson(list))
+            put("favorites", JSONArray(favorites?.toList() ?: emptyList<String>()))
+        })
     }
 
     fun saveQueue(list: List<QueueRun>) {
         queue = list
         queueAt = System.currentTimeMillis()
+        persist("queue", JSONObject().apply {
+            put("at", queueAt)
+            put("list", queueJson(list))
+        })
     }
 
     fun saveMe(value: Me) {
         me = value
         meAt = System.currentTimeMillis()
+        persist("me", JSONObject().apply {
+            put("at", meAt)
+            put("admin", value.admin)
+            put("remaining", value.remaining ?: JSONObject.NULL)
+            put("expired", value.expired)
+        })
     }
 
     fun saveAdmin(
@@ -132,7 +223,6 @@ object WorkbenchStore {
         adminAt = System.currentTimeMillis()
     }
 
-    /** 换服务器 / 重新配对后必须清空，否则会显示上一台服务器的数据。 */
     fun clear() {
         templates = null
         templatesAdmin = false
@@ -154,5 +244,170 @@ object WorkbenchStore {
         adminRuns = null
         remote = null
         adminAt = 0
+        prefs?.edit()?.clear()?.apply()
+    }
+
+    /* ───────────────── JSON 编解码 ───────────────── */
+
+    private fun templatesJson(list: List<TemplateInfo>): JSONArray = JSONArray().apply {
+        list.forEach { t ->
+            put(JSONObject().apply {
+                put("id", t.id)
+                put("name", t.name)
+                put("param_count", t.paramCount)
+                put("updated_at", t.updatedAt)
+            })
+        }
+    }
+
+    private fun parseTemplates(arr: JSONArray): List<TemplateInfo> = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        TemplateInfo(
+            id = o.optString("id"),
+            name = o.optString("name"),
+            paramCount = o.optInt("param_count"),
+            updatedAt = o.optDouble("updated_at", 0.0),
+        )
+    }
+
+    private fun promptsJson(list: List<PromptItem>): JSONArray = JSONArray().apply {
+        list.forEach { p ->
+            put(JSONObject().apply {
+                put("id", p.id)
+                put("text", p.text)
+                put("label", p.label)
+                put("template", p.template)
+            })
+        }
+    }
+
+    private fun parsePrompts(arr: JSONArray): List<PromptItem> = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        PromptItem(
+            id = o.optString("id"),
+            text = o.optString("text"),
+            label = o.optString("label"),
+            template = o.optString("template"),
+        )
+    }
+
+    private fun imagesJson(images: List<ImageRef>): JSONArray = JSONArray().apply {
+        images.forEach { img ->
+            put(JSONObject().apply {
+                put("filename", img.filename)
+                put("subfolder", img.subfolder)
+                put("type", img.type)
+            })
+        }
+    }
+
+    private fun parseImages(arr: JSONArray?): List<ImageRef> =
+        arr?.let { a -> (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            ImageRef(o.optString("filename"), o.optString("subfolder"), o.optString("type", "output"))
+        } } ?: emptyList()
+
+    private fun galleryJson(list: List<GalleryRun>): JSONArray = JSONArray().apply {
+        list.forEach { r ->
+            put(JSONObject().apply {
+                put("id", r.id)
+                put("template_id", r.templateId)
+                put("template_name", r.templateName)
+                put("created_at", r.createdAt)
+                put("images", imagesJson(r.images))
+                put("prompt", r.prompt)
+                put("negative", r.negative)
+                put("params", JSONObject(r.params.mapValues { (_, v) -> v ?: JSONObject.NULL }))
+            })
+        }
+    }
+
+    private fun parseGallery(arr: JSONArray): List<GalleryRun> = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        val paramsObj = o.optJSONObject("params")
+        GalleryRun(
+            id = o.optString("id"),
+            templateId = o.optString("template_id"),
+            templateName = o.optString("template_name"),
+            createdAt = o.optDouble("created_at", 0.0),
+            images = parseImages(o.optJSONArray("images")),
+            prompt = o.optString("prompt"),
+            negative = o.optString("negative"),
+            params = paramsObj?.let { p ->
+                buildMap { p.keys().forEach { k -> put(k, p.opt(k)) } }
+            } ?: emptyMap(),
+        )
+    }
+
+    private fun queueJson(list: List<QueueRun>): JSONArray = JSONArray().apply {
+        list.forEach { r ->
+            put(JSONObject().apply {
+                put("id", r.id)
+                put("template_name", r.templateName)
+                put("status", r.status)
+                put("created_at", r.createdAt)
+                put("duration", r.duration ?: JSONObject.NULL)
+                put("image_count", r.imageCount)
+                put("error", r.error ?: JSONObject.NULL)
+            })
+        }
+    }
+
+    private fun parseQueue(arr: JSONArray): List<QueueRun> = (0 until arr.length()).map { i ->
+        val o = arr.getJSONObject(i)
+        QueueRun(
+            id = o.optString("id"),
+            templateName = o.optString("template_name"),
+            status = o.optString("status"),
+            createdAt = o.optDouble("created_at", 0.0),
+            duration = if (o.isNull("duration")) null else o.optDouble("duration"),
+            imageCount = o.optInt("image_count"),
+            error = if (o.isNull("error")) null else o.optString("error"),
+        )
+    }
+
+    private fun detailJson(d: TemplateDetail): JSONObject = JSONObject().apply {
+        put("id", d.id)
+        put("name", d.name)
+        put("source", d.source ?: JSONObject.NULL)
+        put("params", JSONArray().apply {
+            d.params.forEach { p ->
+                put(JSONObject().apply {
+                    put("key", p.key)
+                    put("label", p.label)
+                    put("type", p.type)
+                    put("default", p.default ?: JSONObject.NULL)
+                    put("min", p.min ?: JSONObject.NULL)
+                    put("max", p.max ?: JSONObject.NULL)
+                    put("options", JSONArray(p.options))
+                    put("multiline", p.multiline)
+                    put("integer", p.integer)
+                })
+            }
+        })
+    }
+
+    private fun parseDetail(o: JSONObject): TemplateDetail {
+        val paramsArr = o.optJSONArray("params") ?: JSONArray()
+        val specs = (0 until paramsArr.length()).map { i ->
+            val p = paramsArr.getJSONObject(i)
+            ParamSpec(
+                key = p.optString("key"),
+                label = p.optString("label"),
+                type = p.optString("type", "text"),
+                default = p.opt("default").takeUnless { it == JSONObject.NULL },
+                min = if (p.isNull("min")) null else p.optDouble("min"),
+                max = if (p.isNull("max")) null else p.optDouble("max"),
+                options = p.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                multiline = p.optBoolean("multiline"),
+                integer = p.optBoolean("integer"),
+            )
+        }
+        return TemplateDetail(
+            id = o.optString("id"),
+            name = o.optString("name"),
+            params = specs,
+            source = if (o.isNull("source")) null else o.optString("source"),
+        )
     }
 }

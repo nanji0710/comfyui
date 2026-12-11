@@ -1650,12 +1650,14 @@ private fun SettingsScreen(
                     settings.baseUrl = normalized
                     onSave(normalized)
                     scope.launch {
-                        val ok = runCatching { api.health() }.getOrDefault(false)
+                        val t0 = System.currentTimeMillis()
                         val me = runCatching { api.me() }.getOrNull()
+                        val cost = System.currentTimeMillis() - t0
+                        val ok = me != null
                         result = if (ok && me != null) {
-                            "连接成功" + if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
+                            "连接成功 · 单程 ${cost}ms" + if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
                         } else {
-                            "连不上 $normalized：检查 Tailscale、口令或 ComfyUI 是否在运行"
+                            "连不上 $normalized（${cost}ms）：检查 Tailscale、口令或 ComfyUI 是否在运行"
                         }
                         busy = false
                     }

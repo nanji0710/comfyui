@@ -8,6 +8,7 @@ import androidx.activity.enableEdgeToEdge
 import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.ui.AppRoot
 import com.nanji.comfyworkbench.ui.WorkbenchTheme
 
@@ -20,6 +21,8 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         window.isStatusBarContrastEnforced = false
         val settings = Settings(applicationContext)
+        // 先把上次的模板/图库/队列从磁盘装回内存：冷启动第一帧就有内容，再后台刷新
+        WorkbenchStore.load(applicationContext, settings.baseUrl)
         val api = WorkbenchApi(settings)
         setContent {
             WorkbenchTheme {
