@@ -47,12 +47,13 @@ private fun statusLabel(status: String): String = when (status) {
     else -> status
 }
 
+/** 状态色统一从 GlassColors 取，别再各写一套十六进制。 */
 private fun statusColor(status: String): Color = when (status) {
-    "done" -> Color(0xFF3FA98A)
-    "running" -> Color(0xFF4A8FD6)
-    "queued" -> Color(0xFFD19A3C)
-    "error" -> Color(0xFFD1584F)
-    else -> Color(0xFF8A9A92)
+    "done" -> GlassColors.Ok
+    "running" -> GlassColors.Info
+    "queued" -> GlassColors.Warn
+    "error" -> GlassColors.Danger
+    else -> GlassColors.InkFaint
 }
 
 private fun clockSuffix(ms: Long): String = if (ms <= 0) "" else " · ${formatClock(ms)} 刷新"
@@ -90,7 +91,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
 
     when {
         runs == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            CircularProgressIndicator(color = GlassColors.MintDeep)
         }
 
         else -> {
@@ -98,22 +99,24 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
             if (list.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("队列空着", color = TextMuted)
+                        Text("队列空着", color = GlassColors.InkSoft, style = MaterialTheme.typography.bodyMedium)
                         Spacer(Modifier.height(6.dp))
                         Text(
                             failed ?: "生成过的任务会出现在这里",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TextMuted,
+                            color = if (failed != null) GlassColors.Danger else GlassColors.InkFaint,
                         )
                         Spacer(Modifier.height(14.dp))
                         GlassButton(onClick = onGoGenerate, filled = true) {
+                            GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = Color.White)
+                            Spacer(Modifier.width(6.dp))
                             Text("去生成一张", color = Color.White, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
             } else {
                 LazyColumn(
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 128.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     item {
@@ -125,10 +128,10 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                     else -> "最近 ${list.size} 条" + clockSuffix(updatedAt)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted,
+                                color = GlassColors.InkSoft,
                                 modifier = Modifier.weight(1f),
                             )
-                            RefreshChip(loading, onClick = { tick += 1 })
+                            RefreshChip(loading = loading, onClick = { tick += 1 })
                         }
                     }
                     items(list, key = { it.id }) { run ->
@@ -146,6 +149,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                         run.templateName.ifBlank { "未命名工作流" },
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
+                                        color = GlassColors.Ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -157,7 +161,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                             run.duration?.let { append(" · ${it}s") }
                                         },
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = TextMuted,
+                                        color = GlassColors.InkSoft,
                                     )
                                 }
                                 Text(
@@ -172,7 +176,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                 Text(
                                     it,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = Color(0xFFD1584F),
+                                    color = GlassColors.Danger,
                                     maxLines = 3,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -183,15 +187,15 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                     Text(
                                         "还在排队/生成，可以取消",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = TextMuted,
+                                        color = GlassColors.InkFaint,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    GlassChip("取消", false) {
+                                    GlassChip(label = "取消", selected = false, onClick = {
                                         scope.launch {
                                             runCatching { api.cancel(run.id) }
                                             tick += 1
                                         }
-                                    }
+                                    })
                                 }
                             }
                         }

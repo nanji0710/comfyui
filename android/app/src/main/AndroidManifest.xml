@@ -4,6 +4,24 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!--
+        Android 11（API 30）起的「软件包可见性」限制：
+        不在这里声明，本应用就“看不见” Tailscale ——
+        PackageManager.getLaunchIntentForPackage("com.tailscale.ipn") 恒返回 null，
+        getPackageInfo("com.tailscale.ipn", 0) 会直接抛 NameNotFoundException，
+        于是 Tailscale.isInstalled() 永远是 false，AppRoot 里的自动拉起一次都不会执行（0.8.1 的根因）。
+        <queries> 必须是 <manifest> 的直接子元素，并且要放在 <application> 之前。
+    -->
+    <queries>
+        <!-- 让 PackageManager.getLaunchIntentForPackage / 显式 ComponentName 能看到 Tailscale 的 Activity -->
+        <package android:name="com.tailscale.ipn" />
+        <!-- 没装 Tailscale 时跳应用商店（market://details?id=com.tailscale.ipn） -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="market" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:label="工作台"
@@ -13,9 +31,11 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/Theme.ComfyWorkbench">
 
+        <!-- singleTop：从 Tailscale 回前台、或重复点桌面图标时复用同一个实例，不会被重建出第二份 MainActivity -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
+            android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

@@ -12,8 +12,8 @@ android {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
         targetSdk = 36
-        versionCode = 20
-        versionName = "0.8.1"
+        versionCode = 21
+        versionName = "0.9.0"
     }
 
     buildTypes {
@@ -56,7 +56,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    implementation("io.github.kyant0:backdrop:1.0.0")
-    implementation("io.github.kyant0:capsule:2.1.1")
+    // 注：原先的 io.github.kyant0:backdrop/capsule 已移除 —— 它的 drawBackdrop 在本机
+    // （Android 14 + Adreno 750）采样正常但 blur/vibrancy/lens/highlight 全部静默失效，
+    // 玻璃改用「graphicsLayer 截层 + 系统 RenderEffect 模糊 + 渐变材质」（见 ui/LiquidGlass.kt）。
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

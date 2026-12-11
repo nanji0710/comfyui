@@ -1,11 +1,33 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!--
+        浅色主题，系统栏全透明，交给 Compose 自己画页面背景。
+        注意：别在没有对应 values-vNN 覆盖的情况下改回深色，否则 windowBackground
+        会和 Background.kt 的浅色渐变打架，表现为顶部/底部一条色带。
+    -->
     <style name="Theme.ComfyWorkbench" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowBackground">#FFF8FDFB</item>
+        <!-- 首帧底色：必须和 GlassColors.PageTop（#F9FDFB）一致，
+             否则 Compose 首帧前会闪一下，或者边缘露出一截深色。 -->
+        <item name="android:windowBackground">#FFF9FDFB</item>
+        <item name="android:colorBackground">#FFF9FDFB</item>
+        <item name="android:windowDrawsSystemBarBackgrounds">true</item>
+
+        <!-- 系统栏：全透明 -->
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- 关键：部分机型（尤其国产 ROM / 三键导航）会在导航栏上方额外画一条
+             divider 线，theme 里不清掉的话它会一直横在玻璃底栏下面。 -->
+        <item name="android:navigationBarDividerColor">@android:color/transparent</item>
+
+        <!-- 浅色底 → 系统栏图标用深色 -->
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+
+        <!-- 安卓 10+ 系统会强制给系统栏加对比度遮罩（表现成一条半透明深色带），关掉 -->
+        <item name="android:enforceStatusBarContrast">false</item>
+        <item name="android:enforceNavigationBarContrast">false</item>
+
+        <!-- 刘海屏内容铺满 -->
         <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
     </style>
 </resources>
