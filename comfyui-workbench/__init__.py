@@ -32,6 +32,7 @@ from urllib.parse import quote
 
 import aiohttp
 from aiohttp import web
+from yarl import URL
 
 import folder_paths
 from server import PromptServer
@@ -115,6 +116,11 @@ def _init_db() -> None:
             );
             CREATE TABLE IF NOT EXISTS favorites (
                 key TEXT PRIMARY KEY,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS input_owners (
+                key TEXT PRIMARY KEY,
+                owner TEXT NOT NULL,
                 created_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS access_tokens (
@@ -389,7 +395,12 @@ def _get_run(rid: str) -> sqlite3.Row | None:
 
 def _run_visible(row: sqlite3.Row | None, owner: str | None) -> bool:
     """owner=None 是管理员/本机，能看全部；普通设备只看自己提交的。"""
-    return row is not None and (owner is None or (row["owner"] or "") == owner)
+    if row is None:
+        return False
+    if owner is None:
+        return True
+    # 空 owner 是本机的记录，不能因为设备身份为空串就放行
+    return bool(row["owner"]) and row["owner"] == owner
 
 
 def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
@@ -475,7 +486,11 @@ def _device_key(request: web.Request, public: bool = False) -> str:
                 return forwarded
         elif re.fullmatch(r"[0-9a-f]{16}", forwarded):
             return forwarded
-    return request.cookies.get("wb_device", "")
+    # 局域网 / 回环一律只认 16 位 hex 的设备 id。
+    # 绝不能信任 Cookie 里的 "ts-<IP>"：Tailscale 设备 id 是可推算的（100.64/10），
+    # 局域网里的人只要把 Cookie 改成 ts-100.x.x.x 就能冒充那台（可能是管理员的）设备。
+    cookie = request.cookies.get("wb_device", "")
+    return cookie if re.fullmatch(r"[0-9a-f]{16}", cookie) else ""
 
 
 def _public_client_addr(request: web.Request) -> str:
@@ -623,11 +638,16 @@ def _device_access(device_id: str) -> dict:
 
 
 def _is_local_admin(request: web.Request) -> bool:
-    """电脑本机（127.0.0.1）且不是 8189 代理转发来的请求，等于超级管理员。
+    """电脑本机（127.0.0.1）且不是 8189 / 公网代理转发来的请求，等于超级管理员。
 
-    代理转发一定会带 X-Workbench-Device（见 _lan_proxy），带了这个头就说明是外部设备。
+    代理转发一定会带 X-Workbench-Device（哪怕是个占位身份），带了这个头就说明是外部设备。
+    X-Workbench-Proxied 是第二道保险：万一以后哪个代理忘了带设备头，也不会被当成超管。
     """
-    return _is_loopback(request.remote) and not request.headers.get("X-Workbench-Device")
+    return (
+        _is_loopback(request.remote)
+        and not request.headers.get("X-Workbench-Device")
+        and not request.headers.get("X-Workbench-Proxied")
+    )
 
 
 def _is_public_entry(request: web.Request) -> bool:
@@ -1303,12 +1323,30 @@ def _run_image_index() -> dict[str, str]:
     return _RUN_IMAGE_INDEX
 
 
+def _input_owner(key: str) -> str | None:
+    """上传的参考图归谁。None = 升级前的老文件（没有记录），按共享资产处理。"""
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT owner FROM input_owners WHERE key=?", (key,)).fetchone()
+    return row["owner"] if row else None
+
+
+def _record_input_owner(key: str, owner: str) -> None:
+    with closing(_connect()) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO input_owners (key, owner, created_at) VALUES (?,?,?)",
+            (key, owner or "", time.time()),
+        )
+        conn.commit()
+
+
 def _image_allowed(owner: str | None, image: dict) -> bool:
-    """owner=None 是管理员/本机，能看全部；普通设备只看自己出的图。上传的参考图不按归属限制。"""
+    """owner=None 是管理员/本机，能看全部；普通设备只看自己出的图 / 自己上传的参考图。"""
     if owner is None:
         return True
     if (image.get("type") or "output") == "input":
-        return True
+        recorded = _input_owner(_fav_key(image))
+        # 老文件（升级前上传、没有归属记录）仍按共享资产放行；新上传的只给上传者
+        return recorded is None or recorded == owner
     return _run_image_index().get(_fav_key(image)) == owner
 
 
@@ -1878,13 +1916,24 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
     text = str(data.get("text") or "").strip()
     if not text:
         return _json_error("提示词不能为空")
+    template = str(data.get("template") or "").strip()
+    if template:
+        access = _request_access(request)
+        if access["templates"] is not None:
+            allowed_names = {
+                item["name"] for item in _list_templates() if item["id"] in access["templates"]
+            }
+            if template not in allowed_names:
+                return _json_error("没有这个工作流的权限", 403)
     pid = _save_prompt(
         text,
         str(data.get("label") or "").strip() or None,
-        str(data.get("template") or "").strip() or None,
+        template or None,
         _request_owner(request),
     )
     return web.json_response({"ok": True, "id": pid})
@@ -2682,6 +2731,18 @@ async def api_status(request: web.Request) -> web.Response:
 
     status["tailscale"] = _cached("tailscale", 15.0, _tailscale_info)
     status["load"] = _system_load()
+    if not _request_access(request)["admin"]:
+        # 普通设备只给性能条需要的数据：隐藏主机指纹（Tailscale 节点名/IP、版本、显卡型号）
+        status.pop("tailscale", None)
+        system = status.get("system") or {}
+        for key in ("comfyui_version", "python_version", "device"):
+            system.pop(key, None)
+        status["system"] = system
+        load = status.get("load") or {}
+        gpu = load.get("gpu") or {}
+        gpu.pop("name", None)
+        load["gpu"] = gpu
+        status["load"] = load
     return web.json_response(status)
 
 
@@ -2894,10 +2955,12 @@ async def api_favorite_toggle(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "on": on, "key": key})
 
 
-def _prune_runs(keys: set[str]) -> None:
-    """删掉图片后同步清理 runs，避免图库里留下打不开的坏图。"""
+def _prune_runs(keys: set[str], owner: str | None = None) -> None:
+    """删掉图片后同步清理 runs，避免图库里留下打不开的坏图。owner 非空时只动自己的记录。"""
+    where = " WHERE owner=?" if owner is not None else ""
+    params: tuple = (owner,) if owner is not None else ()
     with closing(_connect()) as conn:
-        for row in conn.execute("SELECT id, items_json FROM runs").fetchall():
+        for row in conn.execute(f"SELECT id, items_json FROM runs{where}", params).fetchall():
             try:
                 items = json.loads(row["items_json"])
             except ValueError:
@@ -2955,7 +3018,7 @@ async def api_images_delete(request: web.Request) -> web.Response:
         keys.add(_fav_key(item))
 
     if keys:
-        _prune_runs(keys)
+        _prune_runs(keys, _view_owner(request))
         with closing(_connect()) as conn:
             conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
             conn.commit()
@@ -3060,18 +3123,63 @@ async def api_run(request: web.Request) -> web.Response:
     })
 
 
+_MAX_UPLOAD = 32 * 1024 * 1024
+_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
 @routes.post("/workbench/api/upload")
 async def api_upload(request: web.Request) -> web.Response:
-    body = await request.read()
-    content_type = request.headers.get("Content-Type", "")
+    """上传参考图：只收图片、限制 32MB、服务端重命名并记录归属。
+
+    原来的实现把客户端 multipart 原样转给 ComfyUI：谁都能覆盖别人的 input 文件，
+    上传后也没有归属记录，导致任何设备都能按文件名读到别人的参考图。这里改成自己重建
+    multipart：丢掉客户端的 overwrite/subfolder/type，文件名由服务端生成。
+    """
+    if request.content_length and request.content_length > _MAX_UPLOAD:
+        return _json_error("文件太大（上限 32 MB）", 413)
+    try:
+        reader = await request.multipart()
+    except Exception:  # noqa: BLE001 - 不是 multipart
+        return _json_error("需要 multipart/form-data 上传")
+    data: bytes | None = None
+    filename = ""
+    content_type = "application/octet-stream"
+    async for part in reader:
+        if part.name == "image":
+            filename = part.filename or ""
+            content_type = part.headers.get("Content-Type") or "application/octet-stream"
+            data = await part.read()
+        else:
+            await part.read()
+    if not data:
+        return _json_error("缺少 image 文件")
+    if len(data) > _MAX_UPLOAD:
+        return _json_error("文件太大（上限 32 MB）", 413)
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in _IMAGE_EXTENSIONS:
+        return _json_error("只支持 png / jpg / webp / gif / bmp", 400)
+
+    owner = _request_owner(request)
+    safe_name = f"{(owner or 'local')[:8]}_{uuid.uuid4().hex[:10]}{ext}"
+    form = aiohttp.FormData()
+    form.add_field("image", data, filename=safe_name, content_type=content_type)
+    form.add_field("type", "input")
+    form.add_field("overwrite", "false")
+
     timeout = aiohttp.ClientTimeout(total=120, connect=10)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.post(
-            f"{_base_url()}/upload/image",
-            data=body,
-            headers={"Content-Type": content_type},
-        ) as resp:
+        async with session.post(f"{_base_url()}/upload/image", data=form) as resp:
             payload = await resp.read()
+            if resp.status == 200:
+                try:
+                    info = json.loads(payload)
+                    name = str(info.get("name") or "")
+                    subfolder = str(info.get("subfolder") or "")
+                    kind = str(info.get("type") or "input")
+                    if name:
+                        _record_input_owner(f"{kind}/{subfolder}/{name}", owner)
+                except (ValueError, TypeError):
+                    LOGGER.debug("workbench: record input owner failed", exc_info=True)
             return web.Response(body=payload, status=resp.status, content_type="application/json")
 
 
@@ -3411,7 +3519,8 @@ def _core_headers(request: web.Request, device: str) -> dict:
     headers = {
         key: value
         for key, value in request.headers.items()
-        if key.lower() not in ("host", "content-length", "x-workbench-device", "x-workbench-public")
+        if key.lower()
+        not in ("host", "content-length", "x-workbench-device", "x-workbench-public", "x-workbench-proxied")
     }
     # ComfyUI 的 origin 中间件会比对 Host 与 Origin；这里统一改写成回环地址，
     # 否则手机从局域网 IP 发 POST 会被判 403。
@@ -3428,10 +3537,15 @@ def _core_headers(request: web.Request, device: str) -> dict:
 async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
     body = await request.read()
     timeout = aiohttp.ClientTimeout(total=600, connect=10)
+    # 用 raw_path + query_string + encoded=True 转发：绝不让 yarl 重新规范化点段（否则
+    # /workbench/static/../api/xxx 会被悄悄改成 /workbench/api/xxx）。
+    raw = request.raw_path or ""
+    query = request.query_string or ""
+    target = URL(f"{_base_url()}{raw}" + (f"?{query}" if query else ""), encoded=True)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.request(
             request.method,
-            f"{_base_url()}{request.path_qs}",
+            target,
             data=body or None,
             headers=headers,
         ) as upstream:
@@ -3452,20 +3566,58 @@ async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
             return stream
 
 
+# 代理只允许转发这些路径；同时拒绝任何点段（. / .. / %2e / %2f / 反斜杠）。
+# 不加这一层的话 /workbench/static/../api/devices 会被闸门当“静态资源”放行，
+# 转发时 yarl 把 .. 归一化成 /workbench/api/devices，直接变成管理员接口。
+_WORKBENCH_EXACT_PATHS = {
+    "/workbench",
+    "/workbench/",
+    "/workbench/admin",
+    "/workbench/sw.js",
+    "/workbench/manifest.webmanifest",
+    "/workbench/_pair",
+    "/workbench/_auth",
+}
+_WORKBENCH_PATH_PREFIXES = ("/workbench/api/", "/workbench/static/", "/workbench/icon/")
+
+
+def _safe_proxy_path(request: web.Request) -> bool:
+    raw = (request.raw_path or "")
+    path = (request.path or "")
+    low = raw.lower()
+    if "\\" in raw or "\\" in path:
+        return False
+    if "%2e" in low or "%2f" in low or "%5c" in low:
+        return False
+    if re.search(r"(^|/)\.{1,2}(/|$)", path):
+        return False
+    if path in _WORKBENCH_EXACT_PATHS:
+        return True
+    return any(path.startswith(prefix) for prefix in _WORKBENCH_PATH_PREFIXES)
+
+
 async def _lan_proxy(request: web.Request) -> web.Response:
     """局域网 / Tailscale 入口（8189）：过闸后转发给 ComfyUI 本体的 /workbench*。"""
-    if not request.path.startswith("/workbench"):
+    if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
 
     blocked = await _workbench_gate(request, trust_loopback=False)
     if blocked is not None:
         return blocked
-    return await _forward_to_core(request, _core_headers(request, _device_key(request)))
+    if _is_loopback(request.remote):
+        # 本机浏览器访问 8189：按本机超管处理（不转发任何设备身份）
+        return await _forward_to_core(request, _core_headers(request, ""))
+    # 外部设备（局域网 / Tailscale）：必须带非空身份 + 代理标记，
+    # 免得核心把这次转发当成本机超管
+    device = _device_key(request) or "anon"
+    headers = _core_headers(request, device)
+    headers["X-Workbench-Proxied"] = "1"
+    return await _forward_to_core(request, headers)
 
 
 async def _public_proxy(request: web.Request) -> web.Response:
     """公网隧道入口（只监听 127.0.0.1）：来访一律当外部设备，不做本机放行。"""
-    if not request.path.startswith("/workbench"):
+    if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
 
     blocked = await _workbench_gate(request, trust_loopback=False, public=True)
@@ -3476,6 +3628,7 @@ async def _public_proxy(request: web.Request) -> web.Response:
     # 免得后端把这次请求当成本机超管
     device = _device_key(request, public=True) or "public"
     headers = _core_headers(request, device)
+    headers["X-Workbench-Proxied"] = "1"
     headers["X-Workbench-Public"] = "1"
     return await _forward_to_core(request, headers)
 

@@ -189,7 +189,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 Endpoints.resolve(context, settings)
                 runCatching { api.me() }.onSuccess {
                     WorkbenchStore.saveMe(it)
-                    isAdmin = it.admin
+                    isAdmin = it.admin && !GUEST_PREVIEW
                 }
             }
         }
@@ -421,7 +421,7 @@ private fun PairingScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "手机连上 Tailscale 后直接点「连接」即可；\n家里局域网需要填访问口令。",
+                "新设备第一次连接要填电脑管理页里的「访问口令」；\n填对后等电脑点「允许」，之后同一台设备不用再填。",
                 style = MaterialTheme.typography.bodySmall,
                 color = GlassColors.InkSoft,
             )
@@ -436,7 +436,7 @@ private fun PairingScreen(
             GlassTextField(
                 value = token,
                 onValueChange = { token = it },
-                label = "访问口令（Tailscale 可留空）",
+                label = "访问口令（新设备首次连接必填）",
                 singleLine = true,
             )
             Spacer(Modifier.height(18.dp))
@@ -2049,7 +2049,7 @@ private fun SettingsScreen(
         GlassTextField(
             value = token,
             onValueChange = { token = it },
-            label = "访问口令（仅局域网需要）",
+            label = "访问口令（新设备首次连接需要）",
             singleLine = true,
         )
 
