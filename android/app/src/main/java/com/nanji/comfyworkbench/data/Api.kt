@@ -122,7 +122,7 @@ class ApiException(message: String, val code: Int = 0) : IOException(message)
 
 class WorkbenchApi(private val settings: Settings) {
 
-    private fun base(): String = settings.baseUrl.trimEnd('/')
+    private fun base(): String = Endpoints.activeBase(settings).trimEnd('/')
 
     private fun open(path: String, method: String = "GET", body: String? = null): HttpURLConnection {
         val conn = URL("${base()}$path").openConnection() as HttpURLConnection
@@ -162,8 +162,28 @@ class WorkbenchApi(private val settings: Settings) {
         return JSONObject(text.ifBlank { "{}" })
     }
 
+    /**
+     * 统一请求入口：当前线路（局域网 / Tailscale）网络出错时自动回退到主地址并重试一次。
+     * 只对 GET 重试，避免 POST（生成 / 删除）被重复执行。
+     */
+    private suspend fun call(path: String, method: String = "GET", body: String? = null): JSONObject {
+        // 等线路选完再发第一次请求，避免先打到慢线路上（最多等 1.5s）
+        Endpoints.awaitReady()
+        return try {
+            readJson(open(path, method, body))
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: IOException) {
+            if (method == "GET" && Endpoints.fallback()) {
+                readJson(open(path, method, body))
+            } else {
+                throw e
+            }
+        }
+    }
+
     suspend fun templates(): Pair<List<TemplateInfo>, Boolean> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/templates"))
+        val json = call("/workbench/api/templates")
         val list = json.optJSONArray("templates") ?: JSONArray()
         val items = (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
@@ -178,7 +198,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun template(id: String): TemplateDetail = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/templates/$id")).getJSONObject("template")
+        val json = call("/workbench/api/templates/$id").getJSONObject("template")
         val params = json.optJSONObject("manifest")?.optJSONArray("params") ?: JSONArray()
         val specs = (0 until params.length()).map { i ->
             val p = params.getJSONObject(i)
@@ -210,11 +230,11 @@ class WorkbenchApi(private val settings: Settings) {
                 put("batch", batch)
                 put("params", JSONObject(params.mapValues { it.value ?: "" }))
             }
-            readJson(open("/workbench/api/generate", "POST", body.toString())).optString("run_id")
+            call("/workbench/api/generate", "POST", body.toString()).optString("run_id")
         }
 
     suspend fun run(id: String): RunInfo = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/runs/$id")).getJSONObject("run")
+        val json = call("/workbench/api/runs/$id").getJSONObject("run")
         val items = json.optJSONArray("items") ?: JSONArray()
         val parsed = (0 until items.length()).map { i ->
             val item = items.getJSONObject(i)
@@ -235,12 +255,12 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun cancel(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/runs/$id/cancel", "POST", "{}"))
+        call("/workbench/api/runs/$id/cancel", "POST", "{}")
         Unit
     }
 
     suspend fun gallery(limit: Int = 60): List<GalleryRun> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/gallery?limit=$limit"))
+        val json = call("/workbench/api/gallery?limit=$limit")
         val runs = json.optJSONArray("runs") ?: JSONArray()
         (0 until runs.length()).map { i ->
             val run = runs.getJSONObject(i)
@@ -262,7 +282,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun runs(limit: Int = 30): List<QueueRun> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/runs?limit=$limit"))
+        val json = call("/workbench/api/runs?limit=$limit")
         val list = json.optJSONArray("runs") ?: JSONArray()
         (0 until list.length()).map { i ->
             val run = list.getJSONObject(i)
@@ -279,7 +299,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun prompts(): List<PromptItem> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/prompts"))
+        val json = call("/workbench/api/prompts")
         val list = json.optJSONArray("prompts") ?: JSONArray()
         (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
@@ -298,16 +318,16 @@ class WorkbenchApi(private val settings: Settings) {
             put("label", label)
             if (!template.isNullOrBlank()) put("template", template)
         }
-        readJson(open("/workbench/api/prompts", "POST", body.toString()))
+        call("/workbench/api/prompts", "POST", body.toString())
         Unit
     }
 
     suspend fun deletePrompt(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/prompts/$id", "DELETE"))
+        call("/workbench/api/prompts/$id", "DELETE")
         Unit
     }
 
-    suspend fun me(): Me = withContext(Dispatchers.IO) {        val json = readJson(open("/workbench/api/me"))
+    suspend fun me(): Me = withContext(Dispatchers.IO) {        val json = call("/workbench/api/me")
         val limit = json.optJSONObject("limit")
         Me(
             admin = json.optBoolean("admin"),
@@ -317,11 +337,11 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun status(): JSONObject = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/status"))
+        call("/workbench/api/status")
     }
 
     suspend fun devices(): List<DeviceInfo> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/devices"))
+        val json = call("/workbench/api/devices")
         val list = json.optJSONArray("devices") ?: JSONArray()
         (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
@@ -338,7 +358,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun deviceAction(id: String, action: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/devices/$id/$action", "POST", "{}"))
+        call("/workbench/api/devices/$id/$action", "POST", "{}")
         Unit
     }
 
@@ -347,17 +367,17 @@ class WorkbenchApi(private val settings: Settings) {
             val body = JSONObject()
             if (admin != null) body.put("admin", admin)
             if (templates != null) body.put("templates", JSONArray(templates))
-            readJson(open("/workbench/api/devices/$id", "PATCH", body.toString()))
+            call("/workbench/api/devices/$id", "PATCH", body.toString())
             Unit
         }
 
     suspend fun deleteDevice(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/devices/$id", "DELETE"))
+        call("/workbench/api/devices/$id", "DELETE")
         Unit
     }
 
     suspend fun tokens(): Pair<List<TokenInfo>, String> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/tokens"))
+        val json = call("/workbench/api/tokens")
         val list = json.optJSONArray("tokens") ?: JSONArray()
         val tokens = (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
@@ -385,27 +405,27 @@ class WorkbenchApi(private val settings: Settings) {
             if (days != null) put("days", days)
             if (images != null) put("images", images)
         }
-        readJson(open("/workbench/api/tokens", "POST", body.toString()))
+        call("/workbench/api/tokens", "POST", body.toString())
         Unit
     }
 
     suspend fun resetToken(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/tokens/$id/reset", "POST", "{}"))
+        call("/workbench/api/tokens/$id/reset", "POST", "{}")
         Unit
     }
 
     suspend fun clearTokenUsage(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/tokens/$id/clear-usage", "POST", "{}"))
+        call("/workbench/api/tokens/$id/clear-usage", "POST", "{}")
         Unit
     }
 
     suspend fun deleteToken(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/tokens/$id", "DELETE"))
+        call("/workbench/api/tokens/$id", "DELETE")
         Unit
     }
 
     suspend fun remote(): RemoteInfo = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/remote"))
+        val json = call("/workbench/api/remote")
         val remote = json.optJSONObject("remote") ?: JSONObject()
         RemoteInfo(
             status = remote.optString("status"),
@@ -417,27 +437,27 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun remoteStart(provider: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/remote/start", "POST", JSONObject().put("provider", provider).toString()))
+        call("/workbench/api/remote/start", "POST", JSONObject().put("provider", provider).toString())
         Unit
     }
 
     suspend fun remoteStop() = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/remote/stop", "POST", "{}"))
+        call("/workbench/api/remote/stop", "POST", "{}")
         Unit
     }
 
     suspend fun renameTemplate(id: String, name: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/templates/$id", "PATCH", JSONObject().put("name", name).toString()))
+        call("/workbench/api/templates/$id", "PATCH", JSONObject().put("name", name).toString())
         Unit
     }
 
     suspend fun deleteTemplate(id: String) = withContext(Dispatchers.IO) {
-        readJson(open("/workbench/api/templates/$id", "DELETE"))
+        call("/workbench/api/templates/$id", "DELETE")
         Unit
     }
 
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
-        runCatching { readJson(open("/workbench/api/health")) }.isSuccess
+        runCatching { call("/workbench/api/health") }.isSuccess
     }
 
     data class PairState(
@@ -449,7 +469,7 @@ class WorkbenchApi(private val settings: Settings) {
 
     suspend fun pair(access: String? = null): PairState = withContext(Dispatchers.IO) {
         val body = JSONObject().apply { if (!access.isNullOrBlank()) put("access", access) }
-        val json = readJson(open("/workbench/api/pair", "POST", body.toString()))
+        val json = call("/workbench/api/pair", "POST", body.toString())
         PairState(
             approved = json.optBoolean("approved"),
             blocked = json.optString("blocked").takeIf { it.isNotBlank() } ?: json.optString("error").takeIf { it.isNotBlank() },
@@ -459,7 +479,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun favorites(): Set<String> = withContext(Dispatchers.IO) {
-        val json = readJson(open("/workbench/api/favorites"))
+        val json = call("/workbench/api/favorites")
         val arr = json.optJSONArray("favorites") ?: JSONArray()
         (0 until arr.length()).map { arr.getString(it) }.toSet()
     }
@@ -471,7 +491,7 @@ class WorkbenchApi(private val settings: Settings) {
             put("type", image.type)
             put("on", on)
         }
-        readJson(open("/workbench/api/favorites", "POST", body.toString())).optBoolean("on")
+        call("/workbench/api/favorites", "POST", body.toString()).optBoolean("on")
     }
 
     suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {

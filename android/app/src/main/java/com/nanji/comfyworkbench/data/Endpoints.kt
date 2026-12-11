@@ -1,0 +1,221 @@
+package com.nanji.comfyworkbench.data
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+
+/**
+ * 线路选择（0.9.3 新增）。
+ *
+ * 需求：同一 Wi-Fi 下自动走局域网地址（几毫秒），否则走 Tailscale 固定 IP（外网，DERP 中继 ~400ms）。
+ *
+ * 做法：
+ *  1. 只在**有 Wi-Fi 网络**时才尝试局域网（移动网络直接跳过，省一次超时）；
+ *  2. 局域网地址留空时，先通过主地址读 `/api/info` 拿到电脑的 `lan_ip` / `lan_port` 并存下来；
+ *  3. 候选地址并发探测 `GET /api/templates`（比 `/api/me` 可靠：未授权会返回 403，能真正判断“能不能用”），
+ *     取**最快且 200** 的那条；局域网不通/未授权就自动留在主地址；
+ *  4. 选择结果放在内存里（`active`），`WorkbenchApi` 每次请求现读，所以切换即时生效；
+ *  5. 请求遇到网络错误会 `fallback()` 回主地址并重试一次（只对 GET），不会把用户卡在坏线路上。
+ */
+object Endpoints {
+
+    private const val PROBE_TIMEOUT_MS = 1200
+
+    @Volatile
+    var active: String? = null
+        private set
+
+    @Volatile
+    var activeLatencyMs: Long = -1
+        private set
+
+    @Volatile
+    var lastResolvedAt: Long = 0
+        private set
+
+    @Volatile
+    var lastLanProbeOk: Boolean = false
+        private set
+
+    private val mutex = Mutex()
+
+    /** 线路选好之前，页面里的第一次请求先等一下（最多 1.5s），避免先打到慢线路上。 */
+    private val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+    suspend fun awaitReady() {
+        kotlinx.coroutines.withTimeoutOrNull(1500) { ready.await() }
+    }
+
+    fun activeBase(settings: Settings): String = active ?: settings.baseUrl
+
+    fun activeLabel(settings: Settings): String = when {
+        active == null -> "Tailscale"
+        active == settings.lanUrl -> "局域网"
+        else -> "自定义"
+    }
+
+    /** 请求失败时调用：放弃当前线路，回到主地址。返回是否真的切换了。 */
+    fun fallback(): Boolean {
+        val had = active != null
+        active = null
+        activeLatencyMs = -1
+        return had
+    }
+
+    /** 手机当前是否有 Wi-Fi 网络（Tailscale 的 VPN 网络不算）。 */
+    fun isOnWifi(context: Context): Boolean = runCatching {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        cm.allNetworks.any { network ->
+            val caps = cm.getNetworkCapabilities(network) ?: return@any false
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+        }
+    }.getOrDefault(false)
+
+    /**
+     * 重新选一次线路。返回 true 表示当前线路变了（调用方可以据此刷新页面）。
+     * 注意：有缓存时界面不受影响，这里只是把后续请求切到更快的地址。
+     */
+    suspend fun resolve(context: Context, settings: Settings): Boolean = withContext(Dispatchers.IO) {
+        try {
+            resolveLocked(context, settings)
+        } finally {
+            if (!ready.isCompleted) ready.complete(Unit)
+        }
+    }
+
+    private suspend fun resolveLocked(context: Context, settings: Settings): Boolean {
+        if (!settings.autoRoute) {
+            val had = active != null
+            active = null
+            activeLatencyMs = -1
+            lastResolvedAt = System.currentTimeMillis()
+            return had
+        }
+        return mutex.withLock {
+            val wifi = isOnWifi(context)
+            // 不知道局域网地址时，先通过主地址问一次服务器
+            if (wifi && settings.lanUrl.isBlank()) {
+                discoverLan(settings)
+            }
+            val candidates = buildList {
+                add(settings.baseUrl)
+                if (wifi && settings.lanUrl.isNotBlank()) add(settings.lanUrl)
+            }.distinct()
+
+            if (candidates.size == 1) {
+                val had = active != null
+                active = null
+                activeLatencyMs = -1
+                lastResolvedAt = System.currentTimeMillis()
+                return@withLock had
+            }
+
+            // 并发探测，取最快且可用的；但局域网身份和主地址身份不一致时留在主地址
+            val results = coroutineScope {
+                candidates.map { url ->
+                    async { url to probe(url, settings) }
+                }.map { it.await() }
+            }
+            val primaryProbe = results.firstOrNull { it.first == settings.baseUrl }?.second
+            val lanProbe = results.firstOrNull { it.first == settings.lanUrl }?.second
+            lastLanProbeOk = lanProbe != null
+
+            val chosenProbe: Pair<String, Probe>? = when {
+                lanProbe == null -> primaryProbe?.let { settings.baseUrl to it }
+                primaryProbe == null -> settings.lanUrl to lanProbe
+                // 身份不一致（比如局域网这台不是管理员）就先不切，避免管理页突然消失
+                lanProbe.admin != primaryProbe.admin -> settings.baseUrl to primaryProbe
+                lanProbe.latency <= primaryProbe.latency -> settings.lanUrl to lanProbe
+                else -> settings.baseUrl to primaryProbe
+            }
+            val chosen = chosenProbe?.first
+            val latency = chosenProbe?.second?.latency
+            val previous = active
+            val next = if (chosen == null || chosen == settings.baseUrl) null else chosen
+            active = next
+            activeLatencyMs = latency ?: -1
+            lastResolvedAt = System.currentTimeMillis()
+            previous != next
+        }
+    }
+
+    /** 通过主地址读 `/api/info`，把电脑的局域网地址记下来（管理员设备才有权限，失败就算了）。 */
+    private fun discoverLan(settings: Settings) {
+        val info = runCatching { fetchInfo(settings.baseUrl, settings) }.getOrNull() ?: return
+        val ip = info.optString("lan_ip")
+        val port = info.optInt("lan_port", 0)
+        if (ip.isBlank() || port <= 0) return
+        // 电脑自己看到的“局域网 IP”如果是 100.x（Tailscale）或回环，就没有意义
+        if (ip.startsWith("100.") || ip.startsWith("127.")) return
+        settings.lanUrl = "http://$ip:$port"
+    }
+
+    private fun fetchInfo(base: String, settings: Settings): JSONObject? {
+        val conn = connect("$base/workbench/api/info", "GET", null, settings)
+        return try {
+            if (conn.responseCode != 200) return null
+            val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            JSONObject(text.ifBlank { "{}" })
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private data class Probe(val latency: Long, val admin: Boolean)
+
+    /** 探测一个地址：能拿到 200 才算可用，返回耗时 + 是否管理员（身份要和主地址一致才切）。 */
+    private fun probe(base: String, settings: Settings): Probe? {
+        val started = System.currentTimeMillis()
+        val conn = runCatching { connect("$base/workbench/api/templates", "GET", null, settings) }.getOrNull()
+            ?: return null
+        return try {
+            if (conn.responseCode == 200) {
+                val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                val admin = runCatching { JSONObject(text).optBoolean("admin") }.getOrDefault(false)
+                Probe(System.currentTimeMillis() - started, admin)
+            } else {
+                null
+            }
+        } catch (e: IOException) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun connect(
+        url: String,
+        method: String,
+        body: String?,
+        settings: Settings,
+    ): HttpURLConnection {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        conn.requestMethod = method
+        conn.connectTimeout = PROBE_TIMEOUT_MS
+        conn.readTimeout = PROBE_TIMEOUT_MS
+        conn.setRequestProperty("Accept", "application/json")
+        if (settings.accessToken.isNotBlank()) {
+            conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
+        }
+        if (settings.deviceCookie.isNotBlank()) {
+            conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        }
+        if (body != null) {
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
+        return conn
+    }
+}

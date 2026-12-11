@@ -45,6 +45,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
@@ -71,6 +72,7 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.CrashLog
+import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
@@ -114,12 +116,16 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var pairGate by remember { mutableStateOf(false) }
     var autoTailscale by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
+    var routeBase by remember { mutableStateOf(Endpoints.activeBase(settings)) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         // 先用进程内缓存点亮界面（切页签/重进 App 都不再白屏转圈），再决定要不要刷
         WorkbenchStore.me?.let { isAdmin = it.admin && !GUEST_PREVIEW }
+        // 选线路：同一 Wi-Fi 走局域网（几毫秒），否则走 Tailscale 固定 IP
+        runCatching { Endpoints.resolve(context, settings) }
+        routeBase = Endpoints.activeBase(settings)
         // 服务器填的是 Tailscale 固定地址（100.64/10 或 *.ts.net）而手机端 VPN 还没连上：
         // 安卓不允许第三方 App 直接开别人的 VPN，只能先把 Tailscale 拉到前台，等它自己连上。
         if (Tailscale.isTailscaleAddress(settings.baseUrl) && !Tailscale.isVpnActive(context)) {
@@ -165,6 +171,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             booting = null
             WorkbenchStore.clear()
             scope.launch {
+                Endpoints.fallback()
+                Endpoints.resolve(context, settings)
                 runCatching { api.me() }.onSuccess {
                     WorkbenchStore.saveMe(it)
                     isAdmin = it.admin
@@ -172,6 +180,23 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
         }
         return
+    }
+
+    // 回到前台时重新判断一次线路（比如从外面回到家、连上 Wi-Fi），20 秒内不重复探测
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                System.currentTimeMillis() - Endpoints.lastResolvedAt > 20_000
+            ) {
+                scope.launch {
+                    runCatching { Endpoints.resolve(context, settings) }
+                    routeBase = Endpoints.activeBase(settings)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     BackHandler(enabled = detail != null) { detail = null }
@@ -223,7 +248,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
-                    tab == Tab.Templates -> TemplatesScreen(api, settings.baseUrl, isAdmin, onOpen = { id ->
+                    tab == Tab.Templates -> TemplatesScreen(api, routeBase, isAdmin, onOpen = { id ->
                         // 详情有缓存就直接进，不再等网络；没有才请求
                         val cached = WorkbenchStore.detail(id)
                         if (cached != null) {
@@ -1609,6 +1634,25 @@ private fun SettingsScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var crashText by remember { mutableStateOf(CrashLog.lastCrash(context)) }
+    var lanUrl by remember { mutableStateOf(settings.lanUrl) }
+    var autoRoute by remember { mutableStateOf(settings.autoRoute) }
+    var routeInfo by remember { mutableStateOf("") }
+
+    fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
+    }
+
+    fun routeText(): String {
+        val latency = Endpoints.activeLatencyMs
+        val suffix = if (latency >= 0) " · ${latency}ms" else ""
+        return "当前：${Endpoints.activeLabel(settings)} · ${Endpoints.activeBase(settings)}$suffix"
+    }
+
+    LaunchedEffect(Unit) {
+        routeInfo = routeText()
+    }
 
     Column(
         Modifier
@@ -1620,7 +1664,7 @@ private fun SettingsScreen(
         GlassTextField(
             value = url,
             onValueChange = { url = it },
-            label = "服务器地址",
+            label = "服务器地址（外网走这个：Tailscale 固定 IP）",
             singleLine = true,
         )
         Spacer(Modifier.height(8.dp))
@@ -1636,26 +1680,88 @@ private fun SettingsScreen(
             label = "访问口令（仅局域网需要）",
             singleLine = true,
         )
+
+        Spacer(Modifier.height(16.dp))
+        GlassCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动切换线路", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
+                    Text(
+                        "同一 Wi-Fi 走局域网，其它网络走 Tailscale 固定 IP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+                GlassSwitch(checked = autoRoute, onCheckedChange = { on ->
+                    autoRoute = on
+                    settings.autoRoute = on
+                    scope.launch {
+                        Endpoints.resolve(context, settings)
+                        routeInfo = routeText()
+                    }
+                })
+            }
+            if (autoRoute) {
+                Spacer(Modifier.height(12.dp))
+                GlassTextField(
+                    value = lanUrl,
+                    onValueChange = { lanUrl = it },
+                    label = "局域网地址（留空 = 自动探测）",
+                    placeholder = "http://192.168.x.x:8189",
+                    singleLine = true,
+                )
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlassChip("重新检测", false) {
+                        settings.lanUrl = normalizeUrl(lanUrl)
+                        lanUrl = settings.lanUrl
+                        scope.launch {
+                            Endpoints.fallback()
+                            Endpoints.resolve(context, settings)
+                            routeInfo = routeText()
+                        }
+                    }
+                    Text(
+                        routeInfo,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "同一 Wi-Fi 下仍显示 Tailscale：① 电脑防火墙要放行 8189（双击 tools\\add-lan-firewall.cmd，管理员运行一次）；" +
+                        "② 局域网设备第一次要在电脑管理页点「允许」，并勾上「管理员」（身份不一致时会继续走 Tailscale，避免管理页消失）。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GlassColors.InkFaint,
+                )
+            }
+        }
+
         Spacer(Modifier.height(16.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassButton(
                 onClick = {
-                    val normalized = url.trim().trimEnd('/').let {
-                        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
-                    }
+                    val normalized = normalizeUrl(url)
                     url = normalized
                     busy = true
                     result = null
                     settings.accessToken = token
+                    settings.lanUrl = normalizeUrl(lanUrl)
+                    settings.autoRoute = autoRoute
                     settings.baseUrl = normalized
                     onSave(normalized)
                     scope.launch {
+                        // 保存后重新选一次线路，再测单程延迟
+                        Endpoints.fallback()
+                        Endpoints.resolve(context, settings)
+                        routeInfo = routeText()
                         val t0 = System.currentTimeMillis()
                         val me = runCatching { api.me() }.getOrNull()
                         val cost = System.currentTimeMillis() - t0
                         val ok = me != null
                         result = if (ok && me != null) {
-                            "连接成功 · 单程 ${cost}ms" + if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
+                            "连接成功 · 单程 ${cost}ms · 当前线路 ${Endpoints.activeLabel(settings)}" +
+                                if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
                         } else {
                             "连不上 $normalized（${cost}ms）：检查 Tailscale、口令或 ComfyUI 是否在运行"
                         }
