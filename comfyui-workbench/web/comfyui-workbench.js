@@ -907,7 +907,9 @@ function watchTheme() {
   themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
 }
 
-/* 只认屏幕上半部分、靠右的工具条，避免把底部的 actionbar 当成右上角菜单 */
+/* 只认「贴着右上角、又窄」的工具条：
+   新版 ComfyUI 顶部菜单是横跨半个屏幕的长条，按 right>55% 会把按钮扔到屏幕中间，
+   所以这里要求它的右边缘在屏幕 80% 以外、宽度不超过 320px。 */
 function findRightToolbar() {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
@@ -921,7 +923,9 @@ function findRightToolbar() {
     if (!el) continue;
     const rect = el.getBoundingClientRect();
     if (rect.width < 1 || rect.height < 1) continue;
-    if (rect.top > vh * 0.45 || rect.right < vw * 0.55) continue;
+    if (rect.width > 320) continue;
+    if (rect.top > vh * 0.45) continue;
+    if (rect.right < vw * 0.8) continue;
     return rect;
   }
   return null;
