@@ -484,6 +484,20 @@ class WorkbenchApi(private val settings: Settings) {
         (0 until arr.length()).map { arr.getString(it) }.toSet()
     }
 
+    /** 批量删除图片（只能删自己出的图；input 参考图后端会拒绝）。返回实际删除张数。 */
+    suspend fun deleteImages(items: List<ImageRef>): Int = withContext(Dispatchers.IO) {
+        val arr = JSONArray()
+        items.forEach { image ->
+            arr.put(JSONObject().apply {
+                put("filename", image.filename)
+                put("subfolder", image.subfolder)
+                put("type", image.type)
+            })
+        }
+        val body = JSONObject().put("items", arr).toString()
+        call("/workbench/api/images/delete", "POST", body).optInt("removed")
+    }
+
     suspend fun toggleFavorite(image: ImageRef, on: Boolean): Boolean = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("filename", image.filename)
