@@ -849,6 +849,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 "bool" -> spec.default ?: false
                 "select" -> (spec.default as? String)?.takeIf { it.isNotBlank() }
                     ?: spec.options.firstOrNull().orEmpty()
+                // 参考图默认留空：由用户自己上传，不沿用模板里那张
+                "image" -> ""
                 else -> spec.default ?: ""
             }
         }
@@ -860,7 +862,11 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     val prompts = template.params.filter { it.type == "text" && !isNegative(it) }
     val negatives = template.params.filter { it.type == "text" && isNegative(it) }
     val choices = template.params.filter { it.type == "select" }
-    val extras = template.params.filter { it.type != "text" && it.type != "select" }
+    // 参考图单独一张卡片，放在提示词下面，普通模式也一直显示、谁都能上传
+    val images = template.params.filter { it.type == "image" }
+    val extras = template.params.filter {
+        it.type != "text" && it.type != "select" && it.type != "image"
+    }
 
     Column(Modifier.fillMaxSize()) {
         val listState = rememberLazyListState()
@@ -1016,6 +1022,26 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (images.isNotEmpty()) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Text("参考图", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                            Spacer(Modifier.height(6.dp))
+                            images.forEachIndexed { index, spec ->
+                                if (index > 0) Spacer(Modifier.height(12.dp))
+                                ParamField(api, context, spec, values[spec.key], isAdmin) {
+                                    values[spec.key] = it
+                                }
+                            }
+                            Text(
+                                "默认留空，需要时自己选一张；上传的图只用于这次生成。",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = GlassColors.InkFaint,
+                            )
                         }
                     }
                 }
