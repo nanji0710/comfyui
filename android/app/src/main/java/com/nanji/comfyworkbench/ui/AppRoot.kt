@@ -71,12 +71,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -89,6 +91,7 @@ import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
+import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.RunInfo
@@ -98,10 +101,15 @@ import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
+import com.nanji.comfyworkbench.data.prepareImageForUpload
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -111,6 +119,17 @@ private const val GUEST_PREVIEW = false
 
 /** 列表底部留白：保证最后一项能完整滑出来，并且停在底栏上方、不被遮住。 */
 private const val LIST_BOTTOM_PAD = 28
+
+/** 单个生成任务最多轮询 30 分钟；和 WorkbenchStore 里的恢复记录共用这个上限。 */
+private const val MAX_POLL_MS = 30 * 60_000L
+
+/**
+ * 图库 / 队列的分页：
+ * 后端上限分别是 200 和 100，一次取满（少一次往返），本地每页 60 / 30 条，点「加载更多」只加本地可见数量。
+ */
+private const val GALLERY_FETCH_LIMIT = 200
+private const val GALLERY_PAGE = 60
+internal const val QUEUE_FETCH_LIMIT = 100
 
 private enum class Tab(val label: String, val icon: GlassIcon) {
     Templates("生成", GlassIcon.Sparkles),
@@ -154,10 +173,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
         }
         scope.launch {
-            runCatching { api.gallery() }.onSuccess { WorkbenchStore.saveGallery(it, null) }
+            runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess { WorkbenchStore.saveGallery(it, null) }
         }
         scope.launch {
-            runCatching { api.runs(30) }.onSuccess { WorkbenchStore.saveQueue(it) }
+            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess { WorkbenchStore.saveQueue(it) }
         }
 
         if (!WorkbenchStore.isStale(WorkbenchStore.meAt, WorkbenchStore.TTL_ME)) {
@@ -220,7 +239,30 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     val tabs = remember(isAdmin) {
         buildList { add(Tab.Templates); add(Tab.Gallery); add(Tab.Queue); if (isAdmin) add(Tab.Admin) }
     }
+    // 被管理员降权（或换了非管理员线路）时 Admin 页签会消失，
+    // 但 tab 状态还停在 Admin 会走到一个 `if (!isAdmin) return` 的页面 → 白屏。
+    // 这里主动回落；下面的渲染分支再兜一层，避免首帧闪烁。
+    LaunchedEffect(isAdmin) {
+        if (tab == Tab.Admin && !isAdmin) tab = Tab.Templates
+    }
     val index = tabs.indexOf(tab).coerceAtLeast(0)
+
+    val openTemplate: (String) -> Unit = { id ->
+        // 详情有缓存就直接进，不再等网络；没有才请求
+        val cached = WorkbenchStore.detail(id)
+        if (cached != null) {
+            detail = cached
+        } else {
+            scope.launch {
+                runCatching { api.template(id) }
+                    .onSuccess {
+                        WorkbenchStore.saveDetail(it)
+                        detail = it
+                    }
+                    .onFailure { error = it.message }
+            }
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -256,31 +298,32 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         settings = settings,
                         initial = baseUrl,
                         onSave = { url ->
+                            // 注意：SettingsScreen 会先把新地址写进 settings.baseUrl，再回调这里，
+                            // 所以不能拿 settings.baseUrl 比较（那样永远是 false，换服务器不清缓存）。
+                            // 用 AppRoot 自己记住的旧地址 baseUrl 比较。
+                            val changed = url != baseUrl
                             baseUrl = url
-                            // 换了服务器就把缓存清掉，避免显示上一台的数据
-                            if (url != settings.baseUrl) WorkbenchStore.clear()
+                            if (changed) {
+                                WorkbenchStore.clear()
+                                WorkbenchStore.setServer(url)
+                                Endpoints.fallback()
+                            }
                         },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
-                    tab == Tab.Templates -> TemplatesScreen(api, routeBase, isAdmin, onOpen = { id ->
-                        // 详情有缓存就直接进，不再等网络；没有才请求
-                        val cached = WorkbenchStore.detail(id)
-                        if (cached != null) {
-                            detail = cached
-                        } else {
-                            scope.launch {
-                                runCatching { api.template(id) }
-                                    .onSuccess {
-                                        WorkbenchStore.saveDetail(it)
-                                        detail = it
-                                    }
-                                    .onFailure { error = it.message }
-                            }
-                        }
-                    }, onNeedPair = { pairGate = true })
                     tab == Tab.Gallery -> GalleryScreen(api)
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
-                    else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
+                    // isAdmin 变 false 时 Admin 页签已从 tabs 移除，这里也必须显式判断，
+                    // 否则会落到 AdminRoot（首行 if (!isAdmin) return）→ 整页空白。
+                    tab == Tab.Admin && isAdmin ->
+                        AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
+                    else -> TemplatesScreen(
+                        api = api,
+                        serverLabel = routeBase,
+                        isAdmin = isAdmin,
+                        onOpen = openTemplate,
+                        onNeedPair = { pairGate = true },
+                    )
                 }
                 booting?.let { hint ->
                     Box(
@@ -294,26 +337,27 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             // 内容止于底栏上方，玻璃后面只有页面渐变 + 极光
         }
 
-        // 键盘弹出时收起底栏：否则它会被顶到键盘上面，挡住输入区
-        val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
-        if (!imeVisible) {
-            Box(
-                Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-            ) {
-                GlassBottomBar(
-                    items = tabs.map { GlassTab(it.icon, it.label) },
-                    selectedIndex = if (detail == null && !showSettings) index else -1,
-                    onSelect = { i ->
-                        tab = tabs[i]
-                        detail = null
-                        showSettings = false
-                    },
-                )
-            }
+        // 键盘弹出时收起底栏：否则它会被顶到键盘上面，挡住输入区。
+        // ime 高度只在 layout 阶段读（hideWhenImeVisible），不在 composition 里读：
+        // 否则键盘动画每一帧都会让整棵树重组。
+        val imeInsets = WindowInsets.ime
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .hideWhenImeVisible(imeInsets)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            GlassBottomBar(
+                items = tabs.map { GlassTab(it.icon, it.label) },
+                selectedIndex = if (detail == null && !showSettings) index else -1,
+                onSelect = { i ->
+                    tab = tabs[i]
+                    detail = null
+                    showSettings = false
+                },
+            )
         }
     }
 
@@ -326,6 +370,22 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             onConfirm = { error = null },
             onDismiss = { error = null },
         )
+    }
+}
+
+/**
+ * 键盘可见时把自身高度压成 0（底栏收起）。
+ *
+ * 关键点：`insets.getBottom(this)` 在 **layout** 阶段读取，而不是在 composition 里读。
+ * WindowInsets 是 snapshot state，键盘弹出/收起的动画每一帧都会变；在 composition 里读
+ * 会让 AppRoot 整棵树每帧重组。放在 layout lambda 里只会触发这一小块的重新测量。
+ */
+private fun Modifier.hideWhenImeVisible(insets: WindowInsets): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    if (insets.getBottom(this) > 0) {
+        layout(placeable.width, 0) {}
+    } else {
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
     }
 }
 
@@ -549,7 +609,7 @@ private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (showBack) {
-            GlassIconButton(GlassIcon.ArrowLeft, onClick = onBack)
+            GlassIconButton(GlassIcon.ArrowLeft, onClick = onBack, contentDescription = "返回")
             Spacer(Modifier.width(10.dp))
         }
         Text(
@@ -579,9 +639,13 @@ private fun AuthedImage(
     width: Int,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    contentDescription: String? = image.filename,
 ) {
     val context = LocalContext.current
-    val request = remember(image.filename, image.subfolder, image.type, width) {
+    // 线路（局域网 / Tailscale）和令牌、设备 cookie 都算缓存 key 的一部分：
+    // 只按文件名缓存的话，切服务器 / 换线路后同页缩略图还会指向旧地址。
+    val identity = api.requestIdentity()
+    val request = remember(identity, image.filename, image.subfolder, image.type, width) {
         ImageRequest.Builder(context)
             .data(api.imageUrl(image, width))
             .apply {
@@ -592,8 +656,11 @@ private fun AuthedImage(
     }
     AsyncImage(
         model = request,
-        contentDescription = null,
+        contentDescription = contentDescription ?: image.filename,
         contentScale = contentScale,
+        // 加载中/失败时给一块与页面同色系的占位，避免列表里出现纯黑洞或白块
+        placeholder = ColorPainter(GlassColors.PageMid.copy(alpha = 0.75f)),
+        error = ColorPainter(GlassColors.InkFaint.copy(alpha = 0.22f)),
         modifier = modifier,
     )
 }
@@ -821,15 +888,77 @@ private fun WorkflowCard(tpl: TemplateInfo, onClick: () -> Unit) {
 @Composable
 private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAdmin: Boolean) {
     val values = remember(template.id) { mutableStateMapOf<String, Any?>() }
+    // 重新进入同一个模板：上次提交的 run 如果还在跑，就直接恢复轮询、继续显示进度
+    val restored = remember(template.id) { WorkbenchStore.activeRun(template.id) }
     var error by remember { mutableStateOf<String?>(null) }
     var run by remember { mutableStateOf<RunInfo?>(null) }
-    var busy by remember { mutableStateOf(false) }
-    var currentRunId by remember { mutableStateOf<String?>(null) }
+    var busy by remember(template.id) {
+        mutableStateOf(restored != null && System.currentTimeMillis() - restored.startedAt <= MAX_POLL_MS)
+    }
+    var currentRunId by remember(template.id) { mutableStateOf(restored?.runId) }
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
     var library by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    /**
+     * 轮询生成任务直到结束：
+     *  - 最长 30 分钟（超过就停，避免 App 在后台无限打服务器）；
+     *  - 网络错误退避 1.5s → 3s，连续失败 3 次就停并给出原因；
+     *  - 结束时清掉 WorkbenchStore 的恢复记录，并发生成完成/失败通知。
+     */
+    val pollRun: suspend (String, Long) -> Unit = poll@{ id, startedAt ->
+        var failures = 0
+        val deadline = startedAt + MAX_POLL_MS
+        while (true) {
+            if (System.currentTimeMillis() >= deadline) {
+                error = "生成超时（已超过 30 分钟），请到「队列」查看结果"
+                WorkbenchStore.clearActiveRun(template.id)
+                Notifications.notifyRunFinished(
+                    context, template.name, id, "error", 0,
+                    System.currentTimeMillis() - startedAt, "轮询超时（30 分钟）",
+                )
+                return@poll
+            }
+            val info = try {
+                api.run(id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failures += 1
+                if (failures >= 3) {
+                    error = "连续 3 次获取生成进度失败：${e.message ?: "网络错误"}"
+                    WorkbenchStore.clearActiveRun(template.id)
+                    Notifications.notifyRunFinished(
+                        context, template.name, id, "error", 0,
+                        System.currentTimeMillis() - startedAt, e.message ?: "网络错误",
+                    )
+                    return@poll
+                }
+                delay(1500L * failures)
+                continue
+            }
+            failures = 0
+            run = info
+            if (info.status != "queued" && info.status != "running") {
+                WorkbenchStore.clearActiveRun(template.id)
+                if (info.status == "done" || info.status == "error") {
+                    Notifications.notifyRunFinished(
+                        context = context,
+                        templateName = template.name,
+                        runId = id,
+                        status = info.status,
+                        imageCount = info.items.sumOf { it.images.size },
+                        elapsedMs = System.currentTimeMillis() - startedAt,
+                        error = info.items.firstOrNull { !it.error.isNullOrBlank() }?.error,
+                    )
+                }
+                return@poll
+            }
+            delay(1500L)
+        }
+    }
 
     LaunchedEffect(template.id) {
         if (!WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
@@ -853,6 +982,29 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 "image" -> ""
                 else -> spec.default ?: ""
             }
+        }
+    }
+
+    // 只在进入页面时恢复一次；run 结束后 WorkbenchStore 会清掉这条记录
+    LaunchedEffect(template.id) {
+        val saved = restored ?: return@LaunchedEffect
+        val elapsed = System.currentTimeMillis() - saved.startedAt
+        if (saved.startedAt <= 0 || elapsed > MAX_POLL_MS) {
+            WorkbenchStore.clearActiveRun(template.id)
+            busy = false
+            error = "上次的生成任务已超过 30 分钟，已停止跟踪（可到「队列」查看结果）"
+            return@LaunchedEffect
+        }
+        busy = true
+        currentRunId = saved.runId
+        try {
+            pollRun(saved.runId, saved.startedAt)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            error = "恢复生成进度失败：${e.message ?: "未知错误"}"
+        } finally {
+            busy = false
         }
     }
 
@@ -1096,7 +1248,12 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         Spacer(Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(1, 2, 4, 8).forEach { option ->
-                                GlassChip(option.toString(), batch == option, onClick = { batch = option })
+                                GlassChip(
+                                    label = option.toString(),
+                                    selected = batch == option,
+                                    role = Role.RadioButton,
+                                    onClick = { batch = option },
+                                )
                             }
                         }
                     }
@@ -1104,6 +1261,27 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
 
                 error?.let {
                     item { Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall) }
+                }
+
+                // 刚提交 / 恢复轮询但还没拿到第一份进度时，给一条明确的「正在恢复」提示
+                if (busy && run == null) {
+                    item {
+                        GlassCard(Modifier.fillMaxWidth()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                CircularProgressIndicator(
+                                    Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = GlassColors.MintDeep,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    if (currentRunId != null) "正在恢复生成进度…" else "正在提交…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = GlassColors.InkSoft,
+                                )
+                            }
+                        }
+                    }
                 }
 
                 run?.let { info ->
@@ -1143,6 +1321,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                             api = api,
                                             image = image,
                                             width = 400,
+                                            contentDescription = "${template.name} 生成结果",
                                             modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(MaterialTheme.shapes.medium),
                                         )
                                     }
@@ -1170,6 +1349,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 GlassChip(
                     label = "取消",
                     selected = false,
+                    // 还没拿到 runId（正在提交）时取消按钮禁用：没有东西可取消
+                    enabled = currentRunId != null,
                     onClick = { scope.launch { runCatching { currentRunId?.let { api.cancel(it) } } } },
                 )
             }
@@ -1179,18 +1360,24 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         busy = true
                         error = null
                         run = null
+                        currentRunId = null
                         scope.launch {
+                            val startedAt = System.currentTimeMillis()
                             try {
-                                val id = api.generate(template.id, values.toMap(), batch)
+                                // 数值参数提交前转成真正的 Int/Double（越界夹取），不再全传字符串
+                                val id = api.generate(template.id, submitValues(template, values), batch)
                                 currentRunId = id
-                                while (true) {
-                                    val info = api.run(id)
-                                    run = info
-                                    if (info.status != "queued" && info.status != "running") break
-                                    delay(1500)
-                                }
+                                // 先落盘再轮询：页面被销毁 / App 被杀，下次进来还能接着看
+                                WorkbenchStore.saveActiveRun(id, template.id, startedAt)
+                                pollRun(id, startedAt)
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
-                                error = e.message
+                                error = "提交失败：${e.message ?: "未知错误"}"
+                                Notifications.notifyRunFinished(
+                                    context, template.name, "", "error", 0,
+                                    System.currentTimeMillis() - startedAt, e.message ?: "提交失败",
+                                )
                             } finally {
                                 busy = false
                             }
@@ -1213,6 +1400,96 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
         }
     }
 }
+
+/* ───────────────────────── 数值参数：显示 / 输入 / 提交 ───────────────────────── */
+
+/**
+ * 数字参数显示：
+ *  - 整数不带小数点（1024.0 -> 1024）；
+ *  - 小数去掉多余的 0，且不用科学计数法（1.600 -> 1.6，0.0000001 保持原样）；
+ *  - 用户正在编辑的 String 原样显示，避免每敲一个字就被重排。
+ */
+private fun formatNumberValue(value: Any?, integer: Boolean): String = when (value) {
+    null -> ""
+    is String -> value
+    is Number -> {
+        val d = value.toDouble()
+        when {
+            !d.isFinite() -> value.toString()
+            integer -> value.toLong().toString()
+            else -> BigDecimal.valueOf(d).stripTrailingZeros().toPlainString()
+        }
+    }
+    else -> value.toString()
+}
+
+/** 数字输入过滤：整数只留数字，小数最多一个 '.'，允许先输入 '-' / '.'。 */
+private fun filterNumberInput(text: String, integer: Boolean): String {
+    val negative = text.trimStart().startsWith("-")
+    val body = text.replace("-", "")
+    val digits = if (integer) {
+        body.filter { it.isDigit() }
+    } else {
+        val firstDot = body.indexOf('.')
+        if (firstDot < 0) {
+            body.filter { it.isDigit() }
+        } else {
+            body.filterIndexed { index, c -> c.isDigit() || (c == '.' && index == firstDot) }
+        }
+    }
+    return (if (negative) "-" else "") + digits
+}
+
+/** step 的小数位数（0.01 -> 2，0.5 -> 1，64 -> 0），最多 6 位，避免浮点尾巴。 */
+private fun stepDecimals(step: Double?): Int {
+    if (step == null || !step.isFinite() || step <= 0.0) return 0
+    return BigDecimal.valueOf(step).stripTrailingZeros().scale().coerceIn(0, 6)
+}
+
+/**
+ * 和服务端 `_coerce` 对齐的数字语义：
+ *  - 空值 / 非法值 → null（服务端 `_apply_params` 会跳过空值，沿用模板里的值，不会报错）；
+ *  - 越界不报错，直接夹到 [min, max]；
+ *  - integer 转 Int（超出 Int 范围用 Long），非 integer 转 Double 并按 step 去掉浮点尾巴。
+ */
+private fun coerceNumberForSubmit(spec: ParamSpec, raw: Any?): Any? {
+    val text = (raw as? Number)?.toString() ?: raw?.toString().orEmpty()
+    if (spec.integer) {
+        // 整数先按 Long 解析：种子这类 64 位整数超过 2^53 后经 Double 会丢精度
+        var longValue = text.trim().toLongOrNull()
+            ?: text.trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.toLong()
+            ?: return null
+        spec.min?.let { if (longValue.toDouble() < it) longValue = it.toLong() }
+        spec.max?.let { if (longValue.toDouble() > it) longValue = it.toLong() }
+        return if (longValue in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong()) {
+            longValue.toInt()
+        } else {
+            longValue
+        }
+    }
+    var value = text.trim().toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+    spec.min?.let { if (value < it) value = it }
+    spec.max?.let { if (value > it) value = it }
+    val decimals = stepDecimals(spec.step)
+    if (decimals > 0) {
+        value = BigDecimal.valueOf(value)
+            .setScale(decimals, java.math.RoundingMode.HALF_UP)
+            .toDouble()
+    }
+    return value
+}
+
+/** 生成提交用：把表单里的字符串值转成服务端期望的类型（数字 Int/Double、布尔、字符串）。 */
+private fun submitValues(template: TemplateDetail, values: Map<String, Any?>): Map<String, Any?> =
+    template.params.associate { spec ->
+        spec.key to when (spec.type) {
+            "number" -> coerceNumberForSubmit(spec, values[spec.key])
+            "bool" -> values[spec.key] as? Boolean ?: false
+            "select" -> (values[spec.key] as? String)?.takeIf { it.isNotBlank() }
+                ?: spec.options.firstOrNull().orEmpty()
+            else -> values[spec.key]?.toString().orEmpty()
+        }
+    }
 
 /** 下拉类参数：选项少的用胶囊，选项多的（K 采样器等）收成一行，点开底部面板选。 */
 @Composable
@@ -1350,13 +1627,14 @@ private fun ParamField(
 
         "number" -> GlassTextField(
             enabled = isAdmin,
-            value = value?.toString().orEmpty(),
-            onValueChange = { text ->
-                onChange(if (spec.integer) text.filter { it.isDigit() || it == '-' } else text.filter { it.isDigit() || it == '-' || it == '.' })
-            },
+            // 按 integer / step 规整显示：1024.0 不会显示成 1024.0，1.6 也不会被改成别的值
+            value = formatNumberValue(value, spec.integer),
+            onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
             label = spec.label,
             singleLine = true,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
 
@@ -1371,19 +1649,18 @@ private fun ParamField(
                 uploadError = null
                 scope.launch {
                     try {
-                        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: throw IllegalStateException("读取图片失败")
-                        val mime = context.contentResolver.getType(uri) ?: "image/jpeg"
-                        val ext = when {
-                            mime.contains("png") -> "png"
-                            mime.contains("webp") -> "webp"
-                            else -> "jpg"
-                        }
-                        val uploaded = api.uploadImage(bytes, "wb_${System.currentTimeMillis()}.$ext", mime)
+                        // 读取、采样解码、EXIF 纠正、缩到长边 1280、JPEG 0.92 全在 IO 线程里做；
+                        // 主线程只负责显示「上传中…」和最终文件名。
+                        val prepared = prepareImageForUpload(context, uri)
+                        val uploaded = api.uploadImage(
+                            prepared.bytes,
+                            "wb_${System.currentTimeMillis()}.${prepared.extension}",
+                            prepared.mime,
+                        )
                         name = uploaded
                         onChange(uploaded)
                     } catch (e: Exception) {
-                        uploadError = e.message
+                        uploadError = e.message ?: "上传失败：未知错误"
                     } finally {
                         uploading = false
                     }
@@ -1398,6 +1675,7 @@ private fun ParamField(
                             api = api,
                             image = ImageRef(name, "", "input"),
                             width = 160,
+                            contentDescription = "参考图 $name",
                             modifier = Modifier.size(56.dp).clip(MaterialTheme.shapes.small),
                         )
                     }
@@ -1457,6 +1735,8 @@ private fun GalleryScreen(api: WorkbenchApi) {
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.galleryAt) }
     var reload by remember { mutableStateOf(0) }
+    // 本地分页：一次取满 200 张的元数据，先显示 60 张，点「加载更多」再加 60
+    var visibleCount by remember { mutableStateOf(GALLERY_PAGE) }
     // 多选删除
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
@@ -1476,7 +1756,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
         loading = true
         try {
             coroutineScope {
-                val galleryDeferred = async { runCatching { api.gallery() } }
+                val galleryDeferred = async { runCatching { api.gallery(GALLERY_FETCH_LIMIT) } }
                 val favDeferred = async { runCatching { api.favorites() } }
                 val gallery = galleryDeferred.await()
                 val favs = favDeferred.await().getOrNull()
@@ -1494,14 +1774,17 @@ private fun GalleryScreen(api: WorkbenchApi) {
         }
     }
 
-    val groups = remember(runs) {
-        runs.orEmpty()
-            .flatMap { run -> run.images.map { GalleryItem(it, run) } }
+    // 后端返回的是 run，每个 run 可能多张图；先摊平成图片再分页，避免一页里某条 run 带十几张
+    val allItems = remember(runs) {
+        runs.orEmpty().flatMap { run -> run.images.map { GalleryItem(it, run) } }
+    }
+    val visibleItems = remember(allItems, visibleCount) { allItems.take(visibleCount) }
+    val groups = remember(visibleItems) {
+        visibleItems
             .groupBy { dayLabel(it.run.createdAt) }
             .map { (day, items) -> DayGroup(day, items) }
     }
-    val total = remember(runs) { runs.orEmpty().sumOf { it.images.size } }
-    val allItems = remember(groups) { groups.flatMap { it.items } }
+    val total = allItems.size
 
     fun applyDelete(images: List<ImageRef>) {
         if (images.isEmpty()) return
@@ -1560,7 +1843,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                             modifier = Modifier.weight(1f),
                         )
                         GlassChip("全选", false) {
-                            selected = allItems.map { favKey(it.image) }.toSet()
+                            selected = visibleItems.map { favKey(it.image) }.toSet()
                         }
                         GlassChip("取消", false) {
                             selecting = false
@@ -1584,6 +1867,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                         Text(
                             buildString {
                                 append(if (loading) "刷新中…" else "共 $total 张")
+                                if (!loading && visibleItems.size < total) append(" · 已显示 ${visibleItems.size}")
                                 if (updatedAt > 0 && !loading) append(" · ${formatClock(updatedAt)} 刷新")
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -1634,6 +1918,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
                             api = api,
                             image = item.image,
                             width = 360,
+                            contentDescription = item.run.templateName.ifBlank { item.image.filename },
                             modifier = Modifier.fillMaxSize(),
                         )
                         if (selecting) {
@@ -1657,6 +1942,21 @@ private fun GalleryScreen(api: WorkbenchApi) {
                                 if (checked) GlassIconView(GlassIcon.Check, Modifier.size(14.dp), tint = Color.White)
                             }
                         }
+                    }
+                }
+            }
+            // 本地分页：数据已经一次取满（200），这里只增加可见数量，不再请求服务器
+            if (visibleItems.size < total) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-more") {
+                    Box(
+                        Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        GlassChip(
+                            label = "加载更多（还有 ${total - visibleItems.size} 张）",
+                            selected = false,
+                            onClick = { visibleCount += GALLERY_PAGE },
+                        )
                     }
                 }
             }
@@ -1761,7 +2061,7 @@ private fun GalleryViewer(
             ) {
             // 顶部：关闭 / 序号（收藏、下载、删除放到下面的大按钮，避免小图标点不中）
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassIconButton(GlassIcon.Close, onClick = onClose)
+                GlassIconButton(GlassIcon.Close, onClick = onClose, contentDescription = "关闭")
                 Text(
                     "${page + 1} / ${items.size}",
                     style = MaterialTheme.typography.labelMedium,
@@ -1782,6 +2082,7 @@ private fun GalleryViewer(
                 ZoomableImage(
                     api = api,
                     image = items[index].image,
+                    contentDescription = items[index].run.templateName.ifBlank { items[index].image.filename },
                     onScaleChanged = { scale -> zoomed = scale > 1.01f },
                 )
             }
@@ -1910,6 +2211,7 @@ private fun GalleryViewer(
                     GlassIcon.Trash,
                     onClick = { onDelete(image) },
                     tint = GlassColors.Danger,
+                    contentDescription = "删除这张图片",
                 )
             }
 
@@ -1964,6 +2266,7 @@ private fun GalleryViewer(
 private fun ZoomableImage(
     api: WorkbenchApi,
     image: ImageRef,
+    contentDescription: String?,
     onScaleChanged: (Float) -> Unit,
 ) {
     var scale by remember(image) { mutableFloatStateOf(1f) }
@@ -2038,6 +2341,7 @@ private fun ZoomableImage(
             image = image,
             width = 1280,
             contentScale = ContentScale.Fit,
+            contentDescription = contentDescription,
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
@@ -2050,21 +2354,42 @@ private fun ZoomableImage(
     }
 }
 
-private fun saveImageToGallery(context: android.content.Context, bytes: ByteArray, name: String) {
-    val values = ContentValues().apply {
-        put(MediaStore.Images.Media.DISPLAY_NAME, name)
-        put(MediaStore.Images.Media.MIME_TYPE, "image/png")
-        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ComfyWorkbench")
-        put(MediaStore.Images.Media.IS_PENDING, 1)
+/**
+ * 保存图片到系统相册（MediaStore）。
+ *
+ * 整段写盘都在 Dispatchers.IO 上执行；任何失败都会抛出带原因的中文异常，
+ * 由调用方显示具体错误（不要静默成功）。openOutputStream() 返回 null 说明
+ * 存储不可用/没有位置，必须当失败处理，否则会误报「已保存到相册」。
+ */
+private suspend fun saveImageToGallery(context: android.content.Context, bytes: ByteArray, name: String) =
+    withContext(Dispatchers.IO) {
+        val mime = when {
+            name.endsWith(".jpg", true) || name.endsWith(".jpeg", true) -> "image/jpeg"
+            name.endsWith(".webp", true) -> "image/webp"
+            else -> "image/png"
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/ComfyWorkbench")
+            put(MediaStore.Images.Media.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: throw IllegalStateException("无法写入相册：系统没有返回保存位置")
+        try {
+            val output = resolver.openOutputStream(uri)
+                ?: throw IllegalStateException("无法写入相册：存储不可用或没有写入权限")
+            output.use { it.write(bytes) }
+        } catch (e: Exception) {
+            // 写失败时把刚插入的半成品记录删掉，避免相册里出现 0 字节的坏图
+            runCatching { resolver.delete(uri, null, null) }
+            throw e
+        }
+        values.clear()
+        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+        resolver.update(uri, values, null, null)
     }
-    val resolver = context.contentResolver
-    val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        ?: throw IllegalStateException("无法写入相册")
-    resolver.openOutputStream(uri)?.use { it.write(bytes) }
-    values.clear()
-    values.put(MediaStore.Images.Media.IS_PENDING, 0)
-    resolver.update(uri, values, null, null)
-}
 
 /* ───────────────────────── 设置 ───────────────────────── */
 
@@ -2197,8 +2522,11 @@ private fun SettingsScreen(
                     settings.accessToken = token
                     settings.lanUrl = normalizeUrl(lanUrl)
                     settings.autoRoute = autoRoute
-                    settings.baseUrl = normalized
+                    // 先回调（AppRoot 还要用旧地址判断是否换了服务器），再落盘新地址。
+                    // 原来的顺序是 baseUrl 先写，AppRoot 里 url != settings.baseUrl 恒 false，
+                    // 换服务器时 WorkbenchStore.clear() 从来没执行过。
                     onSave(normalized)
+                    settings.baseUrl = normalized
                     scope.launch {
                         // 保存后重新选一次线路，再测单程延迟
                         Endpoints.fallback()
@@ -2282,18 +2610,24 @@ private fun SettingsScreen(
     }
 }
 
+// SimpleDateFormat 构造/解析都不便宜，列表里每行都 new 一个纯属浪费。
+// 这几个格式化只在主线程 UI 里用，复用同一份实例即可（非线程安全，别拿到 IO 线程并发用）。
+private val TimeFormat = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
+private val ClockFormat = SimpleDateFormat("HH:mm", Locale.getDefault())
+private val DayFormat = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+
 internal fun formatTime(ts: Double): String {
     if (ts <= 0) return "-"
-    return SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date((ts * 1000).toLong()))
+    return TimeFormat.format(Date((ts * 1000).toLong()))
 }
 
 /** 「刚刚刷新」用的时分，比如 23:26。 */
 internal fun formatClock(ms: Long): String =
-    if (ms <= 0) "" else SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(ms))
+    if (ms <= 0) "" else ClockFormat.format(Date(ms))
 
 private fun dayLabel(ts: Double): String {
     if (ts <= 0) return "未知日期"
-    return SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date((ts * 1000).toLong()))
+    return DayFormat.format(Date((ts * 1000).toLong()))
 }
 
 private fun favKey(image: ImageRef): String =

@@ -67,14 +67,3 @@ fun WorkbenchTheme(content: @Composable () -> Unit) {
         }
     }
 }
-
-/* ───────────────────────── 兼容旧名字 ─────────────────────────
- * AppRoot / Admin / Queue 里还在用这些顶层色常量，名字保留，色值统一指向 GlassColors。
- * 新代码请直接用 GlassColors.xxx。
- */
-val AccentLight = GlassColors.MintDeep
-val AccentSoft = GlassColors.Mint
-val TextMuted = GlassColors.InkSoft
-val StatusOk = GlassColors.Ok
-val StatusWarn = GlassColors.Warn
-val StatusDanger = GlassColors.Danger

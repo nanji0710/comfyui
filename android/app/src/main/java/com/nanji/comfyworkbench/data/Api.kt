@@ -26,6 +26,7 @@ data class ParamSpec(
     val default: Any?,
     val min: Double?,
     val max: Double?,
+    val step: Double?,
     val options: List<String>,
     val multiline: Boolean,
     val integer: Boolean,
@@ -212,6 +213,7 @@ class WorkbenchApi(private val settings: Settings) {
                 default = p.opt("default").takeUnless { it == JSONObject.NULL },
                 min = p.optDouble("min", Double.NaN).takeUnless { it.isNaN() },
                 max = p.optDouble("max", Double.NaN).takeUnless { it.isNaN() },
+                step = p.optDouble("step", Double.NaN).takeUnless { it.isNaN() },
                 options = options,
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
@@ -323,11 +325,6 @@ class WorkbenchApi(private val settings: Settings) {
             if (!template.isNullOrBlank()) put("template", template)
         }
         call("/workbench/api/prompts", "POST", body.toString())
-        Unit
-    }
-
-    suspend fun deletePrompt(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/prompts/$id", "DELETE")
         Unit
     }
 
@@ -566,6 +563,13 @@ class WorkbenchApi(private val settings: Settings) {
         if (settings.accessToken.isNotBlank()) put("X-Workbench-Token", settings.accessToken)
         if (settings.deviceCookie.isNotBlank()) put("Cookie", "wb_device=${settings.deviceCookie}")
     }
+
+    /**
+     * 当前线路 + 身份指纹：给 Coil 的 ImageRequest 当缓存 key。
+     * 切局域网/Tailscale 或换服务器、换令牌以后，同一张缩略图必须按新地址重新请求。
+     */
+    fun requestIdentity(): String =
+        "${base()}|${settings.accessToken}|${settings.deviceCookie}"
 
     fun imageUrl(image: ImageRef, width: Int? = null): String {
         val query = buildString {
