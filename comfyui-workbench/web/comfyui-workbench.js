@@ -1,8 +1,31 @@
-﻿import { app } from "../../scripts/app.js";
+import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
 
 const AUTO_CHECK = /^(text|prompt|positive|negative|seed|width|height|batch_size|image)$/i;
 const KIND_LABEL = { text: "文本", number: "数值", bool: "开关", select: "下拉", image: "图片" };
+/* 手机端会把采样/模型/分块这类参数折进「高级参数」；判定跟 mobile/app.js 的 ADVANCED_PATTERN 保持一致 */
+const ADVANCED_PATTERN =
+  /(sampler|scheduler|cfg|sampling|shift|weight_dtype|unet|clip_name|lora|strength|vae_name|tile_|mask_blur|seam_fix|mode_type|force_uniform|tiled_decode|vram_threshold|cleaning_interval|strict_mode|batch_size|loader)/i;
+
+/* 悬浮入口：优先贴在右上角工具条下方，找不到就回退到 WB_TOP */
+const WB_TOP = 64;
+const WB_RIGHT = 16;
+const WB_GAP = 8;
+const WB_LAYOUT_RETRY_MS = [0, 400, 1200, 3000];
+const WB_TOOLBAR_SELECTORS = [
+  ".comfy-queue-btn",
+  '[data-testid="queue-button"]',
+  ".actionbar",
+  '[data-testid="actionbar"]',
+  ".comfy-menu",
+  ".comfyui-menu",
+  '[data-testid="topbar"]',
+];
+
+/* 主题判定：优先类名，其次读 ComfyUI 的 CSS 变量，最后看 body 背景 */
+const THEME_BG_VARS = ["--comfy-menu-bg", "--bg-color", "--background", "--comfy-input-bg", "--card"];
+
+const TOAST_MAX = 3;
 
 let dialogItems = [];
 let dialogSource = "__current__";
@@ -69,6 +92,11 @@ function collectCandidates() {
   return collectCandidatesFrom(allNodes());
 }
 
+function isAdvancedParam(spec) {
+  if (!spec) return false;
+  return ADVANCED_PATTERN.test(`${spec.input || ""} ${spec.key || ""} ${spec.label || ""}`);
+}
+
 async function buildPromptFromFile(name) {
   const response = await api.fetchApi(`/workbench/api/workflows/${encodeURIComponent(name)}`);
   const data = await response.json();
@@ -97,14 +125,37 @@ async function buildPromptFromFile(name) {
   return { graph, output };
 }
 
-function toast(message, isError = false) {
-  const el = document.createElement("div");
-  el.textContent = message;
-  Object.assign(el.style, {
+/* ------------------------------------------------------------------ toast */
+
+let toastHost = null;
+
+function ensureToastHost() {
+  if (toastHost && toastHost.isConnected) return toastHost;
+  toastHost = document.createElement("div");
+  toastHost.id = "wb-toasts";
+  Object.assign(toastHost.style, {
     position: "fixed",
     left: "50%",
     bottom: "120px",
     transform: "translateX(-50%)",
+    display: "flex",
+    flexDirection: "column",
+    alignItems: "center",
+    gap: "8px",
+    maxWidth: "80vw",
+    zIndex: 100002,
+    pointerEvents: "none",
+  });
+  document.body.appendChild(toastHost);
+  return toastHost;
+}
+
+/* 多条 toast 纵向堆叠，最多 3 条；超出就丢弃最旧的一条 */
+function toast(message, isError = false) {
+  const host = ensureToastHost();
+  const el = document.createElement("div");
+  el.textContent = message;
+  Object.assign(el.style, {
     maxWidth: "80vw",
     padding: "10px 16px",
     borderRadius: "10px",
@@ -113,19 +164,49 @@ function toast(message, isError = false) {
     color: "#fff",
     background: isError ? "rgba(190,40,40,.95)" : "rgba(30,30,30,.95)",
     border: "1px solid rgba(255,255,255,.15)",
-    zIndex: 100002,
+    boxShadow: "0 6px 24px rgba(0,0,0,.35)",
     whiteSpace: "pre-wrap",
+    wordBreak: "break-word",
     pointerEvents: "none",
+    opacity: "0",
+    transform: "translateY(6px)",
+    transition: "opacity .16s ease, transform .16s ease",
   });
-  document.body.appendChild(el);
+  host.appendChild(el);
+  requestAnimationFrame(() => {
+    el.style.opacity = "1";
+    el.style.transform = "translateY(0)";
+  });
+  while (host.children.length > TOAST_MAX) host.firstElementChild.remove();
   setTimeout(() => el.remove(), isError ? 5000 : 3200);
 }
+
+/* ------------------------------------------------------------------ 样式 */
 
 function injectStyles() {
   if (document.getElementById("wb-style")) return;
   const style = document.createElement("style");
   style.id = "wb-style";
   style.textContent = `
+    #wb-dock{position:fixed;z-index:100000;display:flex;flex-direction:column;align-items:flex-end;gap:8px;
+      font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+      --wb-btn-bg:rgba(35,35,40,.92);--wb-btn-bg-hover:rgba(48,48,66,.96);--wb-btn-fg:#e8e8ea;
+      --wb-btn-border:rgba(255,255,255,.18);--wb-btn-shadow:0 2px 10px rgba(0,0,0,.35);
+      --wb-muted:#9a9aa6;--wb-ok:#7ad19a;--wb-fail:#ff9b9b;--wb-busy:#7fb0ff}
+    #wb-dock[data-wb-theme="light"]{--wb-btn-bg:rgba(255,255,255,.95);--wb-btn-bg-hover:rgba(245,246,252,.98);--wb-btn-fg:#1f2430;
+      --wb-btn-border:rgba(0,0,0,.18);--wb-btn-shadow:0 2px 10px rgba(0,0,0,.15);
+      --wb-muted:#5d6470;--wb-ok:#1f7a45;--wb-fail:#b3392f;--wb-busy:#2456a6}
+    #wb-dock .wb-btn{padding:7px 12px;border-radius:8px;border:1px solid var(--wb-btn-border);
+      background:var(--wb-btn-bg);color:var(--wb-btn-fg);font:inherit;cursor:pointer;box-shadow:var(--wb-btn-shadow)}
+    #wb-dock .wb-btn:hover{background:var(--wb-btn-bg-hover)}
+    #wb-dock .wb-btn:focus-visible,#workbench-sync-status:focus-visible{outline:2px solid #7b8cff;outline-offset:2px}
+    #wb-publish-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+    #workbench-sync-status{max-width:180px;padding:0 2px;border:none;background:none;cursor:pointer;
+      font:10px/1.2 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--wb-muted);
+      overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    #workbench-sync-status[data-state="ok"]{color:var(--wb-ok)}
+    #workbench-sync-status[data-state="busy"]{color:var(--wb-busy)}
+    #workbench-sync-status[data-state="fail"]{color:var(--wb-fail)}
     #wb-overlay{position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px}
     #wb-panel{width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;background:rgba(26,26,38,.94);border:1px solid rgba(255,255,255,.08);border-radius:14px;color:#e8e8ee;font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-shadow:0 18px 60px rgba(0,0,0,.55)}
     #wb-panel header{padding:16px 18px 12px;border-bottom:1px solid #2b2b33}
@@ -135,7 +216,14 @@ function injectStyles() {
     .wb-field{display:flex;align-items:center;gap:10px;margin-bottom:12px}
     .wb-field label{flex:none;width:64px;color:#9a9aa6}
     .wb-field input,.wb-field select{flex:1;min-width:0;padding:8px 10px;border:1px solid #33333d;border-radius:8px;background:#131317;color:#e8e8ee;font:inherit}
-    .wb-tools{display:flex;gap:8px;margin:2px 0 10px}
+    .wb-toggle{display:flex;align-items:center;gap:8px;margin:0 0 12px;color:#c9c9d4;font-size:12px;cursor:pointer}
+    .wb-toggle input{width:15px;height:15px;flex:none}
+    .wb-toggle-tip{color:#7f7f8c}
+    .wb-search-row{display:flex;align-items:center;gap:8px;margin:2px 0 8px}
+    .wb-search-row input{flex:1;min-width:0;padding:7px 10px;border:1px solid #33333d;border-radius:8px;background:#131317;color:#e8e8ee;font:inherit}
+    .wb-count{flex:none;font-size:12px;color:#9a9aa6}
+    .wb-tools{display:flex;align-items:center;gap:8px;margin:2px 0 10px;flex-wrap:wrap}
+    .wb-legend{font-size:11px;color:#7f7f8c}
     .wb-hint{margin:-6px 0 10px 74px;font-size:12px;color:#7f7f8c}
     .wb-hint-update{color:#7fb0ff}
     .wb-tip{margin:12px 0 0;font-size:12px;color:#7f7f8c;line-height:1.5}
@@ -147,6 +235,7 @@ function injectStyles() {
     .wb-row input{width:15px;height:15px;flex:none}
     .wb-row .wb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .wb-row .wb-kind{flex:none;font-size:11px;color:#7f7f8c;border:1px solid #33333d;border-radius:5px;padding:1px 6px}
+    .wb-adv{flex:none;font-size:10px;color:#ffd48a;border:1px solid rgba(255,212,138,.45);border-radius:5px;padding:0 5px}
     #wb-panel footer{display:flex;justify-content:flex-end;gap:10px;padding:12px 18px;border-top:1px solid #2b2b33}
     #wb-panel footer button{padding:8px 16px;border-radius:9px;font:inherit;cursor:pointer}
     #wb-cancel{background:#26262e;border:1px solid #33333d;color:#c9c9d4}
@@ -157,34 +246,67 @@ function injectStyles() {
   document.head.appendChild(style);
 }
 
+/* ------------------------------------------------------------------ 参数列表 */
+
+function matchesSearch(item, query) {
+  if (!query) return true;
+  const spec = item.spec;
+  return `${spec.nodeTitle} ${spec.input} ${spec.label}`.toLowerCase().includes(query);
+}
+
+function updateSelectionCount() {
+  const el = document.getElementById("wb-count");
+  if (!el) return;
+  const selected = dialogItems.filter((item) => item.checked).length;
+  const advanced = dialogItems.filter((item) => item.checked && isAdvancedParam(item.spec)).length;
+  el.textContent = `已选 ${selected} / ${dialogItems.length}${advanced ? ` · 高级 ${advanced}` : ""}`;
+}
+
 function buildList() {
   const list = document.getElementById("wb-list");
   if (!list) return;
   if (!dialogItems.length) {
     list.innerHTML = '<div class="wb-empty">这个工作流没有可暴露的参数</div>';
+    updateSelectionCount();
+    return;
+  }
+
+  const query = (document.getElementById("wb-search")?.value || "").trim().toLowerCase();
+  const visible = [];
+  dialogItems.forEach((item, index) => {
+    if (matchesSearch(item, query)) visible.push({ item, index });
+  });
+  if (!visible.length) {
+    list.innerHTML = '<div class="wb-empty">没有匹配的参数，换个关键词试试</div>';
+    updateSelectionCount();
     return;
   }
 
   const groups = new Map();
-  dialogItems.forEach((item, index) => {
-    if (!groups.has(item.spec.nodeTitle)) groups.set(item.spec.nodeTitle, []);
-    groups.get(item.spec.nodeTitle).push({ item, index });
-  });
+  for (const entry of visible) {
+    if (!groups.has(entry.item.spec.nodeTitle)) groups.set(entry.item.spec.nodeTitle, []);
+    groups.get(entry.item.spec.nodeTitle).push(entry);
+  }
 
   let html = "";
   for (const [title, rows] of groups) {
     html += `<div class="wb-group"><div class="wb-group-title">${escapeHtml(title)}</div>`;
     for (const { item, index } of rows) {
+      const advanced = isAdvancedParam(item.spec)
+        ? '<span class="wb-adv" title="手机上会折叠进「高级参数」">高级</span>'
+        : "";
       html += `
         <label class="wb-row">
           <input type="checkbox" data-idx="${index}" ${item.checked ? "checked" : ""} />
           <span class="wb-name">${escapeHtml(item.spec.input)}</span>
+          ${advanced}
           <span class="wb-kind">${KIND_LABEL[item.spec.type] || item.spec.type}</span>
         </label>`;
     }
     html += "</div>";
   }
   list.innerHTML = html;
+  updateSelectionCount();
 }
 
 function escapeHtml(value) {
@@ -217,6 +339,27 @@ async function fetchTemplates() {
   }
 }
 
+/* 自动同步开关以 /workbench/api/config 为准；旧版本没有这个接口时退回 /api/info */
+async function fetchConfig() {
+  try {
+    const response = await api.fetchApi("/workbench/api/config");
+    const data = await response.json();
+    if (data && data.ok !== false && data.config) return data.config;
+  } catch {
+    /* 继续尝试旧接口 */
+  }
+  try {
+    const response = await api.fetchApi("/workbench/api/info");
+    const data = await response.json();
+    if (data && data.ok !== false) return { auto_sync: data.auto_sync !== false };
+  } catch {
+    /* 读不到就按开启处理 */
+  }
+  return null;
+}
+
+/* ------------------------------------------------------------------ 自动同步 */
+
 const AUTO_SYNC_POLL_MS = 5000;
 const AUTO_SYNC_DEBOUNCE_MS = 3000;
 
@@ -225,6 +368,12 @@ let autoSyncTimer = null;
 let autoSyncBusy = false;
 let lastGraphSignature = "";
 let lastSyncedSignature = "";
+
+/* unknown / ok / fail 三种结果，用来保证失败只提示一次 */
+let lastSyncOutcome = "unknown";
+let syncState = "idle";
+let lastSyncError = "";
+let lastSyncTime = "";
 
 function graphSignature() {
   const nodes = app.graph?._nodes || [];
@@ -252,25 +401,97 @@ function templateMatchesCanvas(template, canvasName) {
   return source === `canvas:${base}` || source === `file:${base}`;
 }
 
+function shorten(text, max) {
+  const value = String(text || "");
+  return value.length > max ? `${value.slice(0, max)}…` : value;
+}
+
+function syncTimeLabel() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+}
+
+function renderSyncStatus() {
+  const el = document.getElementById("workbench-sync-status");
+  if (!el) return;
+  el.dataset.state = syncState;
+  let text = autoSyncEnabled ? "自动同步开" : "自动同步关";
+  if (syncState === "busy") text = "同步中";
+  else if (syncState === "ok") text = `${lastSyncTime || syncTimeLabel()} 已同步`;
+  else if (syncState === "fail") text = "同步失败";
+  el.textContent = `● ${text}`;
+  el.title = syncState === "fail" && lastSyncError ? `同步失败：${lastSyncError}` : "自动同步状态；点击查看最近一次失败原因";
+}
+
+function setSyncState(state, detail = {}) {
+  if (state) syncState = state;
+  if (detail.time) lastSyncTime = detail.time;
+  if (detail.error) lastSyncError = String(detail.error);
+  renderSyncStatus();
+}
+
+function showLastSyncInfo() {
+  if (syncState === "fail" && lastSyncError) {
+    toast(`最近一次自动同步失败：${lastSyncError}`, true);
+    return;
+  }
+  if (syncState === "busy") {
+    toast("正在同步画布改动，稍等一下…");
+    return;
+  }
+  if (syncState === "ok") {
+    toast(`最近一次自动同步：${lastSyncTime || "刚刚"} 成功`);
+    return;
+  }
+  toast(autoSyncEnabled ? "自动同步已开启：画布改动会同步到对应模板" : "自动同步已关闭，可在发布弹窗里重新开启");
+}
+
+/* 失败只从「成功/未知」变成「失败」时提示一次，之后静默更新状态点 */
+function noteSyncFailure(reason) {
+  const shouldToast = lastSyncOutcome !== "fail";
+  lastSyncOutcome = "fail";
+  setSyncState("fail", { error: reason });
+  if (!shouldToast) return;
+  console.warn("[workbench] 自动同步失败：", reason);
+  toast(`自动同步失败：${shorten(reason, 120)}`, true);
+}
+
+function noteSyncSuccess() {
+  lastSyncOutcome = "ok";
+  lastSyncError = "";
+  const time = syncTimeLabel();
+  lastSyncTime = time;
+  setSyncState("ok", { time });
+}
+
+function applyAutoSyncEnabled(enabled) {
+  autoSyncEnabled = enabled;
+  lastGraphSignature = graphSignature();
+  if (!enabled && autoSyncTimer) {
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = null;
+  }
+  setSyncState("idle");
+}
+
 async function runAutoSync() {
   autoSyncTimer = null;
   if (!autoSyncEnabled || autoSyncBusy) return;
   if (document.getElementById("wb-overlay")) return;
 
   const canvasName = app.graph?.name;
-  console.debug("[workbench] auto-sync: canvasName=", canvasName);
   if (!canvasName) return;
 
   const templates = await fetchTemplates();
   const match = templates.find((template) => templateMatchesCanvas(template, canvasName));
-  console.debug("[workbench] auto-sync: match=", match && match.name, "templates=", templates.map((t) => t.name));
   if (!match) return;
 
   const signature = graphSignature();
   if (signature === lastSyncedSignature) return;
 
   autoSyncBusy = true;
-  setSyncLabel("⏳ 同步中…");
+  setSyncState("busy");
   try {
     const { output } = await app.graphToPrompt();
     const response = await api.fetchApi(`/workbench/api/templates/${match.id}/sync`, {
@@ -280,32 +501,28 @@ async function runAutoSync() {
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
-      setSyncLabel("⚠️ 同步失败");
-      console.warn("[workbench] 自动同步失败：", data.error || response.status);
+      noteSyncFailure(data.error || `HTTP ${response.status}`);
       return;
     }
     lastSyncedSignature = signature;
-    setSyncLabel(`📱 已同步 ${syncTimeLabel()}`);
+    noteSyncSuccess();
     if (data.changed) {
       toast(`已自动更新模板「${match.name}」`);
     }
   } catch (error) {
-    setSyncLabel("⚠️ 同步失败");
-    console.warn("[workbench] 自动同步异常：", error);
+    noteSyncFailure(error?.message || error);
   } finally {
     autoSyncBusy = false;
   }
 }
 
 function startAutoSync() {
-  api
-    .fetchApi("/workbench/api/info")
-    .then((response) => response.json())
-    .then((data) => {
-      autoSyncEnabled = data?.auto_sync !== false;
-      lastSyncedSignature = graphSignature();
-    })
-    .catch(() => {});
+  lastGraphSignature = graphSignature();
+  fetchConfig().then((config) => {
+    autoSyncEnabled = config ? config.auto_sync !== false : true;
+    lastSyncedSignature = graphSignature();
+    setSyncState("idle");
+  });
 
   setInterval(() => {
     if (!autoSyncEnabled || autoSyncBusy || !app.graph) return;
@@ -316,6 +533,8 @@ function startAutoSync() {
     autoSyncTimer = setTimeout(runAutoSync, AUTO_SYNC_DEBOUNCE_MS);
   }, AUTO_SYNC_POLL_MS);
 }
+
+/* ------------------------------------------------------------------ 发布弹窗 */
 
 function sourceKeyFor(value) {
   return value === "__current__" ? `canvas:${app.graph?.name || "未命名"}` : `file:${value}`;
@@ -351,17 +570,6 @@ function applySavedSelection(sourceKey) {
   }
 }
 
-function setSyncLabel(text) {
-  const button = document.getElementById("workbench-publish");
-  if (button) button.textContent = text;
-}
-
-function syncTimeLabel() {
-  const now = new Date();
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${pad(now.getHours())}:${pad(now.getMinutes())}`;
-}
-
 function refreshPublishedHint() {
   const hint = document.getElementById("wb-pub-hint");
   const okButton = document.getElementById("wb-ok");
@@ -379,7 +587,7 @@ async function openDialog() {
   injectStyles();
   if (document.getElementById("wb-overlay")) return;
 
-  const [workflows, templates] = await Promise.all([fetchWorkflowList(), fetchTemplates()]);
+  const [workflows, templates, config] = await Promise.all([fetchWorkflowList(), fetchTemplates(), fetchConfig()]);
   publishedMap = {};
   for (const template of templates) {
     if (template.source) publishedMap[template.source] = template;
@@ -396,7 +604,7 @@ async function openDialog() {
     <div id="wb-panel">
       <header>
         <h2>发布到工作台</h2>
-        <p>发布当前画布「${escapeHtml(currentName)}」，再勾选手机上要改的参数</p>
+        <p>发布「${escapeHtml(currentName)}」，再勾选手机上要改的参数</p>
       </header>
       <div id="wb-body">
         <div class="wb-field">
@@ -408,13 +616,23 @@ async function openDialog() {
           <label>模板名</label>
           <input id="wb-name" type="text" value="${escapeHtml(currentName)}" />
         </div>
+        <label class="wb-toggle">
+          <input id="wb-autosync" type="checkbox" />
+          <span>画布改动自动同步到模板</span>
+          <span class="wb-toggle-tip">（仅管理员，改动约 3 秒后同步）</span>
+        </label>
+        <div class="wb-search-row">
+          <input id="wb-search" type="search" placeholder="搜索节点标题 / 参数名" />
+          <span id="wb-count" class="wb-count">已选 0 / 0</span>
+        </div>
         <div class="wb-tools">
-          <button id="wb-all">全选</button>
-          <button id="wb-none">清空</button>
-          <button id="wb-common">只选常用</button>
+          <button id="wb-all" title="勾选全部可发布参数">全选</button>
+          <button id="wb-none" title="取消所有勾选">清空</button>
+          <button id="wb-common" title="只勾选手机端最常用的参数：提示词 / 图片 / 尺寸 / 种子 / 批次">只选常用</button>
+          <span class="wb-legend"><span class="wb-adv">高级</span> 手机上默认折叠</span>
         </div>
         <div id="wb-list"></div>
-        <p class="wb-tip">要发布别的工作流，请先在 ComfyUI 里打开它，再点这里。</p>
+        <p class="wb-tip">下拉里选一个 .json 文件会直接解析发布；「当前画布」用的是画布当前内容，不用先保存。</p>
       </div>
       <footer>
         <button id="wb-cancel">取消</button>
@@ -432,6 +650,33 @@ async function openDialog() {
   buildList();
   refreshPublishedHint();
 
+  const autoInput = document.getElementById("wb-autosync");
+  if (autoInput) {
+    autoInput.checked = config ? config.auto_sync !== false : autoSyncEnabled;
+    autoInput.addEventListener("change", async () => {
+      const next = autoInput.checked;
+      autoInput.disabled = true;
+      try {
+        const response = await api.fetchApi("/workbench/api/config", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auto_sync: next }),
+        });
+        const data = await response.json();
+        if (!response.ok || !data.ok) throw new Error(data.error || `HTTP ${response.status}`);
+        const actual = data.config?.auto_sync !== false;
+        autoInput.checked = actual;
+        applyAutoSyncEnabled(actual);
+        toast(actual ? "已开启自动同步：画布改动会同步到已发布模板" : "已关闭自动同步");
+      } catch (error) {
+        autoInput.checked = !next;
+        toast(`设置自动同步失败：${error?.message || error}`, true);
+      } finally {
+        autoInput.disabled = false;
+      }
+    });
+  }
+
   const close = () => overlay.remove();
 
   overlay.addEventListener("click", (event) => {
@@ -439,6 +684,7 @@ async function openDialog() {
   });
   document.getElementById("wb-cancel").addEventListener("click", close);
   document.getElementById("wb-name").addEventListener("input", refreshPublishedHint);
+  document.getElementById("wb-search").addEventListener("input", () => buildList());
 
   document.getElementById("wb-source").addEventListener("change", async (event) => {
     const value = event.target.value;
@@ -474,6 +720,8 @@ async function openDialog() {
     } catch (error) {
       dialogOutput = null;
       dialogTempGraph = null;
+      dialogItems = [];
+      updateSelectionCount();
       list.innerHTML = `<div class="wb-empty">解析失败：${escapeHtml(error.message || error)}<br />这类工作流请先在画布中打开，再用「当前画布」发布。</div>`;
     } finally {
       if (okButton) okButton.disabled = false;
@@ -485,6 +733,7 @@ async function openDialog() {
     if (!input.matches('input[type="checkbox"]')) return;
     const index = Number(input.dataset.idx);
     if (dialogItems[index]) dialogItems[index].checked = input.checked;
+    updateSelectionCount();
   });
 
   const setAll = (mode) => {
@@ -551,7 +800,7 @@ async function openDialog() {
       saveSelection(dialogSourceKey, selected.map((item) => item.spec.key));
       close();
       toast(
-        `已${result.created ? "发布" : "更新"}「${result.name}」，${result.params} 个参数${skipped ? `（跳过 ${skipped} 个无法映射的）` : ""}\n手机打开：/workbench`
+        `已${result.created ? "发布" : "更新"}「${result.name}」，${result.params} 个参数${skipped ? `（跳过 ${skipped} 个无法映射的）` : ""}\n手机上打开 /workbench 即可`
       );
     } catch (error) {
       toast(`发布失败：${error?.message || error}`, true);
@@ -561,32 +810,216 @@ async function openDialog() {
   });
 }
 
-function createFloatingButton(id, text, top, handler) {
-  if (document.getElementById(id)) return;
-  const button = document.createElement("button");
-  button.id = id;
-  button.textContent = text;
-  Object.assign(button.style, {
-    position: "fixed",
-    top: `${top}px`,
-    right: "16px",
-    zIndex: 100000,
-    padding: "7px 12px",
-    borderRadius: "8px",
-    border: "1px solid rgba(255,255,255,.18)",
-    background: "rgba(35,35,40,.92)",
-    color: "#e8e8ea",
-    fontSize: "12px",
-    cursor: "pointer",
-    boxShadow: "0 2px 10px rgba(0,0,0,.35)",
-  });
-  button.addEventListener("mouseenter", () => (button.style.background = "rgba(40,40,58,.95)"));
-  button.addEventListener("mouseleave", () => (button.style.background = "rgba(22,22,32,.92)"));
-  button.addEventListener("click", handler);
-  document.body.appendChild(button);
+/* ------------------------------------------------------------------ 悬浮入口 */
+
+function parseCssColor(value) {
+  if (!value) return null;
+  const text = String(value).trim().toLowerCase();
+  if (text === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+  if (text.startsWith("#")) {
+    const hex = text.slice(1);
+    const expand = (part) => parseInt(part.length === 1 ? part + part : part, 16);
+    if (hex.length === 3 || hex.length === 4) {
+      return { r: expand(hex[0]), g: expand(hex[1]), b: expand(hex[2]), a: hex.length === 4 ? expand(hex[3]) / 255 : 1 };
+    }
+    if (hex.length === 6 || hex.length === 8) {
+      return {
+        r: parseInt(hex.slice(0, 2), 16),
+        g: parseInt(hex.slice(2, 4), 16),
+        b: parseInt(hex.slice(4, 6), 16),
+        a: hex.length === 8 ? parseInt(hex.slice(6, 8), 16) / 255 : 1,
+      };
+    }
+    return null;
+  }
+  const match = text.match(/^rgba?\(([^)]+)\)/);
+  if (!match) return null;
+  const parts = match[1].split(/[,\s/]+/).filter(Boolean);
+  if (parts.length < 3) return null;
+  const channel = (part) => (part.endsWith("%") ? Math.round((parseFloat(part) * 255) / 100) : Number(part));
+  const alpha = parts[3] ? (parts[3].endsWith("%") ? parseFloat(parts[3]) / 100 : Number(parts[3])) : 1;
+  const color = { r: channel(parts[0]), g: channel(parts[1]), b: channel(parts[2]), a: Number.isFinite(alpha) ? alpha : 1 };
+  return [color.r, color.g, color.b].every(Number.isFinite) ? color : null;
 }
 
+/* CSS 变量可能写成 var(--background) 的链式引用，这里向下追几层 */
+function resolveCssColor(styles, value, depth = 0) {
+  if (!value || depth > 4) return null;
+  const text = String(value).trim();
+  const varMatch = text.match(/^var\(\s*(--[\w-]+)/);
+  if (varMatch) return resolveCssColor(styles, styles.getPropertyValue(varMatch[1]), depth + 1);
+  return parseCssColor(text);
+}
+
+function isLightColor(color) {
+  if (!color || color.a < 0.35) return false;
+  return (0.2126 * color.r + 0.7152 * color.g + 0.0722 * color.b) / 255 > 0.55;
+}
+
+function resolveThemeMode() {
+  const body = document.body;
+  const root = document.documentElement;
+  if (!body || !root) return "dark";
+  const classes = [...root.classList, ...body.classList];
+  if (classes.includes("theme-light") || classes.includes("light")) return "light";
+  if (classes.includes("theme-dark") || classes.includes("dark")) return "dark";
+  for (const scope of [root, body]) {
+    const styles = getComputedStyle(scope);
+    for (const name of THEME_BG_VARS) {
+      const color = resolveCssColor(styles, styles.getPropertyValue(name));
+      if (color && color.a > 0.35) return isLightColor(color) ? "light" : "dark";
+    }
+  }
+  /* 亮/暗调色板会给根元素写 color-scheme，CSS 变量解析不出来时用它兜底 */
+  for (const scope of [root, body]) {
+    const scheme = String(getComputedStyle(scope).colorScheme || "").toLowerCase();
+    if (scheme.includes("light")) return "light";
+    if (scheme.includes("dark")) return "dark";
+  }
+  const bodyBg = parseCssColor(getComputedStyle(body).backgroundColor);
+  if (bodyBg && bodyBg.a > 0.35) return isLightColor(bodyBg) ? "light" : "dark";
+  return "dark";
+}
+
+function applyDockTheme() {
+  const dock = document.getElementById("wb-dock");
+  if (!dock) return;
+  const mode = resolveThemeMode();
+  if (dock.dataset.wbTheme !== mode) dock.dataset.wbTheme = mode;
+}
+
+let themeRaf = 0;
+
+function scheduleDockTheme() {
+  if (themeRaf) return;
+  themeRaf = requestAnimationFrame(() => {
+    themeRaf = 0;
+    applyDockTheme();
+  });
+}
+
+let themeObserver = null;
+
+function watchTheme() {
+  if (themeObserver || !document.body) return;
+  themeObserver = new MutationObserver(scheduleDockTheme);
+  themeObserver.observe(document.body, { attributes: true, attributeFilter: ["class", "style"] });
+  themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "style"] });
+}
+
+/* 只认屏幕上半部分、靠右的工具条，避免把底部的 actionbar 当成右上角菜单 */
+function findRightToolbar() {
+  const vw = window.innerWidth;
+  const vh = window.innerHeight;
+  for (const selector of WB_TOOLBAR_SELECTORS) {
+    let el = null;
+    try {
+      el = document.querySelector(selector);
+    } catch {
+      el = null;
+    }
+    if (!el) continue;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 1 || rect.height < 1) continue;
+    if (rect.top > vh * 0.45 || rect.right < vw * 0.55) continue;
+    return rect;
+  }
+  return null;
+}
+
+function layoutDock() {
+  const dock = document.getElementById("wb-dock");
+  if (!dock) return false;
+  const rect = findRightToolbar();
+  if (!rect) {
+    dock.style.top = `${WB_TOP}px`;
+    dock.style.right = `${WB_RIGHT}px`;
+    return false;
+  }
+  dock.style.top = `${Math.round(rect.bottom + WB_GAP)}px`;
+  dock.style.right = `${Math.max(WB_RIGHT, Math.round(window.innerWidth - rect.right))}px`;
+  return true;
+}
+
+let layoutRetryTimer = null;
+let layoutRetryIndex = 0;
+
+/* 页面刚加载时工具条可能还没渲染，有限次重试；找到就停，不做常驻轮询 */
+function scheduleDockLayout() {
+  layoutRetryIndex = 0;
+  if (layoutRetryTimer) clearTimeout(layoutRetryTimer);
+  const tick = () => {
+    if (!document.getElementById("wb-dock")) return;
+    if (layoutDock()) return;
+    if (layoutRetryIndex >= WB_LAYOUT_RETRY_MS.length - 1) return;
+    layoutRetryIndex += 1;
+    layoutRetryTimer = setTimeout(tick, WB_LAYOUT_RETRY_MS[layoutRetryIndex]);
+  };
+  layoutRetryTimer = setTimeout(tick, WB_LAYOUT_RETRY_MS[0]);
+}
+
+let resizeRaf = 0;
+
+function watchResize() {
+  window.addEventListener("resize", () => {
+    if (resizeRaf) return;
+    resizeRaf = requestAnimationFrame(() => {
+      resizeRaf = 0;
+      layoutDock();
+    });
+  });
+}
+
+function createDock() {
+  if (document.getElementById("wb-dock")) return;
+  const dock = document.createElement("div");
+  dock.id = "wb-dock";
+  dock.dataset.wbTheme = "dark";
+  dock.style.top = `${WB_TOP}px`;
+  dock.style.right = `${WB_RIGHT}px`;
+
+  const publishWrap = document.createElement("div");
+  publishWrap.id = "wb-publish-wrap";
+
+  const publish = document.createElement("button");
+  publish.id = "workbench-publish";
+  publish.type = "button";
+  publish.className = "wb-btn";
+  publish.textContent = "📱 发布到工作台";
+  publish.title = "选择工作流、勾选手机端可改参数，发布到 /workbench";
+  publish.setAttribute("aria-label", "发布当前工作流到手机工作台");
+  publish.addEventListener("click", () => openDialog());
+
+  /* 按钮文字永远固定，同步状态单独放一行，避免入口语义被覆盖 */
+  const status = document.createElement("button");
+  status.id = "workbench-sync-status";
+  status.type = "button";
+  status.dataset.state = "idle";
+  status.textContent = "● 自动同步开";
+  status.title = "自动同步状态；点击查看最近一次失败原因";
+  status.setAttribute("aria-label", "自动同步状态，点击查看最近一次错误");
+  status.addEventListener("click", showLastSyncInfo);
+  publishWrap.append(publish, status);
+
+  const admin = document.createElement("button");
+  admin.id = "workbench-admin";
+  admin.type = "button";
+  admin.className = "wb-btn";
+  admin.textContent = "📋 管理";
+  admin.title = "打开手机工作台管理页";
+  admin.setAttribute("aria-label", "打开工作台管理页");
+  admin.addEventListener("click", () => window.open(`${location.origin}/workbench/admin`, "_blank"));
+
+  dock.append(publishWrap, admin);
+  document.body.appendChild(dock);
+  renderSyncStatus();
+  applyDockTheme();
+}
+
+/* ------------------------------------------------------------------ 设备提醒 */
+
 const knownPendingDevices = new Set();
+let deviceBaselineReady = false;
 
 async function pollDevices() {
   try {
@@ -594,10 +1027,19 @@ async function pollDevices() {
     const data = await response.json();
     if (!data.ok) return;
     const pending = (data.devices || []).filter((item) => item.status === "pending");
+
+    /* 首次只记录基线：历史 pending 不弹，避免每次刷新页面都刷屏 */
+    if (!deviceBaselineReady) {
+      deviceBaselineReady = true;
+      for (const device of pending) knownPendingDevices.add(device.id);
+      return;
+    }
+
     for (const device of pending) {
       if (knownPendingDevices.has(device.id)) continue;
       knownPendingDevices.add(device.id);
-      toast(`新设备请求连接：${device.name}\n打开「📋 管理」→ 设备授权 里点「允许」`);
+      const addr = device.addr ? `，地址 ${device.addr}` : "，地址未记录";
+      toast(`新设备请求连接：${device.name || "未命名设备"}${addr}\n打开「📋 管理」→ 设备授权 点「允许」`);
     }
     for (const id of [...knownPendingDevices]) {
       if (!pending.some((device) => device.id === id)) knownPendingDevices.delete(id);
@@ -612,18 +1054,45 @@ function startDeviceWatch() {
   setInterval(pollDevices, 8000);
 }
 
-function addFloatingButtons() {
-  createFloatingButton("workbench-publish", "📱 发布到工作台", 64, () => openDialog());
-  createFloatingButton("workbench-admin", "📋 管理", 104, () =>
-    window.open(`${location.origin}/workbench/admin`, "_blank")
-  );
+/* ------------------------------------------------------------------ 启动 */
+
+/* /api/me 明确返回 admin:false 才隐藏入口；401/403/断网都当作管理员，避免误伤本机 */
+async function detectAdminRole() {
+  try {
+    const response = await api.fetchApi("/workbench/api/me");
+    if (!response.ok) return true;
+    const data = await response.json();
+    if (data && data.ok === true && data.admin === false) return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+let booted = false;
+
+async function boot() {
+  if (booted) return;
+  booted = true;
+
+  const admin = await detectAdminRole();
+  if (!admin) {
+    console.info("[workbench] 当前设备不是管理员，隐藏画布发布入口");
+    return;
+  }
+
+  injectStyles();
+  createDock();
+  watchTheme();
+  watchResize();
+  scheduleDockLayout();
+  startAutoSync();
+  startDeviceWatch();
 }
 
 app.registerExtension({
   name: "ComfyUI.Workbench",
   setup() {
-    addFloatingButtons();
-    startAutoSync();
-    startDeviceWatch();
+    boot();
   },
 });
