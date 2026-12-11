@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -48,6 +49,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +117,7 @@ fun GlassIconButton(
     modifier: Modifier = Modifier,
     tint: Color = GlassColors.Ink,
     size: Dp = 40.dp,
+    contentDescription: String? = null,
 ) {
     val highlight = rememberInteractiveHighlight()
     Box(
@@ -126,6 +130,8 @@ fun GlassIconButton(
                 scaleY = scale
             }
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            // 纯图标按钮没有文字，读屏只能靠这里补的 contentDescription
+            .semantics { contentDescription?.let { this.contentDescription = it } }
             .then(highlight.modifier)
             .then(highlight.gestureModifier),
         contentAlignment = Alignment.Center,
@@ -142,6 +148,9 @@ fun GlassChip(
     selected: Boolean,
     modifier: Modifier = Modifier,
     leadingIcon: GlassIcon? = null,
+    enabled: Boolean = true,
+    /** 有选中态的胶囊传 Role.RadioButton，用 selectable 暴露给读屏；纯动作胶囊留空。 */
+    role: Role? = null,
     onClick: () -> Unit,
 ) {
     val highlight = rememberInteractiveHighlight()
@@ -159,7 +168,27 @@ fun GlassChip(
                 scaleX = scale
                 scaleY = scale
             }
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .then(
+                if (role != null) {
+                    Modifier.selectable(
+                        selected = selected,
+                        interactionSource = null,
+                        indication = null,
+                        enabled = enabled,
+                        role = role,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier.clickable(
+                        enabled = enabled,
+                        interactionSource = null,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                }
+            )
+            .alpha(if (enabled) 1f else 0.45f)
             .then(highlight.modifier)
             .then(highlight.gestureModifier)
             .padding(horizontal = 14.dp, vertical = 7.dp),
@@ -179,6 +208,7 @@ fun GlassChip(
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
             color = if (selected) Color.White else GlassColors.Ink,
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -224,7 +254,13 @@ fun GlassSegmented(
                     Modifier
                         .width(cell)
                         .height(38.dp)
-                        .clickable(interactionSource = null, indication = null) { onSelect(index) },
+                        .selectable(
+                            selected = selected,
+                            interactionSource = null,
+                            indication = null,
+                            role = Role.RadioButton,
+                            onClick = { onSelect(index) },
+                        ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
@@ -465,7 +501,13 @@ fun GlassSelectRow(
                 if (selected) Modifier.liquidGlass(shape, GlassTone.Mint, elevation = 3.dp)
                 else Modifier.liquidGlass(shape, GlassTone.Clear, elevation = 1.dp)
             )
-            .clickable(interactionSource = null, indication = null, onClick = onClick)
+            .selectable(
+                selected = selected,
+                interactionSource = null,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = onClick,
+            )
             .padding(horizontal = 16.dp, vertical = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -582,7 +624,12 @@ fun ChipRow(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { option ->
-                GlassChip(option, option == selected, onClick = { onSelect(option) })
+                GlassChip(
+                    label = option,
+                    selected = option == selected,
+                    role = Role.RadioButton,
+                    onClick = { onSelect(option) },
+                )
             }
         }
     } else {

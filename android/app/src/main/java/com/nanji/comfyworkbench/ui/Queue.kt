@@ -42,10 +42,16 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/** 队列本地每页 30 条；数据一次取满后端上限（100），「加载更多」不再请求服务器。 */
+private const val QUEUE_PAGE = 30
+
+/** SimpleDateFormat 不是线程安全的：这里只做主线程 UI 格式化，复用一份实例。 */
+private val SentClockFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+
 /** 请求发出的具体时刻（HH:mm:ss）。 */
 private fun sentClock(seconds: Double): String =
     if (seconds <= 0) "—"
-    else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date((seconds * 1000).toLong()))
+    else SentClockFormat.format(Date((seconds * 1000).toLong()))
 
 private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
@@ -76,6 +82,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.queueAt) }
     var tick by remember { mutableStateOf(0) }
+    var visibleCount by remember { mutableStateOf(QUEUE_PAGE) }
     val scope = rememberCoroutineScope()
     val listState = WorkbenchStore.queueScroll
 
@@ -90,7 +97,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
         loading = true
         failed = null
         try {
-            runCatching { api.runs(30) }
+            runCatching { api.runs(QUEUE_FETCH_LIMIT) }
                 .onSuccess {
                     WorkbenchStore.saveQueue(it)
                     runs = it
@@ -109,7 +116,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
     LaunchedEffect(hasActive) {
         while (hasActive) {
             delay(2000)
-            runCatching { api.runs(30) }.onSuccess {
+            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
                 WorkbenchStore.saveQueue(it)
                 runs = it
                 updatedAt = WorkbenchStore.queueAt
@@ -124,6 +131,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
 
         else -> {
             val list = runs.orEmpty()
+            val visibleRuns = remember(list, visibleCount) { list.take(visibleCount) }
             if (list.isEmpty()) {
                 Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -154,6 +162,8 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                 when {
                                     loading -> "刷新中…"
                                     hasActive -> "有任务在跑…" + clockSuffix(updatedAt)
+                                    visibleRuns.size < list.size ->
+                                        "最近 ${list.size} 条（已显示 ${visibleRuns.size}）" + clockSuffix(updatedAt)
                                     else -> "最近 ${list.size} 条" + clockSuffix(updatedAt)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -163,7 +173,7 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                             RefreshChip(loading = loading, onClick = { tick += 1 })
                         }
                     }
-                    items(list, key = { it.id }) { run ->
+                    items(visibleRuns, key = { it.id }) { run ->
                         GlassCard(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(
@@ -243,6 +253,21 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                         }
                                     })
                                 }
+                            }
+                        }
+                    }
+                    // 本地分页：数据一次取满 100 条，这里只增加可见数量
+                    if (visibleRuns.size < list.size) {
+                        item {
+                            Box(
+                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                GlassChip(
+                                    label = "加载更多（还有 ${list.size - visibleRuns.size} 条）",
+                                    selected = false,
+                                    onClick = { visibleCount += QUEUE_PAGE },
+                                )
                             }
                         }
                     }

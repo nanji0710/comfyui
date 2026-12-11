@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 13+ 生成完成/失败通知；用户拒绝时静默降级（只发本地通知，不用前台服务） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!--
         Android 11（API 30）起的「软件包可见性」限制：

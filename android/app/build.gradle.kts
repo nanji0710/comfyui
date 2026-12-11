@@ -12,16 +12,23 @@ android {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
         targetSdk = 36
-        versionCode = 35
-        versionName = "0.9.14"
+        versionCode = 36
+        versionName = "0.10.0"
     }
 
     buildTypes {
         debug {
+            // Debug 保持不混淆，方便崩溃堆栈定位（CrashLog 里贴出来的行号才有意义）
             isMinifyEnabled = false
+            isShrinkResources = false
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
         }
     }
 

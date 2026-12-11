@@ -8,6 +8,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * 正在轮询的生成任务（按模板 id 记一条）。
+ * App 被杀掉 / 切走页面后，重新进入同一个模板时用它恢复轮询、继续显示进度。
+ */
+data class ActiveRun(val runId: String, val templateId: String, val startedAt: Long)
+
+/**
  * 进程内 + 磁盘缓存（0.9.1 内存版 / 0.9.2 加磁盘持久化）。
  *
  * 背景：每个页面原来把数据存在自己的 `remember` 里，切页签 / 进工作流再返回时页面被销毁重建，
@@ -31,6 +37,9 @@ object WorkbenchStore {
     private const val PREFS = "wb_cache_v2"
     private const val KEY_SERVER = "server"
     private var prefs: SharedPreferences? = null
+
+    /** 当前缓存对应的服务器；每次落盘都写回去，避免 clear() 后下次启动又误判“换服务器”再清一次。 */
+    private var server: String? = null
 
     var templates: List<TemplateInfo>? = null
         private set
@@ -56,6 +65,10 @@ object WorkbenchStore {
     var queue: List<QueueRun>? = null
         private set
     var queueAt: Long = 0L
+        private set
+
+    /** 模板 id -> 正在跟踪的 run。和模板/队列缓存一起落盘，冷启动也能恢复。 */
+    var activeRuns: Map<String, ActiveRun> = emptyMap()
         private set
 
     var me: Me? = null
@@ -97,6 +110,7 @@ object WorkbenchStore {
     fun load(context: Context, server: String) {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = sp
+        this.server = server
         // 服务器变了（换电脑 / 换地址）就丢弃旧缓存，避免串台
         if (sp.getString(KEY_SERVER, null) != server) {
             sp.edit().clear().putString(KEY_SERVER, server).apply()
@@ -136,6 +150,27 @@ object WorkbenchStore {
                 queue = parseQueue(obj.optJSONArray("list") ?: JSONArray())
                 queueAt = obj.optLong("at")
             }
+            sp.getString("active_runs", null)?.let { text ->
+                val obj = JSONObject(text)
+                activeRuns = buildMap {
+                    obj.keys().forEach { templateId ->
+                        runCatching {
+                            val o = obj.getJSONObject(templateId)
+                            val runId = o.optString("run_id")
+                            if (runId.isNotBlank()) {
+                                put(
+                                    templateId,
+                                    ActiveRun(
+                                        runId = runId,
+                                        templateId = o.optString("template_id", templateId),
+                                        startedAt = o.optLong("started_at"),
+                                    ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             sp.getString("details", null)?.let { text ->
                 val obj = JSONObject(text)
                 obj.keys().forEach { id ->
@@ -146,7 +181,16 @@ object WorkbenchStore {
     }
 
     private fun persist(key: String, value: JSONObject) {
-        prefs?.edit()?.putString(key, value.toString())?.apply()
+        prefs?.edit()
+            ?.putString(KEY_SERVER, server)
+            ?.putString(key, value.toString())
+            ?.apply()
+    }
+
+    /** 换服务器后调用：缓存已清，但把新地址记下来，下次启动不会又按“换了服务器”清一遍。 */
+    fun setServer(value: String) {
+        server = value
+        prefs?.edit()?.putString(KEY_SERVER, value)?.apply()
     }
 
     /* ───────────────── 写入 ───────────────── */
@@ -198,6 +242,32 @@ object WorkbenchStore {
         })
     }
 
+    fun activeRun(templateId: String): ActiveRun? = activeRuns[templateId]
+
+    /** 提交成功后立刻落盘：页面被销毁 / App 被杀，重新进模板还能接着轮询。 */
+    fun saveActiveRun(runId: String, templateId: String, startedAt: Long = System.currentTimeMillis()) {
+        activeRuns = activeRuns + (templateId to ActiveRun(runId, templateId, startedAt))
+        persistActiveRuns()
+    }
+
+    fun clearActiveRun(templateId: String) {
+        if (!activeRuns.containsKey(templateId)) return
+        activeRuns = activeRuns - templateId
+        persistActiveRuns()
+    }
+
+    private fun persistActiveRuns() {
+        persist("active_runs", JSONObject().apply {
+            activeRuns.forEach { (templateId, run) ->
+                put(templateId, JSONObject().apply {
+                    put("run_id", run.runId)
+                    put("template_id", run.templateId)
+                    put("started_at", run.startedAt)
+                })
+            }
+        })
+    }
+
     fun saveMe(value: Me) {
         me = value
         meAt = System.currentTimeMillis()
@@ -238,6 +308,7 @@ object WorkbenchStore {
         favorites = null
         queue = null
         queueAt = 0
+        activeRuns = emptyMap()
         me = null
         meAt = 0
         devices = null
@@ -247,7 +318,8 @@ object WorkbenchStore {
         adminRuns = null
         remote = null
         adminAt = 0
-        prefs?.edit()?.clear()?.apply()
+        // 保留当前服务器标记：缓存可以清空，但不该让下次启动误以为“换过服务器”
+        prefs?.edit()?.clear()?.putString(KEY_SERVER, server)?.apply()
     }
 
     /* ───────────────── JSON 编解码 ───────────────── */
@@ -382,6 +454,7 @@ object WorkbenchStore {
                     put("default", p.default ?: JSONObject.NULL)
                     put("min", p.min ?: JSONObject.NULL)
                     put("max", p.max ?: JSONObject.NULL)
+                    put("step", p.step ?: JSONObject.NULL)
                     put("options", JSONArray(p.options))
                     put("multiline", p.multiline)
                     put("integer", p.integer)
@@ -401,6 +474,7 @@ object WorkbenchStore {
                 default = p.opt("default").takeUnless { it == JSONObject.NULL },
                 min = if (p.isNull("min")) null else p.optDouble("min"),
                 max = if (p.isNull("max")) null else p.optDouble("max"),
+                step = if (p.isNull("step")) null else p.optDouble("step"),
                 options = p.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),

@@ -197,19 +197,6 @@ object Tailscale {
         return false
     }
 
-    /**
-     * 给 UI 用的一句中文提示（可选 API，不调用也不影响其它功能）。
-     * 说明当前卡在哪一步、以及「始终开启的 VPN」在哪里打开。
-     */
-    fun vpnHint(context: Context): String = when {
-        !isInstalled(context) ->
-            "手机还没装 Tailscale：先安装并登录同一账号再回来连接，或改用局域网地址直连。"
-        isVpnActive(context) ->
-            "已检测到 VPN 连接。想要开机自动连：系统设置 → 网络和互联网 → VPN → Tailscale → 打开「始终开启的 VPN」。"
-        else ->
-            "Tailscale 已安装但当前没有 VPN 连接：点「打开 Tailscale」并点 Connect；想要开机自动连，到系统 VPN 设置里给 Tailscale 打开「始终开启的 VPN」。"
-    }
-
     /* ───────────────────────── 内部实现 ───────────────────────── */
 
     /**

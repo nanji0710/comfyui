@@ -37,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -816,7 +817,12 @@ private fun RemotePanel(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("tailscale" to "Funnel", "cloudflare" to "Cloudflare", "localhost-run" to "localhost.run", "auto" to "自动")
                 .forEach { (value, label) ->
-                    GlassChip(label = label, selected = provider == value, onClick = { provider = value })
+                    GlassChip(
+                        label = label,
+                        selected = provider == value,
+                        role = Role.RadioButton,
+                        onClick = { provider = value },
+                    )
                 }
         }
         Spacer(Modifier.height(12.dp))
