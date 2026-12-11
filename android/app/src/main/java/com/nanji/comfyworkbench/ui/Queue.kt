@@ -38,6 +38,14 @@ import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** 请求发出的具体时刻（HH:mm:ss）。 */
+private fun sentClock(seconds: Double): String =
+    if (seconds <= 0) "—"
+    else SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date((seconds * 1000).toLong()))
 
 private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
@@ -166,31 +174,48 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Column(Modifier.weight(1f)) {
-                                    Text(
-                                        run.templateName.ifBlank { "未命名工作流" },
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.Medium,
-                                        color = GlassColors.Ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            run.templateName.ifBlank { "未命名工作流" },
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            color = GlassColors.Ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            statusLabel(run.status),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = statusColor(run.status),
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                    }
                                     Spacer(Modifier.height(3.dp))
+                                    // 谁、从哪、什么时候发的：时刻 · IP · 令牌
+                                    Text(
+                                        buildString {
+                                            append(sentClock(run.createdAt))
+                                            append(" · IP ")
+                                            append(run.addr.ifBlank { "未记录" })
+                                            append(" · 令牌 ")
+                                            append(run.token.ifBlank { "未记录" })
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = GlassColors.InkSoft,
+                                    )
+                                    Spacer(Modifier.height(2.dp))
                                     Text(
                                         buildString {
                                             append(timeAgo(run.createdAt))
                                             if (run.imageCount > 0) append(" · ${run.imageCount} 张")
                                             run.duration?.let { append(" · ${it}s") }
                                         },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GlassColors.InkSoft,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = GlassColors.InkFaint,
                                     )
                                 }
-                                Text(
-                                    statusLabel(run.status),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = statusColor(run.status),
-                                    fontWeight = FontWeight.Medium,
-                                )
                             }
                             run.error?.takeIf { it != statusLabel(run.status) }?.let {
                                 Spacer(Modifier.height(6.dp))

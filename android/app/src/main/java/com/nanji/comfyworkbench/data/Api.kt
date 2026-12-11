@@ -72,6 +72,8 @@ data class QueueRun(
     val duration: Double?,
     val imageCount: Int,
     val error: String?,
+    val addr: String = "",
+    val token: String = "",
 )
 
 /** 提示词库一条：label 为空时用正文前几个字当标题。 */
@@ -294,6 +296,8 @@ class WorkbenchApi(private val settings: Settings) {
                 duration = run.optDouble("duration", -1.0).takeIf { it >= 0 },
                 imageCount = run.optInt("image_count", 0),
                 error = run.optString("error").takeIf { it.isNotBlank() && it != "null" },
+                addr = run.optString("addr").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+                token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             )
         }
     }
