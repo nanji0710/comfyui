@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
@@ -1362,6 +1363,7 @@ private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
 
 private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun GalleryScreen(api: WorkbenchApi) {
     // 缓存优先：切页签回来直接有图，不转圈
@@ -1372,6 +1374,10 @@ private fun GalleryScreen(api: WorkbenchApi) {
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.galleryAt) }
     var reload by remember { mutableStateOf(0) }
+    // 多选删除
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDelete by remember { mutableStateOf<List<ImageRef>?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val gridState = WorkbenchStore.galleryScroll
@@ -1412,6 +1418,30 @@ private fun GalleryScreen(api: WorkbenchApi) {
             .map { (day, items) -> DayGroup(day, items) }
     }
     val total = remember(runs) { runs.orEmpty().sumOf { it.images.size } }
+    val allItems = remember(groups) { groups.flatMap { it.items } }
+
+    fun applyDelete(images: List<ImageRef>) {
+        if (images.isEmpty()) return
+        scope.launch {
+            try {
+                val removed = api.deleteImages(images)
+                val keys = images.map { favKey(it) }.toSet()
+                val next = runs.orEmpty()
+                    .map { run -> run.copy(images = run.images.filter { favKey(it) !in keys }) }
+                    .filter { it.images.isNotEmpty() }
+                runs = next
+                favorites = favorites - keys
+                WorkbenchStore.saveGallery(next, favorites)
+                toast = "已删除 $removed 张"
+                selected = emptySet()
+                selecting = false
+                confirmDelete = null
+                viewer?.let { if (favKey(it.image) in keys) viewer = null }
+            } catch (e: Exception) {
+                toast = "删除失败：${e.message}"
+            }
+        }
+    }
 
     when {
         runs == null -> Loading()
@@ -1434,17 +1464,53 @@ private fun GalleryScreen(api: WorkbenchApi) {
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-head") {
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        buildString {
-                            append(if (loading) "刷新中…" else "共 $total 张")
-                            if (updatedAt > 0 && !loading) append(" · ${formatClock(updatedAt)} 刷新")
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.InkSoft,
-                        modifier = Modifier.weight(1f),
-                    )
-                    RefreshChip(loading, onClick = { reload += 1 })
+                if (selecting) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            "已选 ${selected.size} 张",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.Ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassChip("全选", false) {
+                            selected = allItems.map { favKey(it.image) }.toSet()
+                        }
+                        GlassChip("取消", false) {
+                            selecting = false
+                            selected = emptySet()
+                        }
+                        GlassButton(
+                            onClick = {
+                                val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
+                                if (images.isNotEmpty()) confirmDelete = images
+                            },
+                            danger = true,
+                            enabled = selected.isNotEmpty(),
+                        ) {
+                            GlassIconView(GlassIcon.Trash, Modifier.size(15.dp), tint = Color.White)
+                            Spacer(Modifier.width(6.dp))
+                            Text("删除", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            buildString {
+                                append(if (loading) "刷新中…" else "共 $total 张")
+                                if (updatedAt > 0 && !loading) append(" · ${formatClock(updatedAt)} 刷新")
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.InkSoft,
+                            modifier = Modifier.weight(1f),
+                        )
+                        GlassChip("选择", false) { selecting = true }
+                        Spacer(Modifier.width(8.dp))
+                        RefreshChip(loading, onClick = { reload += 1 })
+                    }
                 }
             }
             groups.forEach { group ->
@@ -1458,15 +1524,57 @@ private fun GalleryScreen(api: WorkbenchApi) {
                 }
                 itemsIndexed(group.items) { _, item ->
                     // 不传 key：用位置做 key，同一张图重复出现也不会撞 key 崩页面
-                    AuthedImage(
-                        api = api,
-                        image = item.image,
-                        width = 360,
-                        modifier = Modifier
+                    val imageKey = favKey(item.image)
+                    val checked = imageKey in selected
+                    Box(
+                        Modifier
                             .aspectRatio(1f)
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable { toast = null; viewer = item },
-                    )
+                            .combinedClickable(
+                                onClick = {
+                                    if (selecting) {
+                                        selected = if (checked) selected - imageKey else selected + imageKey
+                                    } else {
+                                        toast = null
+                                        viewer = item
+                                    }
+                                },
+                                onLongClick = {
+                                    if (!selecting) {
+                                        selecting = true
+                                        selected = selected + imageKey
+                                    }
+                                },
+                            ),
+                    ) {
+                        AuthedImage(
+                            api = api,
+                            image = item.image,
+                            width = 360,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        if (selecting) {
+                            Box(
+                                Modifier
+                                    .matchParentSize()
+                                    .background(
+                                        if (checked) GlassColors.Mint.copy(alpha = 0.30f)
+                                        else Color.Black.copy(alpha = 0.10f)
+                                    )
+                            )
+                            Box(
+                                Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(if (checked) GlassColors.Mint else Color.White.copy(alpha = 0.80f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (checked) GlassIconView(GlassIcon.Check, Modifier.size(14.dp), tint = Color.White)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1480,7 +1588,19 @@ private fun GalleryScreen(api: WorkbenchApi) {
             favorites = favorites,
             onFavorites = { favorites = it },
             onClose = { viewer = null },
+            onDelete = { image -> confirmDelete = listOf(image) },
             toast = toast,
+        )
+    }
+
+    confirmDelete?.let { images ->
+        GlassDialog(
+            title = if (images.size == 1) "删除这张图片？" else "删除 ${images.size} 张图片？",
+            message = "会从电脑的 output 目录里删掉，删除后不可恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onConfirm = { applyDelete(images) },
+            onDismiss = { confirmDelete = null },
         )
     }
 }
@@ -1495,6 +1615,7 @@ private fun GalleryViewer(
     favorites: Set<String>,
     onFavorites: (Set<String>) -> Unit,
     onClose: () -> Unit,
+    onDelete: (ImageRef) -> Unit,
     toast: String?,
 ) {
     if (items.isEmpty()) return
@@ -1587,6 +1708,11 @@ private fun GalleryViewer(
                             }
                         }
                     },
+                )
+                GlassIconButton(
+                    GlassIcon.Trash,
+                    onClick = { onDelete(image) },
+                    tint = GlassColors.Danger,
                 )
             }
 
