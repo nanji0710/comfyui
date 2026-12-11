@@ -393,14 +393,22 @@ fun AdminRoot(
     /* ── 弹层 ── */
 
     picking?.let { device ->
-        val selected = remember(device.id) { mutableStateOf(device.templates?.toMutableSet() ?: mutableSetOf()) }
+        // 必须是不可变 Set：原地改 MutableSet 不会触发重组，勾选要等下次刷新才显示（旧 bug）
+        val selected = remember(device.id) {
+            mutableStateOf(device.templates?.toSet() ?: emptySet<String>())
+        }
         val all = remember(device.id) { mutableStateOf(device.templates == null) }
         TemplatePickerSheet(
             templates = templates,
             selected = selected.value,
             all = all.value,
-            onToggleAll = { on -> all.value = on; if (on) selected.value.clear() },
-            onToggle = { id -> if (id in selected.value) selected.value.remove(id) else selected.value.add(id) },
+            onToggleAll = { on ->
+                all.value = on
+                if (on) selected.value = emptySet()
+            },
+            onToggle = { id ->
+                selected.value = if (id in selected.value) selected.value - id else selected.value + id
+            },
             onDismiss = { picking = null },
             onSave = {
                 val allNow = all.value
