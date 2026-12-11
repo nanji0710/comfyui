@@ -1,7 +1,37 @@
+"use strict";
+
+/* ==========================================================================
+ * 工作台 PC 管理页
+ *  - 自绘 toast / 确认框 / 输入框（不再用浏览器原生弹层）
+ *  - 5 个高频轮询：页面隐藏时暂停，回来立刻补一次；每张卡片显示更新时间
+ *  - 按钮请求期间禁用 + 「处理中…」，防连点
+ *  - 最近运行：30 条 + 归属列 + 模板/状态/关键字筛选
+ *  - 新增磁盘清理、日志卡片；设备 / 令牌 / 模板支持前端搜索
+ * ========================================================================== */
+
 const el = (id) => document.getElementById(id);
 
-const state = { info: null, templates: [], devices: [], remoteUrl: "", tokens: [], publicLink: "" };
+const state = {
+  info: null,
+  templates: [],
+  devices: [],
+  remoteUrl: "",
+  tokens: [],
+  publicLink: "",
+  runs: [],
+  disk: null,
+};
+
 let templatesSignature = "";
+let devicesSignature = "";
+let tokensSignature = "";
+let runFilterSignature = "";
+let editingTokenId = "";
+const openPerms = new Set();
+const inFlight = new Set();
+
+const JSON_HEADERS = { "Content-Type": "application/json" };
+const TOKEN_FORM_IDS = ["tok-add", "tok-new", "tok-label", "tok-expires", "tok-images", "tok-clear"];
 
 const REMOTE_LABEL = {
   off: "关闭",
@@ -10,6 +40,339 @@ const REMOTE_LABEL = {
   stopped: "已关闭",
   error: "失败",
 };
+
+const RUN_STATUS = {
+  done: "完成",
+  running: "生成中",
+  queued: "排队",
+  partial: "部分完成",
+  cancelled: "已取消",
+  timeout: "超时",
+  error: "失败",
+};
+
+const NOTE_OFF = "开启后把公网地址和邀请令牌一起发给对方（令牌在下面的「公网邀请令牌」卡片里建）。";
+
+/* ==========================================================================
+ * 基础工具
+ * ========================================================================== */
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  }[ch]));
+}
+
+async function api(path, options) {
+  const response = await fetch(path, options);
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || `HTTP ${response.status}`);
+  }
+  return data;
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+
+function fmtClock(date) {
+  const now = date || new Date();
+  return `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`;
+}
+
+function fmtTime(timestamp) {
+  if (!timestamp) return "-";
+  const date = new Date(Number(timestamp) * 1000);
+  if (Number.isNaN(date.getTime())) return "-";
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function toLocalInput(timestamp) {
+  if (!timestamp) return "";
+  const date = new Date(Number(timestamp) * 1000);
+  if (Number.isNaN(date.getTime())) return "";
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}T${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+}
+
+function fmtBytes(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value < 0) return "-";
+  if (value >= 1024 ** 3) return `${(value / 1024 ** 3).toFixed(1)} GB`;
+  if (value >= 1024 ** 2) return `${(value / 1024 ** 2).toFixed(1)} MB`;
+  if (value >= 1024) return `${(value / 1024).toFixed(1)} KB`;
+  return `${Math.round(value)} B`;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const area = document.createElement("textarea");
+      area.value = text;
+      area.setAttribute("readonly", "readonly");
+      area.style.position = "fixed";
+      area.style.opacity = "0";
+      document.body.appendChild(area);
+      area.select();
+      const ok = document.execCommand("copy");
+      area.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+}
+
+/* ==========================================================================
+ * toast
+ * ========================================================================== */
+
+function wbNotify(text, type = "info", timeout) {
+  const box = el("wb-toasts");
+  if (!box) return () => {};
+  const node = document.createElement("div");
+  node.className = `toast ${type === "ok" || type === "bad" || type === "warn" ? type : "info"}`;
+
+  const label = document.createElement("span");
+  label.className = "toast-text";
+  label.textContent = String(text ?? "");
+
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "toast-close";
+  close.setAttribute("aria-label", "关闭提示");
+  close.textContent = "×";
+
+  let timer = 0;
+  const remove = () => {
+    if (timer) window.clearTimeout(timer);
+    timer = 0;
+    node.remove();
+  };
+  close.addEventListener("click", remove);
+  node.addEventListener("mouseenter", () => {
+    if (timer) window.clearTimeout(timer);
+    timer = 0;
+  });
+  node.addEventListener("mouseleave", () => {
+    timer = window.setTimeout(remove, 1600);
+  });
+
+  node.append(label, close);
+  box.append(node);
+  while (box.children.length > 4) box.firstElementChild.remove();
+
+  const ms = timeout != null ? timeout : type === "bad" ? 8000 : type === "warn" ? 6000 : 4500;
+  timer = window.setTimeout(remove, ms);
+  return remove;
+}
+
+/* ==========================================================================
+ * 自绘确认框 / 输入框
+ * ========================================================================== */
+
+const dialogState = { resolve: null, validate: null, lastFocus: null };
+
+function dialogOpen(options) {
+  return new Promise((resolve) => {
+    if (dialogState.resolve) {
+      const previous = dialogState.resolve;
+      dialogState.resolve = null;
+      previous(false);
+    }
+    dialogState.lastFocus = document.activeElement;
+    dialogState.resolve = resolve;
+    dialogState.validate = typeof options.validate === "function" ? options.validate : null;
+
+    const body = el("wb-modal-body");
+    const inputRow = el("wb-modal-input-row");
+    const input = el("wb-modal-input");
+    const okButton = el("wb-modal-ok");
+    const cancelButton = el("wb-modal-cancel");
+    const errorBox = el("wb-modal-error");
+
+    el("wb-modal-title").textContent = options.title || "请确认";
+    body.textContent = options.body || "";
+    body.hidden = !options.body;
+    inputRow.hidden = !options.input;
+    input.value = options.value == null ? "" : String(options.value);
+    input.placeholder = options.placeholder || "";
+    input.maxLength = options.maxLength || 80;
+    errorBox.hidden = true;
+    errorBox.textContent = "";
+    okButton.textContent = options.confirmText || "确定";
+    okButton.className = options.danger ? "danger" : "primary";
+    cancelButton.textContent = options.cancelText || "取消";
+    el("wb-modal").hidden = false;
+
+    if (options.input) {
+      input.focus();
+      input.select();
+    } else {
+      okButton.focus();
+    }
+  });
+}
+
+function dialogFinish(value) {
+  const resolve = dialogState.resolve;
+  const focus = dialogState.lastFocus;
+  dialogState.resolve = null;
+  dialogState.validate = null;
+  dialogState.lastFocus = null;
+  el("wb-modal").hidden = true;
+  if (focus && typeof focus.focus === "function") {
+    try {
+      focus.focus();
+    } catch {
+      /* 元素可能已经被重新渲染掉了 */
+    }
+  }
+  if (resolve) resolve(value);
+}
+
+function dialogSubmit() {
+  const inputRow = el("wb-modal-input-row");
+  const input = el("wb-modal-input");
+  const withInput = !inputRow.hidden;
+  if (withInput && typeof dialogState.validate === "function") {
+    const message = dialogState.validate(input.value);
+    if (message) {
+      const errorBox = el("wb-modal-error");
+      errorBox.textContent = message;
+      errorBox.hidden = false;
+      input.focus();
+      return;
+    }
+  }
+  dialogFinish(withInput ? input.value.trim() : true);
+}
+
+function wbConfirm(options) {
+  const config = options || {};
+  return dialogOpen({
+    title: config.title,
+    body: config.body,
+    danger: config.danger,
+    confirmText: config.confirmText,
+    cancelText: config.cancelText,
+  }).then((value) => value === true);
+}
+
+function wbInput(options) {
+  const config = options || {};
+  return dialogOpen({
+    title: config.title,
+    body: config.body,
+    input: true,
+    value: config.value,
+    placeholder: config.placeholder,
+    maxLength: config.maxLength,
+    confirmText: config.confirmText,
+    cancelText: config.cancelText,
+    validate: config.validate,
+  }).then((value) => (typeof value === "string" ? value : null));
+}
+
+/* ==========================================================================
+ * 卡片更新时间 / 读取失败标记
+ * ========================================================================== */
+
+function markUpdated(key) {
+  const upd = document.querySelector(`[data-upd="${key}"]`);
+  if (upd) upd.textContent = `更新于 ${fmtClock()}`;
+  const err = document.querySelector(`[data-err="${key}"]`);
+  if (err) {
+    err.hidden = true;
+    err.removeAttribute("title");
+  }
+}
+
+function markFailed(key, error) {
+  const err = document.querySelector(`[data-err="${key}"]`);
+  if (err) {
+    err.hidden = false;
+    err.title = (error && error.message) || String(error || "读取失败");
+  }
+}
+
+/* ==========================================================================
+ * 按钮 loading / 防连点
+ * ========================================================================== */
+
+async function action(button, key, label, task, failPrefix) {
+  if (key && inFlight.has(key)) return false;
+  if (key) inFlight.add(key);
+
+  const wasDisabled = button ? button.disabled : false;
+  const originalText = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.dataset.busy = "1";
+    button.setAttribute("aria-busy", "true");
+    button.textContent = label || "处理中…";
+  }
+
+  try {
+    return await task();
+  } catch (error) {
+    wbNotify(`${failPrefix || "操作失败"}：${error.message}`, "bad");
+    return false;
+  } finally {
+    if (key) inFlight.delete(key);
+    if (button) {
+      delete button.dataset.busy;
+      button.removeAttribute("aria-busy");
+      button.textContent = originalText;
+      button.disabled = wasDisabled;
+    }
+  }
+}
+
+/* ==========================================================================
+ * 访问地址
+ * ========================================================================== */
+
+async function loadInfo() {
+  try {
+    const data = await api("/workbench/api/info");
+    state.info = data;
+    const lan = data.lan_ip ? `http://${data.lan_ip}:${data.lan_port}/workbench` : `${location.origin}/workbench`;
+    el("lan-url").textContent = lan;
+
+    if (data.tailscale_ip) {
+      el("ts-url").textContent = `http://${data.tailscale_ip}:${data.lan_port}/workbench`;
+      el("ts-note").hidden = false;
+    } else {
+      el("ts-url").textContent = "未安装 / 未登录 Tailscale";
+      el("ts-note").hidden = true;
+    }
+    el("token-note").textContent = data.token_enabled
+      ? "已开启访问口令（口令在 ComfyUI/user/workbench/config.json 的 token 字段）"
+      : "⚠ 未设置访问口令，公网暴露时任何拿到地址的人都能用你的显卡";
+    markUpdated("info");
+    return true;
+  } catch (error) {
+    markFailed("info", error);
+    if (!state.info) el("lan-url").textContent = "读取失败，点右上角「刷新」重试";
+    return false;
+  }
+}
+
+/* ==========================================================================
+ * 公网试用
+ * ========================================================================== */
 
 async function loadRemote() {
   try {
@@ -25,7 +388,7 @@ async function loadRemote() {
     }
 
     const fixed = el("remote-fixed");
-    if (providerEl?.value === "tailscale" && data.tailnet_host) {
+    if (providerEl && providerEl.value === "tailscale" && data.tailnet_host) {
       fixed.hidden = false;
       fixed.textContent = `固定地址：https://${data.tailnet_host}/workbench（Funnel 开着就一直有效，重启也不变）`;
     } else {
@@ -52,100 +415,40 @@ async function loadRemote() {
     el("remote-open").disabled = !running;
     el("remote-start").disabled = running || status === "starting";
     el("remote-stop").disabled = !running && status !== "starting";
+    // starting 期间线路下拉锁住，避免用户以为改了能生效
+    providerEl.disabled = status === "starting";
 
     if (status === "error") {
       el("remote-note").textContent = `失败：${remote.error || "未知原因"}（可以再点一次「开启」重试）`;
     } else if (running) {
-      el("remote-note").textContent = `线路：${remote.provider || "-"} · 把地址和邀请令牌发给对方，之后在下面点「允许」`;
+      el("remote-note").textContent = `线路：${remote.provider || "-"} · 把公网地址和邀请令牌发给对方，之后在「设备授权」点「允许」`;
     } else if (status === "starting") {
       el("remote-note").textContent = "正在建立隧道，免费线路一般 5~15 秒…";
     } else {
-      el("remote-note").textContent = "临时给朋友试用：开启后把地址和邀请令牌发给对方。";
+      el("remote-note").textContent = NOTE_OFF;
     }
-  } catch (error) {
-    el("remote-badge").textContent = "读取失败";
-    el("remote-badge").className = "badge bad";
-    el("remote-note").textContent = error.message;
-  }
-}
-
-function escapeHtml(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  }[ch]));
-}
-
-async function api(path, options) {
-  const response = await fetch(path, options);
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${response.status}`);
-  }
-  return data;
-}
-
-function fmtTime(timestamp) {
-  if (!timestamp) return "-";
-  const date = new Date(timestamp * 1000);
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text);
+    markUpdated("remote");
     return true;
-  } catch {
-    const area = document.createElement("textarea");
-    area.value = text;
-    document.body.appendChild(area);
-    area.select();
-    const ok = document.execCommand("copy");
-    area.remove();
-    return ok;
-  }
-}
-
-async function loadInfo() {
-  try {
-    const data = await api("/workbench/api/info");
-    state.info = data;
-    const lan = data.lan_ip ? `http://${data.lan_ip}:${data.lan_port}/workbench` : `${location.origin}/workbench`;
-    el("lan-url").textContent = lan;
-
-    if (data.tailscale_ip) {
-      el("ts-url").textContent = `http://${data.tailscale_ip}:${data.lan_port}/workbench`;
-      el("ts-note").hidden = false;
-    } else {
-      el("ts-url").textContent = "未安装 / 未登录 Tailscale";
-    }
-    el("token-note").textContent = data.token_enabled
-      ? "已开启访问口令（口令在 ComfyUI/user/workbench/config.json 的 token 字段）"
-      : "⚠ 未设置访问口令，公网暴露时任何拿到地址的人都能用你的显卡";
   } catch (error) {
-    el("lan-url").textContent = `读取失败：${error.message}`;
+    markFailed("remote", error);
+    return false;
   }
 }
 
-function fmtBytes(bytes) {
-  if (!bytes) return "-";
-  const gb = bytes / 1024 / 1024 / 1024;
-  return gb >= 1 ? `${gb.toFixed(1)} GB` : `${Math.round(bytes / 1024 / 1024)} MB`;
-}
+/* ==========================================================================
+ * 运行状态
+ * ========================================================================== */
 
-const RUN_STATUS = {
-  done: "完成",
-  running: "生成中",
-  queued: "排队",
-  partial: "部分完成",
-  cancelled: "已取消",
-  timeout: "超时",
-  error: "失败",
-};
+function setBar(key, percent) {
+  const value = Number.isFinite(Number(percent)) ? Math.max(0, Math.min(100, Number(percent))) : 0;
+  const bar = el(`bar-${key}`);
+  const wrap = el(`bar-${key}-wrap`);
+  if (bar) {
+    bar.style.width = `${value.toFixed(1)}%`;
+    bar.className = value >= 85 ? "bad" : value >= 65 ? "warn" : "";
+  }
+  if (wrap) wrap.setAttribute("aria-valuenow", String(Math.round(value)));
+}
 
 async function loadStatus() {
   try {
@@ -153,6 +456,7 @@ async function loadStatus() {
     const queue = data.queue || {};
     const system = data.system || {};
     const disk = data.disk || {};
+    const load = data.load || {};
     const running = queue.running || 0;
     const pending = queue.pending || 0;
 
@@ -161,30 +465,39 @@ async function loadStatus() {
     badge.className = `badge${running ? " ok" : ""}`;
 
     el("status-queue").textContent = `运行 ${running} · 排队 ${pending}`;
+    const queueBadge = el("queue-badge");
+    queueBadge.textContent = running ? "运行中" : pending ? "排队中" : "空闲";
+    queueBadge.className = `badge${running ? " ok" : pending ? " warn" : ""}`;
 
-    const load = data.load || {};
     const gpu = load.gpu || {};
     el("status-gpu").textContent =
       gpu.util != null
         ? `${gpu.util}%${gpu.temp != null ? ` · ${gpu.temp}°C` : ""}${gpu.name ? ` · ${gpu.name}` : ""}`
         : "读取不到（需要 nvidia-smi）";
+    setBar("gpu", gpu.util != null ? gpu.util : 0);
     el("status-cpu").textContent = load.cpu != null ? `${Math.round(load.cpu)}%` : "-";
 
     if (system.vram_total) {
       const used = Math.max(0, system.vram_total - (system.vram_free || 0));
-      el("status-vram").textContent = `${fmtBytes(used)} / ${fmtBytes(system.vram_total)}`;
+      const percent = (used / system.vram_total) * 100;
+      el("status-vram").textContent = `${fmtBytes(used)} / ${fmtBytes(system.vram_total)}（${Math.round(percent)}%）`;
+      setBar("vram", percent);
     } else {
       el("status-vram").textContent = "-";
+      setBar("vram", 0);
     }
+
     if (system.ram_total) {
       const used = Math.max(0, system.ram_total - (system.ram_free || 0));
-      el("status-ram").textContent = `${fmtBytes(used)} / ${fmtBytes(system.ram_total)}`;
+      const percent = (used / system.ram_total) * 100;
+      el("status-ram").textContent = `${fmtBytes(used)} / ${fmtBytes(system.ram_total)}（${Math.round(percent)}%）`;
+      setBar("ram", percent);
     } else {
       el("status-ram").textContent = "-";
+      setBar("ram", 0);
     }
-    el("status-disk").textContent = disk.total
-      ? `剩余 ${fmtBytes(disk.free)} / ${fmtBytes(disk.total)}`
-      : "-";
+
+    el("status-disk").textContent = disk.total ? `剩余 ${fmtBytes(disk.free)} / ${fmtBytes(disk.total)}` : "-";
 
     const ts = data.tailscale || {};
     const tsEl = el("status-ts");
@@ -197,46 +510,136 @@ async function loadStatus() {
     }
 
     el("status-version").textContent =
-      [system.comfyui_version ? `ComfyUI ${system.comfyui_version}` : "", system.device]
-        .filter(Boolean)
-        .join(" · ") || "-";
+      [system.comfyui_version ? `ComfyUI ${system.comfyui_version}` : "", system.device].filter(Boolean).join(" · ") || "-";
+    markUpdated("status");
+    return true;
   } catch (error) {
-    const badge = el("status-badge");
-    badge.textContent = `读取失败：${error.message}`;
-    badge.className = "badge bad";
+    markFailed("status", error);
+    return false;
   }
+}
+
+/* ==========================================================================
+ * 最近运行
+ * ========================================================================== */
+
+function runSearchText(run) {
+  return [
+    run.template_name,
+    run.template_id,
+    run.owner_name,
+    run.addr,
+    run.token,
+    run.error,
+    run.status,
+    RUN_STATUS[run.status] || "",
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+}
+
+function syncRunFilterOptions(runs) {
+  const templates = new Map();
+  const statuses = new Set();
+  for (const run of runs) {
+    if (run.template_id) templates.set(run.template_id, run.template_name || run.template_id);
+    if (run.status) statuses.add(run.status);
+  }
+  const signature = JSON.stringify([[...templates.entries()].sort(), [...statuses].sort()]);
+  if (signature === runFilterSignature) return;
+  runFilterSignature = signature;
+
+  const tplSelect = el("run-tpl-filter");
+  const statusSelect = el("run-status-filter");
+  const keepTpl = tplSelect.value;
+  const keepStatus = statusSelect.value;
+
+  tplSelect.innerHTML =
+    '<option value="">全部模板</option>' +
+    [...templates.entries()]
+      .sort((a, b) => String(a[1]).localeCompare(String(b[1]), "zh-Hans-CN"))
+      .map(([id, name]) => `<option value="${escapeHtml(id)}">${escapeHtml(name)}</option>`)
+      .join("");
+  statusSelect.innerHTML =
+    '<option value="">全部状态</option>' +
+    [...statuses]
+      .map((status) => `<option value="${escapeHtml(status)}">${escapeHtml(RUN_STATUS[status] || status)}</option>`)
+      .join("");
+
+  if ([...tplSelect.options].some((option) => option.value === keepTpl)) tplSelect.value = keepTpl;
+  if ([...statusSelect.options].some((option) => option.value === keepStatus)) statusSelect.value = keepStatus;
+}
+
+function runRow(run) {
+  const ok = run.status === "done";
+  const bad = run.status === "error" || run.status === "timeout";
+  const label = RUN_STATUS[run.status] || run.status;
+  const duration = run.duration != null ? `${run.duration}s` : "-";
+  const error = run.error || "";
+  const ownerName = run.owner_name || (run.owner ? "未知设备" : "本机");
+  const ownerBits = [
+    run.addr ? `<span class="dev-addr">${escapeHtml(run.addr)}</span>` : "",
+    run.token ? `<span class="dev-addr">令牌：${escapeHtml(run.token)}</span>` : "",
+  ].join("");
+  const errorCell = error
+    ? `<span class="run-err" title="${escapeHtml(error)}" aria-label="${escapeHtml(error)}">${escapeHtml(error)}</span>`
+    : '<span class="muted">-</span>';
+  return `<tr>
+    <td data-label="时间">${escapeHtml(fmtTime(run.created_at))}</td>
+    <td data-label="模板">${escapeHtml(run.template_name || "-")}</td>
+    <td data-label="归属"><span class="owner-name">${escapeHtml(ownerName)}</span>${ownerBits}</td>
+    <td data-label="状态"><span class="badge${ok ? " ok" : bad ? " bad" : ""}">${escapeHtml(label)}</span></td>
+    <td data-label="耗时">${escapeHtml(duration)}</td>
+    <td data-label="备注" class="cell-err">${errorCell}</td>
+  </tr>`;
+}
+
+function renderRuns() {
+  const runs = state.runs;
+  syncRunFilterOptions(runs);
+
+  const templateId = el("run-tpl-filter").value;
+  const status = el("run-status-filter").value;
+  const query = (el("run-search").value || "").trim().toLowerCase();
+  const filtered = runs.filter((run) => {
+    if (templateId && run.template_id !== templateId) return false;
+    if (status && run.status !== status) return false;
+    if (query && !runSearchText(run).includes(query)) return false;
+    return true;
+  });
+
+  const filtering = Boolean(templateId || status || query);
+  el("run-count").textContent = filtering ? `${filtered.length}/${runs.length}` : String(runs.length);
+
+  const body = el("run-body");
+  const empty = el("run-empty");
+  if (!filtered.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = runs.length ? "没有匹配的运行记录" : "还没有运行记录";
+    return;
+  }
+  empty.hidden = true;
+  body.innerHTML = filtered.map(runRow).join("");
 }
 
 async function loadRuns() {
   try {
-    const data = await api("/workbench/api/runs?limit=15");
-    const runs = data.runs || [];
-    el("run-count").textContent = runs.length;
-    const body = el("run-body");
-    const empty = el("run-empty");
-    if (!runs.length) {
-      body.innerHTML = "";
-      empty.hidden = false;
-      return;
-    }
-    empty.hidden = true;
-    body.innerHTML = runs.map((run) => {
-      const ok = run.status === "done";
-      const bad = run.status === "error" || run.status === "timeout";
-      const label = RUN_STATUS[run.status] || run.status;
-      const duration = run.duration != null ? `${run.duration}s` : "-";
-      return `<tr>
-        <td data-label="时间">${escapeHtml(fmtTime(run.created_at))}</td>
-        <td data-label="模板">${escapeHtml(run.template_name || "-")}</td>
-        <td data-label="状态"><span class="badge${ok ? " ok" : bad ? " bad" : ""}">${escapeHtml(label)}</span></td>
-        <td data-label="耗时">${escapeHtml(duration)}</td>
-        <td data-label="备注" class="err">${escapeHtml(run.error || "")}</td>
-      </tr>`;
-    }).join("");
-  } catch {
-    el("run-count").textContent = "!";
+    const data = await api("/workbench/api/runs?limit=30");
+    state.runs = Array.isArray(data.runs) ? data.runs : [];
+    renderRuns();
+    markUpdated("runs");
+    return true;
+  } catch (error) {
+    markFailed("runs", error);
+    return false;
   }
 }
+
+/* ==========================================================================
+ * 模型与空间
+ * ========================================================================== */
 
 async function loadModels() {
   try {
@@ -262,18 +665,159 @@ async function loadModels() {
           `<tr><td data-label="模板">${escapeHtml(item.template)}</td><td data-label="参数">${escapeHtml(item.input)}</td><td data-label="缺失文件" class="err mono">${escapeHtml(item.value)}</td></tr>`,
       )
       .join("");
+    markUpdated("models");
+    return true;
   } catch (error) {
-    el("model-badge").textContent = "读取失败";
-    el("model-badge").className = "badge bad";
-    el("model-space").textContent = error.message;
+    markFailed("models", error);
+    return false;
   }
 }
 
-let devicesSignature = "";
-const openPerms = new Set();
+/* ==========================================================================
+ * 磁盘清理
+ * ========================================================================== */
+
+function renderDisk(data) {
+  const groups = Array.isArray(data.groups) ? data.groups.slice() : [];
+  groups.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+
+  el("disk-root").textContent = data.output_root || "-";
+  el("disk-total").textContent = data.total ? `剩余 ${fmtBytes(data.free)} / 共 ${fmtBytes(data.total)}` : "-";
+
+  const badge = el("disk-badge");
+  badge.textContent = groups.length ? `${groups.length} 个目录` : "没有图";
+  badge.className = `badge${groups.length ? "" : " ok"}`;
+
+  const body = el("disk-body");
+  const empty = el("disk-empty");
+  if (!groups.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = "还没有输出目录";
+    return;
+  }
+  empty.hidden = true;
+  body.innerHTML = groups
+    .map(
+      (group) => `<tr>
+      <td data-label="目录"><span class="disk-path">${escapeHtml(group.path)}</span></td>
+      <td data-label="张数" class="disk-nowrap">${Number(group.files) || 0}</td>
+      <td data-label="体积" class="disk-nowrap">${escapeHtml(fmtBytes(group.bytes))}</td>
+      <td data-label="最近" class="disk-nowrap">${escapeHtml(fmtTime(group.mtime))}</td>
+      <td class="actions"><button type="button" data-disk-clean="${escapeHtml(group.path)}" aria-label="清理目录 ${escapeHtml(group.path)}">清理</button></td>
+    </tr>`,
+    )
+    .join("");
+}
+
+function syncDiskDaysButton() {
+  const value = Number.parseInt(el("disk-days").value, 10);
+  el("disk-clean-old").textContent = Number.isFinite(value) && value > 0 ? `清理 ${value} 天前的图` : "清理 N 天前的图";
+}
+
+async function loadDisk() {
+  try {
+    const data = await api("/workbench/api/disk");
+    state.disk = data;
+    renderDisk(data);
+    markUpdated("disk");
+    return true;
+  } catch (error) {
+    markFailed("disk", error);
+    return false;
+  }
+}
+
+async function cleanDiskGroup(button, path) {
+  await action(
+    button,
+    `disk:${path}`,
+    "试算中…",
+    async () => {
+      const preview = await api("/workbench/api/disk/cleanup", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ path, dry_run: true }),
+      });
+      if (!preview.removed) {
+        wbNotify("这个目录没有可清理的图片", "info");
+        return false;
+      }
+      const ok = await wbConfirm({
+        title: `清理 ${path}`,
+        body: `将删除 ${preview.removed} 个文件，约 ${fmtBytes(preview.bytes)}。\n\n会同时删掉图库里对应记录，不可恢复。`,
+        danger: true,
+        confirmText: "确认清理",
+      });
+      if (!ok) return false;
+      if (button) button.textContent = "清理中…";
+      const result = await api("/workbench/api/disk/cleanup", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ path }),
+      });
+      wbNotify(`已清理 ${result.removed} 个文件，释放 ${fmtBytes(result.bytes)}`, "ok");
+      await loadDisk();
+      await loadRuns();
+      return true;
+    },
+    "清理失败",
+  );
+}
+
+async function cleanOldImages(button) {
+  const input = el("disk-days");
+  const days = Number.parseInt(input.value, 10);
+  if (!Number.isFinite(days) || days < 1 || days > 3650) {
+    wbNotify("天数需要填 1~3650 之间", "warn");
+    input.focus();
+    return;
+  }
+  await action(
+    button,
+    "disk:older",
+    "试算中…",
+    async () => {
+      const preview = await api("/workbench/api/disk/cleanup", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ older_than_days: days, dry_run: true }),
+      });
+      if (!preview.removed) {
+        wbNotify(`没有 ${days} 天前的图片`, "info");
+        return false;
+      }
+      const ok = await wbConfirm({
+        title: `清理 ${days} 天前的图`,
+        body: `将按文件修改时间删除 ${days} 天前的 ${preview.removed} 个文件，约 ${fmtBytes(preview.bytes)}。\n\n会同时删掉图库里对应记录，不可恢复。`,
+        danger: true,
+        confirmText: "确认清理",
+      });
+      if (!ok) return false;
+      if (button) button.textContent = "清理中…";
+      const result = await api("/workbench/api/disk/cleanup", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ older_than_days: days }),
+      });
+      wbNotify(`已清理 ${result.removed} 个文件，释放 ${fmtBytes(result.bytes)}`, "ok");
+      await loadDisk();
+      await loadRuns();
+      return true;
+    },
+    "清理失败",
+  );
+  syncDiskDaysButton();
+}
+
+/* ==========================================================================
+ * 设备授权
+ * ========================================================================== */
 
 function devicesSignatureOf(devices) {
-  return JSON.stringify(devices.map((item) => [item.id, item.name, item.status, item.admin, item.templates, item.created_at]));
+  return JSON.stringify(
+    devices.map((item) => [item.id, item.name, item.status, item.admin, item.templates, item.addr, item.invite, item.created_at]),
+  );
 }
 
 function permCell(device) {
@@ -283,75 +827,259 @@ function permCell(device) {
   const all = listed === null;
   const count = all ? state.templates.length : listed.length;
   const summary = admin ? "全部（管理员）" : all ? "全部工作流" : count ? `${count} 个工作流` : "无";
-  const boxes = state.templates.map((template) => {
-    const checked = all || listed.includes(template.id);
-    return `<label><input type="checkbox" data-dev-tpl="${device.id}" value="${template.id}"${checked ? " checked" : ""}${admin ? " disabled" : ""} /> ${escapeHtml(template.name)}</label>`;
-  }).join("");
-  return `<label class="chk"><input type="checkbox" data-dev-admin="${device.id}"${admin ? " checked" : ""} /> 管理员</label>
-      <details class="perm" data-perm="${device.id}"${openPerms.has(device.id) ? " open" : ""}>
+  const boxes = state.templates
+    .map((template) => {
+      const checked = all || listed.includes(template.id);
+      return `<label><input type="checkbox" data-dev-tpl="${escapeHtml(device.id)}" value="${escapeHtml(template.id)}"${checked ? " checked" : ""}${admin ? " disabled" : ""} /> ${escapeHtml(template.name)}</label>`;
+    })
+    .join("");
+  return `<label class="chk"><input type="checkbox" data-dev-admin="${escapeHtml(device.id)}"${admin ? " checked" : ""} /> 管理员</label>
+      <details class="perm" data-perm="${escapeHtml(device.id)}"${openPerms.has(device.id) ? " open" : ""}>
         <summary>可见工作流：${escapeHtml(summary)}</summary>
         <div class="perm-list">
-          <label class="all"><input type="checkbox" data-dev-all="${device.id}"${all && !admin ? " checked" : ""}${admin ? " disabled" : ""} /> 全部（新发布的自动可见）</label>
+          <label class="all"><input type="checkbox" data-dev-all="${escapeHtml(device.id)}"${all && !admin ? " checked" : ""}${admin ? " disabled" : ""} /> 全部（新发布的自动可见）</label>
           ${boxes || '<span class="note">还没有发布任何模板</span>'}
         </div>
       </details>`;
 }
 
-function renderDevices(devices) {
-  el("dev-count").textContent = devices.filter((item) => item.status === "pending").length;
-  const body = el("dev-body");
-  const empty = el("dev-empty");
-  if (!devices.length) {
-    body.innerHTML = "";
-    empty.hidden = false;
-    return;
-  }
-  empty.hidden = true;
-  body.innerHTML = devices.map((device) => {
-    const statusText = device.status === "approved" ? "已授权" : "待确认";
-    const actions = device.status === "approved"
-      ? `<button class="danger" data-revoke="${device.id}">撤销</button>`
-      : `<button class="primary" data-approve="${device.id}">允许</button>
-         <button data-reject="${device.id}">拒绝</button>`;
-    return `
+function deviceSearchText(device) {
+  const statusText = device.status === "approved" ? "已授权" : "待确认";
+  return [device.name, device.addr, device.invite, device.status, statusText].filter(Boolean).join(" ").toLowerCase();
+}
+
+function deviceRow(device) {
+  const statusText = device.status === "approved" ? "已授权" : "待确认";
+  const name = escapeHtml(device.name);
+  const actions =
+    device.status === "approved"
+      ? `<button class="danger" type="button" data-revoke="${escapeHtml(device.id)}" aria-label="撤销设备 ${name}">撤销</button>`
+      : `<button class="primary" type="button" data-approve="${escapeHtml(device.id)}" aria-label="允许设备 ${name}">允许</button>
+         <button type="button" data-reject="${escapeHtml(device.id)}" aria-label="拒绝设备 ${name}">拒绝</button>`;
+  return `
       <tr>
-        <td data-label="设备">${escapeHtml(device.name)}${device.addr ? `<span class="dev-addr">${escapeHtml(device.addr)}</span>` : ""}${device.invite ? `<span class="dev-addr">🔑 ${escapeHtml(device.invite)}</span>` : ""}</td>
+        <td data-label="设备"><span class="dev-name" title="${escapeHtml(device.name)}">${escapeHtml(device.name)}</span>${device.addr ? `<span class="dev-addr" title="${escapeHtml(device.addr)}">${escapeHtml(device.addr)}</span>` : ""}${device.invite ? `<span class="dev-addr">🔑 ${escapeHtml(device.invite)}</span>` : ""}</td>
         <td data-label="状态"><span class="badge ${device.status === "approved" ? "ok" : ""}">${statusText}</span></td>
         <td data-label="权限" class="perm-cell">${permCell(device)}</td>
         <td data-label="首次请求">${fmtTime(device.created_at)}</td>
         <td class="actions">${actions}</td>
       </tr>`;
-  }).join("");
 }
 
-async function saveDevice(id, patch) {
-  const device = state.devices.find((item) => item.id === id);
-  try {
-    const data = await api(`/workbench/api/devices/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    if (device && data.device) Object.assign(device, data.device);
-  } catch (error) {
-    alert(`保存权限失败：${error.message}`);
+function renderDevices() {
+  const devices = state.devices;
+  el("dev-count").textContent = devices.filter((item) => item.status === "pending").length;
+
+  const query = (el("dev-filter").value || "").trim().toLowerCase();
+  const visible = query ? devices.filter((device) => deviceSearchText(device).includes(query)) : devices;
+
+  const body = el("dev-body");
+  const empty = el("dev-empty");
+  if (!visible.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = devices.length ? "没有匹配的设备" : "暂无设备";
+    return;
   }
-  devicesSignature = devicesSignatureOf(state.devices);
-  renderDevices(state.devices);
+  empty.hidden = true;
+  body.innerHTML = visible.map(deviceRow).join("");
 }
 
 async function loadDevices(force = false) {
   try {
     const data = await api("/workbench/api/devices");
-    const devices = data.devices || [];
+    const devices = Array.isArray(data.devices) ? data.devices : [];
     state.devices = devices;
     const signature = devicesSignatureOf(devices);
-    if (!force && signature === devicesSignature) return;
-    devicesSignature = signature;
-    renderDevices(devices);
+    if (force || signature !== devicesSignature) {
+      devicesSignature = signature;
+      renderDevices();
+    } else {
+      el("dev-count").textContent = devices.filter((item) => item.status === "pending").length;
+    }
+    markUpdated("devices");
+    return true;
   } catch (error) {
-    el("dev-empty").hidden = false;
-    el("dev-empty").textContent = `读取失败：${error.message}`;
+    markFailed("devices", error);
+    return false;
+  }
+}
+
+async function saveDevice(id, patch) {
+  const key = `device:${id}`;
+  if (inFlight.has(key)) return;
+  inFlight.add(key);
+  try {
+    const data = await api(`/workbench/api/devices/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: JSON_HEADERS,
+      body: JSON.stringify(patch),
+    });
+    const device = state.devices.find((item) => item.id === id);
+    if (device && data.device) Object.assign(device, data.device);
+    devicesSignature = devicesSignatureOf(state.devices);
+    renderDevices();
+    markUpdated("devices");
+  } catch (error) {
+    wbNotify(`保存权限失败：${error.message}`, "bad");
+    await loadDevices(true);
+  } finally {
+    inFlight.delete(key);
+  }
+}
+
+async function approveDevice(button, id) {
+  const device = state.devices.find((item) => item.id === id);
+  if (device && !device.admin && Array.isArray(device.templates) && device.templates.length === 0) {
+    const ok = await wbConfirm({
+      title: "允许这台设备？",
+      body: `「${device.name}」还没有勾选任何工作流，允许后它只能看到空页面。仍然允许？`,
+      confirmText: "仍然允许",
+    });
+    if (!ok) return;
+  }
+  await action(
+    button,
+    `approve:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/devices/${encodeURIComponent(id)}/approve`, { method: "POST" });
+      await loadDevices(true);
+      wbNotify("已允许这台设备", "ok");
+      return true;
+    },
+    "允许失败",
+  );
+}
+
+async function rejectDevice(button, id) {
+  await action(
+    button,
+    `reject:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/devices/${encodeURIComponent(id)}/reject`, { method: "POST" });
+      await loadDevices(true);
+      wbNotify("已拒绝这台设备", "ok");
+      return true;
+    },
+    "拒绝失败",
+  );
+}
+
+async function revokeDevice(button, id) {
+  const ok = await wbConfirm({
+    title: "撤销这台设备？",
+    body: "撤销后这台设备需要重新确认才能继续使用，继续？",
+    danger: true,
+    confirmText: "撤销",
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `revoke:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadDevices(true);
+      await loadTokens();
+      wbNotify("已撤销这台设备", "ok");
+      return true;
+    },
+    "撤销失败",
+  );
+}
+
+/* ==========================================================================
+ * 公网邀请令牌
+ * ========================================================================== */
+
+function syncTokenForm() {
+  const disabled = !state.publicLink;
+  for (const id of TOKEN_FORM_IDS) {
+    const node = el(id);
+    if (node) node.disabled = disabled;
+  }
+}
+
+function tokenStatus(item, currentHost) {
+  if (item.expired) return { text: "已过期", cls: "bad" };
+  if (item.device_id) return { text: `已绑定 ${item.device_name || item.device_id}`, cls: "ok" };
+  if (!state.publicLink) return { text: "待用（公网未开）", cls: "" };
+  if (!item.active) return { text: "失效（链接变了）", cls: "bad" };
+  if (item.exhausted) return { text: "已用完", cls: "bad" };
+  return { text: "未使用", cls: "" };
+}
+
+function tokenSearchText(item, currentHost) {
+  const status = tokenStatus(item, currentHost);
+  return [item.token, item.label, item.link_host, status.text, item.device_name].filter(Boolean).join(" ").toLowerCase();
+}
+
+function renderTokens() {
+  const tokens = state.tokens;
+  const currentHost = (state.publicLink || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
+  const query = (el("tok-filter").value || "").trim().toLowerCase();
+  const visible = query ? tokens.filter((item) => tokenSearchText(item, currentHost).includes(query)) : tokens;
+
+  el("tok-count").textContent = tokens.length;
+  const body = el("tok-body");
+  const empty = el("tok-empty");
+  if (!visible.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = tokens.length ? "没有匹配的令牌" : "还没有令牌";
+    return;
+  }
+  empty.hidden = true;
+  body.innerHTML = visible
+    .map((item) => {
+      const status = tokenStatus(item, currentHost);
+      const quota = item.quota == null ? "不限张数" : `${item.used || 0} / ${item.quota} 张`;
+      const expiry = item.expires_at ? `${fmtTime(item.expires_at)} 到期` : "永久有效";
+      const linkHint =
+        item.link_host && item.link_host !== currentHost ? `<span class="dev-addr">${escapeHtml(item.link_host)}</span>` : "";
+      return `<tr>
+        <td data-label="令牌"><span class="tok">${escapeHtml(item.token)}</span>${linkHint}</td>
+        <td data-label="备注">${escapeHtml(item.label || "-")}</td>
+        <td data-label="状态"><span class="badge ${status.cls}">${escapeHtml(status.text)}</span><span class="dev-addr">最近使用 ${fmtTime(item.last_used)}</span></td>
+        <td data-label="额度">${escapeHtml(quota)}<span class="dev-addr">${escapeHtml(expiry)}</span></td>
+        <td class="actions">
+          <button type="button" data-tok-invite="${escapeHtml(item.id)}" aria-label="复制令牌 ${escapeHtml(item.token)} 的邀请信息">复制邀请</button>
+          <button type="button" data-tok-limit="${escapeHtml(item.id)}" aria-label="修改令牌 ${escapeHtml(item.token)} 的限额">改限额</button>
+          ${item.used ? `<button type="button" data-tok-usage="${escapeHtml(item.id)}" aria-label="把令牌 ${escapeHtml(item.token)} 的已用张数清零">清零</button>` : ""}
+          ${item.device_id ? `<button type="button" data-tok-reset="${escapeHtml(item.id)}" aria-label="重置令牌 ${escapeHtml(item.token)} 的绑定">重置</button>` : ""}
+          <button class="danger" type="button" data-tok-del="${escapeHtml(item.id)}" data-tok-name="${escapeHtml(item.token)}" aria-label="删除令牌 ${escapeHtml(item.token)}">删除</button>
+        </td>
+      </tr>`;
+    })
+    .join("");
+}
+
+async function loadTokens() {
+  try {
+    const data = await api("/workbench/api/tokens");
+    const tokens = Array.isArray(data.tokens) ? data.tokens : [];
+    state.tokens = tokens;
+    state.publicLink = data.link || "";
+
+    el("tok-link").textContent = state.publicLink
+      ? state.publicLink.replace(/^https?:\/\//, "")
+      : "未开启（先在「公网试用」里点开启）";
+    syncTokenForm();
+
+    const signature = JSON.stringify([tokens, state.publicLink]);
+    if (signature !== tokensSignature) {
+      tokensSignature = signature;
+      renderTokens();
+    } else {
+      el("tok-count").textContent = tokens.length;
+    }
+    markUpdated("tokens");
+    return true;
+  } catch (error) {
+    markFailed("tokens", error);
+    return false;
   }
 }
 
@@ -361,17 +1089,8 @@ function inviteText(item) {
   if (item.quota != null) bits.push(`最多 ${item.quota} 张`);
   if (item.expires_at) bits.push(`${fmtTime(item.expires_at)} 前有效`);
   const extra = bits.length ? `\n额度：${bits.join("，")}` : "";
-  return `ComfyUI 工作台（临时试用）\n地址：${link}\n邀请令牌：${item.token}${extra}\n打开后输入这个令牌，我在电脑上点「允许」后你就能用。`;
+  return `ComfyUI 工作台（临时试用）\n地址：${link}\n邀请令牌：${item.token}${extra}\n打开后输入这个邀请令牌，我在电脑上点「允许」后你就能用。`;
 }
-
-function toLocalInput(timestamp) {
-  if (!timestamp) return "";
-  const date = new Date(timestamp * 1000);
-  const pad = (value) => String(value).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
-}
-
-let editingTokenId = "";
 
 function openTokenEdit(id) {
   const item = state.tokens.find((token) => token.id === id);
@@ -379,7 +1098,11 @@ function openTokenEdit(id) {
   editingTokenId = id;
   el("tok-edit-expires").value = toLocalInput(item.expires_at);
   el("tok-edit-images").value = item.quota == null ? "" : String(item.quota);
+  const errorBox = el("tok-edit-err");
+  errorBox.hidden = true;
+  errorBox.textContent = "";
   el("tok-edit").hidden = false;
+  el("tok-edit-expires").focus();
 }
 
 function closeTokenEdit() {
@@ -387,134 +1110,216 @@ function closeTokenEdit() {
   el("tok-edit").hidden = true;
 }
 
-async function loadTokens() {
-  try {
-    const data = await api("/workbench/api/tokens");
-    const tokens = data.tokens || [];
-    const current = data.link || "";
-    state.tokens = tokens;
-    state.publicLink = current;
-
-    el("tok-link").textContent = current ? current.replace(/^https?:\/\//, "") : "未开启（先在「公网试用」里点开启）";
-    el("tok-add").disabled = !current;
-    el("tok-new").disabled = !current;
-    el("tok-label").disabled = !current;
-    el("tok-expires").disabled = !current;
-    el("tok-images").disabled = !current;
-    el("tok-clear").disabled = !current;
-    el("tok-count").textContent = tokens.length;
-
-    const body = el("tok-body");
-    const empty = el("tok-empty");
-    if (!tokens.length) {
-      body.innerHTML = "";
-      empty.hidden = false;
-      return;
-    }
-    empty.hidden = true;
-    const currentHost = (current || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-    body.innerHTML = tokens.map((item) => {
-      let status;
-      if (item.expired) {
-        status = { text: "已过期", cls: "bad" };
-      } else if (item.device_id) {
-        status = { text: `已绑定 ${escapeHtml(item.device_name || item.device_id)}`, cls: "ok" };
-      } else if (!current) {
-        status = { text: "待用（公网未开）", cls: "" };
-      } else if (!item.active) {
-        status = { text: "失效（链接变了）", cls: "bad" };
-      } else if (item.exhausted) {
-        status = { text: "已用完", cls: "bad" };
-      } else {
-        status = { text: "未使用", cls: "" };
-      }
-      const quota = item.quota == null ? "不限张数" : `${item.used || 0} / ${item.quota} 张`;
-      const expiry = item.expires_at ? `${fmtTime(item.expires_at)} 到期` : "永久有效";
-      return `<tr>
-        <td data-label="令牌"><span class="tok">${escapeHtml(item.token)}</span>${item.link_host && item.link_host !== currentHost ? `<span class="dev-addr">${escapeHtml(item.link_host)}</span>` : ""}</td>
-        <td data-label="备注">${escapeHtml(item.label || "-")}</td>
-        <td data-label="状态"><span class="badge ${status.cls}">${status.text}</span></td>
-        <td data-label="额度">${escapeHtml(quota)}<span class="dev-addr">${escapeHtml(expiry)}</span></td>
-        <td data-label="最近使用">${fmtTime(item.last_used)}</td>
-        <td class="actions">
-          <button data-tok-invite="${item.id}">复制邀请</button>
-          <button data-tok-limit="${item.id}">改限额</button>
-          ${item.used ? `<button data-tok-usage="${item.id}">清零</button>` : ""}
-          ${item.device_id ? `<button data-tok-reset="${item.id}">重置</button>` : ""}
-          <button class="danger" data-tok-del="${item.id}" data-tok-name="${escapeHtml(item.token)}">删除</button>
-        </td>
-      </tr>`;
-    }).join("");
-  } catch (error) {
-    el("tok-empty").hidden = false;
-    el("tok-empty").textContent = `读取失败：${error.message}`;
+async function addToken() {
+  const input = el("tok-new");
+  const token = input.value.trim();
+  if (!token) {
+    input.focus();
+    wbNotify("先填邀请令牌内容", "warn");
+    return;
   }
+  await action(
+    el("tok-add"),
+    "token:add",
+    "添加中…",
+    async () => {
+      el("tok-err").textContent = "";
+      await api("/workbench/api/tokens", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify({
+          token,
+          label: el("tok-label").value.trim(),
+          expires_at: el("tok-expires").value,
+          images: el("tok-images").value.trim(),
+        }),
+      });
+      input.value = "";
+      el("tok-label").value = "";
+      el("tok-expires").value = "";
+      el("tok-images").value = "";
+      await loadTokens();
+      wbNotify(`邀请令牌「${token}」已添加`, "ok");
+      return true;
+    },
+    "添加失败",
+  );
+  syncTokenForm();
 }
 
-document.addEventListener("toggle", (event) => {
-  const id = event.target?.dataset?.perm;
-  if (!id) return;
-  if (event.target.open) openPerms.add(id);
-  else openPerms.delete(id);
-}, true);
+async function copyTokenInvite(button, id) {
+  const item = state.tokens.find((token) => token.id === id);
+  if (!item) return;
+  const ok = await copyText(inviteText(item));
+  button.textContent = ok ? "已复制" : "复制失败";
+  window.setTimeout(() => {
+    button.textContent = "复制邀请";
+  }, 1200);
+  if (!ok) wbNotify("复制失败，可以手动选中令牌复制", "bad");
+}
 
-document.addEventListener("change", async (event) => {
-  const target = event.target;
+async function clearTokenUsage(button, id) {
+  const item = state.tokens.find((token) => token.id === id);
+  if (!item) return;
+  const ok = await wbConfirm({
+    title: "清零已用张数",
+    body: `把令牌「${item.token}」的已用张数清零？额度会重新算满。`,
+    confirmText: "清零",
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `token-usage:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/tokens/${encodeURIComponent(id)}/clear-usage`, { method: "POST" });
+      await loadTokens();
+      wbNotify("已用张数已清零", "ok");
+      return true;
+    },
+    "清零失败",
+  );
+}
 
-  const adminId = target.dataset?.devAdmin;
-  if (adminId) {
-    await saveDevice(adminId, { admin: target.checked });
+async function resetToken(button, id) {
+  const item = state.tokens.find((token) => token.id === id);
+  if (!item) return;
+  const ok = await wbConfirm({
+    title: "重置令牌绑定",
+    body: `重置后这个邀请令牌可以再绑一台新设备，当前那台不受影响。\n\n对象：${item.token}`,
+    confirmText: "重置",
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `token-reset:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/tokens/${encodeURIComponent(id)}/reset`, { method: "POST" });
+      await loadTokens();
+      await loadDevices(true);
+      wbNotify("令牌已解绑，可以重新绑定设备", "ok");
+      return true;
+    },
+    "重置失败",
+  );
+}
+
+async function deleteToken(button, id, name) {
+  const ok = await wbConfirm({
+    title: "删除邀请令牌",
+    body: `删除令牌「${name}」？\n\n通过这个令牌进来的设备（包括被「重置」解绑过的那台）都会被撤销授权，对方立刻不能访问。\n如果只是想换设备用，请点「重置」。`,
+    danger: true,
+    confirmText: "删除",
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `token-del:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
+      await loadTokens();
+      await loadDevices(true);
+      wbNotify(`令牌「${name}」已删除`, "ok");
+      return true;
+    },
+    "删除失败",
+  );
+}
+
+async function clearStaleTokens() {
+  const stale = (state.tokens || []).filter((item) => !item.active && !item.device_id);
+  if (!stale.length) {
+    wbNotify("没有失效的令牌", "info");
     return;
   }
+  const ok = await wbConfirm({
+    title: "清空失效令牌",
+    body: `将删除 ${stale.length} 个失效令牌，不影响正在使用的令牌。`,
+    danger: true,
+    confirmText: "清空",
+  });
+  if (!ok) return;
+  await action(
+    el("tok-clear"),
+    "token:clear",
+    "处理中…",
+    async () => {
+      let failed = 0;
+      for (const item of stale) {
+        try {
+          await api(`/workbench/api/tokens/${encodeURIComponent(item.id)}`, { method: "DELETE" });
+        } catch {
+          failed += 1;
+        }
+      }
+      await loadTokens();
+      await loadDevices(true);
+      if (failed) wbNotify(`有 ${failed} 个令牌删除失败，稍后可重试`, "warn");
+      else wbNotify(`已清空 ${stale.length} 个失效令牌`, "ok");
+      return true;
+    },
+    "清空失败",
+  );
+  syncTokenForm();
+}
 
-  const allId = target.dataset?.devAll;
-  if (allId) {
-    await saveDevice(allId, { templates: target.checked ? null : [] });
+/* ==========================================================================
+ * 已发布模板
+ * ========================================================================== */
+
+function renderTemplates() {
+  const templates = state.templates;
+  const query = (el("tpl-filter").value || "").trim().toLowerCase();
+  const visible = query ? templates.filter((template) => String(template.name || "").toLowerCase().includes(query)) : templates;
+
+  el("tpl-count").textContent = templates.length;
+  const body = el("tpl-body");
+  const empty = el("tpl-empty");
+  if (!visible.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = templates.length ? "没有匹配的模板" : "还没有发布任何模板";
     return;
   }
-
-  const devId = target.dataset?.devTpl;
-  if (devId) {
-    const boxes = [...document.querySelectorAll(`[data-dev-tpl="${devId}"]`)];
-    const picked = boxes.filter((box) => box.checked).map((box) => box.value);
-    await saveDevice(devId, { templates: picked.length === boxes.length ? null : picked });
-  }
-});
+  empty.hidden = true;
+  body.innerHTML = visible
+    .map(
+      (template) => `
+      <tr>
+        <td data-label="模板名">${escapeHtml(template.name)}</td>
+        <td data-label="参数">${escapeHtml(template.param_count)}</td>
+        <td data-label="更新时间">${escapeHtml(fmtTime(template.updated_at))}</td>
+        <td class="actions">
+          <button type="button" data-detail="${escapeHtml(template.id)}" aria-label="查看模板 ${escapeHtml(template.name)} 的详情">详情</button>
+          <button type="button" data-rename="${escapeHtml(template.id)}" data-name="${escapeHtml(template.name)}" aria-label="重命名模板 ${escapeHtml(template.name)}">重命名</button>
+          <button class="danger" type="button" data-del="${escapeHtml(template.id)}" data-name="${escapeHtml(template.name)}" aria-label="删除模板 ${escapeHtml(template.name)}">删除</button>
+        </td>
+      </tr>`,
+    )
+    .join("");
+}
 
 async function loadTemplates() {
   try {
     const data = await api("/workbench/api/templates");
-    const templates = data.templates || [];
+    const templates = Array.isArray(data.templates) ? data.templates : [];
     state.templates = templates;
     const signature = JSON.stringify(templates.map((item) => [item.id, item.name, item.param_count, item.updated_at]));
-    if (signature === templatesSignature) return;
-    templatesSignature = signature;
-    el("tpl-count").textContent = templates.length;
-    const body = el("tpl-body");
-    const empty = el("tpl-empty");
-
-    if (!templates.length) {
-      body.innerHTML = "";
-      empty.hidden = false;
+    if (signature !== templatesSignature) {
+      templatesSignature = signature;
+      renderTemplates();
+      // 模板增删会改变「可见工作流」的选项，设备表跟着重画
+      if (state.devices.length) renderDevices();
     } else {
-      empty.hidden = true;
-      body.innerHTML = templates.map((template) => `
-      <tr>
-        <td data-label="模板名">${escapeHtml(template.name)}</td>
-        <td data-label="参数">${template.param_count}</td>
-        <td data-label="更新时间">${fmtTime(template.updated_at)}</td>
-        <td class="actions">
-          <button data-detail="${template.id}">详情</button>
-          <button data-rename="${template.id}" data-name="${escapeHtml(template.name)}">重命名</button>
-          <button class="danger" data-del="${template.id}" data-name="${escapeHtml(template.name)}">删除</button>
-        </td>
-      </tr>`).join("");
+      el("tpl-count").textContent = templates.length;
     }
-    // 模板增删会改变「可见工作流」的选项，设备表跟着重画
-    if (state.devices.length) renderDevices(state.devices);
+    markUpdated("templates");
+    return true;
   } catch (error) {
-    el("tpl-empty").hidden = false;
-    el("tpl-empty").textContent = `读取失败：${error.message}`;
+    markFailed("templates", error);
+    return false;
   }
 }
 
@@ -527,14 +1332,11 @@ async function toggleTemplateDetail(id) {
   const row = document.querySelector(`[data-detail="${id}"]`)?.closest("tr");
   if (!row) return;
   try {
-    const data = await api(`/workbench/api/templates/${id}`);
+    const data = await api(`/workbench/api/templates/${encodeURIComponent(id)}`);
     const tpl = data.template || data;
-    const params = tpl.manifest?.params || [];
+    const params = (tpl.manifest && tpl.manifest.params) || [];
     const items = params
-      .map(
-        (param) =>
-          `<li>${escapeHtml(param.label || param.key || "")}<span class="mono">${escapeHtml(param.key || "")}</span></li>`,
-      )
+      .map((param) => `<li>${escapeHtml(param.label || param.key || "")}<span class="mono">${escapeHtml(param.key || "")}</span></li>`)
       .join("");
     const detail = document.createElement("tr");
     detail.className = "detail";
@@ -546,318 +1348,587 @@ async function toggleTemplateDetail(id) {
       </td>`;
     row.after(detail);
   } catch (error) {
-    alert(`读取详情失败：${error.message}`);
+    wbNotify(`读取模板详情失败：${error.message}`, "bad");
   }
 }
 
-document.addEventListener("click", async (event) => {
-  const target = event.target;
-
-  const detailId = target.dataset?.detail;
-  if (detailId) {
-    await toggleTemplateDetail(detailId);
-    return;
-  }
-
-  const copyId = target.dataset?.copy;
-  if (copyId) {
-    const text = el(copyId).textContent;
-    if (!text || text === "未连接") return;
-    const ok = await copyText(text);
-    const original = target.textContent;
-    target.textContent = ok ? "已复制" : "复制失败";
-    setTimeout(() => (target.textContent = original), 1200);
-    return;
-  }
-
-  const openId = target.dataset?.open;
-  if (openId) {
-    const text = el(openId).textContent;
-    if (!text || text === "未连接") return;
-    window.open(text, "_blank");
-    return;
-  }
-
-  const approveId = target.dataset?.approve;
-  if (approveId) {
-    const device = state.devices.find((item) => item.id === approveId);
-    if (device && !device.admin && Array.isArray(device.templates) && device.templates.length === 0) {
-      if (!window.confirm("这台设备还没有勾选任何工作流，允许后它只能看到空页面。仍然允许？")) return;
-    }
-    try {
-      await api(`/workbench/api/devices/${approveId}/approve`, { method: "POST" });
-    } catch (error) {
-      alert(`允许失败：${error.message}`);
-    }
-    await loadDevices();
-    return;
-  }
-
-  const rejectId = target.dataset?.reject;
-  if (rejectId) {
-    try {
-      await api(`/workbench/api/devices/${rejectId}/reject`, { method: "POST" });
-    } catch (error) {
-      alert(`拒绝失败：${error.message}`);
-    }
-    await loadDevices();
-    return;
-  }
-
-  const revokeId = target.dataset?.revoke;
-  if (revokeId) {
-    if (!window.confirm("撤销后这台设备需要重新确认，继续？")) return;
-    try {
-      await api(`/workbench/api/devices/${revokeId}`, { method: "DELETE" });
-    } catch (error) {
-      alert(`撤销失败：${error.message}`);
-    }
-    await loadDevices();
-    await loadTokens();
-    return;
-  }
-
-  const tokenInvite = target.dataset?.tokInvite;
-  if (tokenInvite) {
-    const item = state.tokens.find((token) => token.id === tokenInvite);
-    if (item) {
-      const ok = await copyText(inviteText(item));
-      const original = target.textContent;
-      target.textContent = ok ? "已复制" : "复制失败";
-      setTimeout(() => (target.textContent = original), 1200);
-    }
-    return;
-  }
-
-  const tokenLimit = target.dataset?.tokLimit;
-  if (tokenLimit) {
-    openTokenEdit(tokenLimit);
-    return;
-  }
-
-  const tokenUsage = target.dataset?.tokUsage;
-  if (tokenUsage) {
-    if (!window.confirm("把这台设备的已用张数清零？")) return;
-    try {
-      await api(`/workbench/api/tokens/${tokenUsage}/clear-usage`, { method: "POST" });
-    } catch (error) {
-      alert(`清零失败：${error.message}`);
-    }
-    await loadTokens();
-    return;
-  }
-
-  const tokenReset = target.dataset?.tokReset;
-  if (tokenReset) {
-    if (!window.confirm("重置后这个令牌可以再绑一台新设备（当前那台不受影响），继续？")) return;
-    try {
-      await api(`/workbench/api/tokens/${tokenReset}/reset`, { method: "POST" });
-    } catch (error) {
-      alert(`重置失败：${error.message}`);
-    }
-    await loadTokens();
-    await loadDevices(true);
-    return;
-  }
-
-  const tokenDelete = target.dataset?.tokDel;
-  if (tokenDelete) {
-    const name = target.dataset.tokName || "";
-    if (
-      !window.confirm(
-        `删除令牌「${name}」？\n\n通过这个令牌进来的设备（包括被「重置」解绑过的那台）都会被撤销授权，对方立刻不能访问。\n如果只是想换设备用，请点「重置」。`,
-      )
-    ) {
-      return;
-    }
-    try {
-      await api(`/workbench/api/tokens/${tokenDelete}`, { method: "DELETE" });
-    } catch (error) {
-      alert(`删除失败：${error.message}`);
-    }
-    await loadTokens();
-    await loadDevices(true);
-    return;
-  }
-
-  const renameId = target.dataset?.rename;
-  if (renameId) {
-    const current = target.dataset.name || "";
-    const name = window.prompt("新的模板名", current);
-    if (!name || name === current) return;
-    try {
-      await api(`/workbench/api/templates/${renameId}`, {
+async function renameTemplate(button, id, currentName) {
+  const value = await wbInput({
+    title: "重命名模板",
+    body: "模板名会显示在手机端的工作流列表里。",
+    value: currentName,
+    placeholder: "新的模板名",
+    confirmText: "保存",
+    maxLength: 80,
+    validate: (raw) => {
+      const name = String(raw || "").trim();
+      if (!name) return "模板名不能为空";
+      if (name.length > 80) return "最多 80 个字符";
+      if (name === currentName) return "和原来的名字一样，不用保存";
+      if (state.templates.some((item) => item.id !== id && String(item.name || "").trim() === name)) {
+        return "已经有同名模板了";
+      }
+      return "";
+    },
+  });
+  if (value == null) return;
+  const name = value.trim();
+  if (!name || name === currentName) return;
+  await action(
+    button,
+    `rename:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/templates/${encodeURIComponent(id)}`, {
         method: "PATCH",
-        headers: { "Content-Type": "application/json" },
+        headers: JSON_HEADERS,
         body: JSON.stringify({ name }),
       });
       await loadTemplates();
-    } catch (error) {
-      alert(`重命名失败：${error.message}`);
-    }
-    return;
-  }
+      wbNotify(`模板已重命名为「${name}」`, "ok");
+      return true;
+    },
+    "重命名失败",
+  );
+}
 
-  const deleteId = target.dataset?.del;
-  if (deleteId) {
-    const name = target.dataset.name || "";
-    if (!window.confirm(`删除模板「${name}」？手机端将不再显示它。`)) return;
-    try {
-      await api(`/workbench/api/templates/${deleteId}`, { method: "DELETE" });
+async function deleteTemplate(button, id, name) {
+  const ok = await wbConfirm({
+    title: "删除模板",
+    body: `删除模板「${name}」？\n手机端将不再显示它，历史运行记录不受影响。`,
+    danger: true,
+    confirmText: "删除",
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `tpl-del:${id}`,
+    "处理中…",
+    async () => {
+      await api(`/workbench/api/templates/${encodeURIComponent(id)}`, { method: "DELETE" });
       await loadTemplates();
-    } catch (error) {
-      alert(`删除失败：${error.message}`);
-    }
-  }
-});
+      wbNotify(`模板「${name}」已删除`, "ok");
+      return true;
+    },
+    "删除失败",
+  );
+}
 
-loadInfo();
-loadStatus();
-loadRuns();
-loadModels();
-loadRemote();
-loadTokens();
-loadTemplates().then(() => loadDevices(true));
-setInterval(loadStatus, 3000);
-setInterval(loadRuns, 8000);
-setInterval(loadModels, 30000);
-setInterval(loadTemplates, 30000);
-setInterval(loadRemote, 5000);
-setInterval(loadTokens, 15000);
-setInterval(() => loadDevices(), 5000);
+/* ==========================================================================
+ * 日志
+ * ========================================================================== */
 
-async function addToken() {
-  const token = el("tok-new").value.trim();
-  if (!token) {
-    el("tok-new").focus();
-    return;
-  }
-  el("tok-add").disabled = true;
-  el("tok-err").textContent = "";
+async function loadLog() {
+  const box = el("log-box");
+  if (!box || !box.open) return true;
   try {
-    await api("/workbench/api/tokens", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        token,
-        label: el("tok-label").value.trim(),
-        expires_at: el("tok-expires").value,
-        images: el("tok-images").value.trim(),
-      }),
-    });
-    el("tok-new").value = "";
-    el("tok-label").value = "";
-    el("tok-expires").value = "";
-    el("tok-images").value = "";
-    await loadTokens();
+    const data = await api("/workbench/api/log?lines=200");
+    el("log-path").textContent = data.path || "-";
+    const lines = Array.isArray(data.lines) ? data.lines : [];
+    const view = el("log-view");
+    const atBottom = view.dataset.loaded !== "1" || view.scrollHeight - view.scrollTop - view.clientHeight < 40;
+    view.innerHTML = lines.length
+      ? lines
+          .map((line) => {
+            const text = String(line == null ? "" : line);
+            const bad = /(error|traceback|exception|failed|失败|错误)/i.test(text);
+            return `<span class="log-line${bad ? " err-line" : ""}">${escapeHtml(text)}</span>`;
+          })
+          .join("\n")
+      : '<span class="log-line muted">（日志为空）</span>';
+    if (atBottom) view.scrollTop = view.scrollHeight;
+    view.dataset.loaded = "1";
+    el("log-note").textContent = `最近 ${lines.length} 行 · 读取于 ${fmtClock()}`;
+    markUpdated("log");
+    return true;
   } catch (error) {
-    el("tok-err").textContent = `添加失败：${error.message}`;
-  } finally {
-    el("tok-add").disabled = !state.publicLink;
+    markFailed("log", error);
+    el("log-note").textContent = `读取失败：${error.message}`;
+    return false;
   }
 }
 
-el("tok-add").addEventListener("click", addToken);
-el("tok-new").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") addToken();
-});
-el("tok-label").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") addToken();
-});
+/* ==========================================================================
+ * 备份
+ * ========================================================================== */
 
-el("tok-edit-cancel").addEventListener("click", closeTokenEdit);
-el("tok-edit").addEventListener("click", (event) => {
-  if (event.target === el("tok-edit")) closeTokenEdit();
-});
-el("tok-edit-save").addEventListener("click", async () => {
-  if (!editingTokenId) return;
+function backupImportPayload(payload) {
+  const templates = Array.isArray(payload.templates) ? payload.templates.length : 0;
+  const prompts = Array.isArray(payload.prompts) ? payload.prompts.length : 0;
+  return { templates, prompts };
+}
+
+async function importBackup(file) {
+  let payload;
   try {
-    await api(`/workbench/api/tokens/${editingTokenId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        expires_at: el("tok-edit-expires").value,
-        images: el("tok-edit-images").value,
-      }),
-    });
-    closeTokenEdit();
-    await loadTokens();
-  } catch (error) {
-    alert(`改限额失败：${error.message}`);
-  }
-});
-
-el("remote-start").addEventListener("click", async () => {
-  el("remote-start").disabled = true;
-  el("remote-note").textContent = "正在建立隧道…";
-  try {
-    await api("/workbench/api/remote/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ provider: el("remote-provider").value }),
-    });
-  } catch (error) {
-    el("remote-note").textContent = `开启失败：${error.message}`;
-  }
-  await loadRemote();
-  await loadTokens();
-});
-
-el("remote-stop").addEventListener("click", async () => {
-  try {
-    await api("/workbench/api/remote/stop", { method: "POST" });
-  } catch (error) {
-    alert(`关闭失败：${error.message}`);
-  }
-  await loadRemote();
-  await loadTokens();
-});
-
-el("tok-clear").addEventListener("click", async () => {
-  const stale = (state.tokens || []).filter((item) => !item.active && !item.device_id);
-  if (!stale.length) {
-    alert("没有失效的令牌");
+    payload = JSON.parse(await file.text());
+  } catch {
+    wbNotify("这个文件不是合法的 JSON 备份", "bad");
     return;
   }
-  if (!window.confirm(`清空 ${stale.length} 个失效令牌？`)) return;
-  for (const item of stale) {
-    await api(`/workbench/api/tokens/${item.id}`, { method: "DELETE" }).catch(() => {});
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    wbNotify("备份内容格式不对", "bad");
+    return;
   }
-  await loadTokens();
-});
 
-el("remote-copy").addEventListener("click", async () => {
-  if (!state.remoteUrl) return;
-  const ok = await copyText(state.remoteUrl);
-  el("remote-copy").textContent = ok ? "已复制" : "复制失败";
-  setTimeout(() => (el("remote-copy").textContent = "复制"), 1200);
-});
+  const counts = backupImportPayload(payload);
+  const ok = await wbConfirm({
+    title: "导入备份",
+    body: `导入会覆盖本地数据：\n• 模板：${counts.templates} 个\n• 提示词：${counts.prompts} 条\n\n系统会在导入前自动备份当前数据，导入后不能撤销。`,
+    danger: true,
+    confirmText: "覆盖并导入",
+  });
+  if (!ok) return;
 
-el("remote-open").addEventListener("click", () => {
-  if (state.remoteUrl) window.open(state.remoteUrl, "_blank");
-});
+  await action(
+    el("backup-import-btn"),
+    "backup:import",
+    "导入中…",
+    async () => {
+      const result = await api("/workbench/api/backup", {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: JSON.stringify(payload),
+      });
+      const skipped = result.skipped ? `，跳过 ${result.skipped} 个` : "";
+      const where = result.pre_restore ? `到 ${result.pre_restore}` : "";
+      el("backup-note").textContent = `最近导入：恢复 ${result.restored} 个模板${skipped}。导入前的旧数据已自动备份${where}。`;
+      wbNotify(`已恢复 ${result.restored} 个模板${skipped}；导入前的旧数据已自动备份${where}`, "ok", 9000);
+      markUpdated("backup");
+      await loadTemplates();
+      return true;
+    },
+    "导入失败",
+  );
+}
 
-el("backup-export").addEventListener("click", () => {
-  window.location.href = "/workbench/api/backup";
-});
-el("backup-import-btn").addEventListener("click", () => el("backup-import").click());
-el("backup-import").addEventListener("change", async (event) => {
-  const file = event.target.files?.[0];
-  if (!file) return;
-  try {
-    const payload = JSON.parse(await file.text());
-    const result = await api("/workbench/api/backup", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    el("backup-note").textContent = `已恢复 ${result.restored} 个模板${
-      result.skipped ? `，跳过 ${result.skipped} 个` : ""
-    }`;
-    await loadTemplates();
-  } catch (error) {
-    el("backup-note").textContent = `导入失败：${error.message}`;
-  } finally {
-    event.target.value = "";
+/* ==========================================================================
+ * 轮询治理
+ * ========================================================================== */
+
+const POLLERS = [
+  { key: "status", ms: 3000, run: loadStatus, high: true },
+  { key: "runs", ms: 8000, run: loadRuns, high: true },
+  { key: "remote", ms: 5000, run: loadRemote, high: true },
+  { key: "devices", ms: 5000, run: () => loadDevices(), high: true },
+  { key: "tokens", ms: 15000, run: loadTokens, high: true },
+  { key: "models", ms: 30000, run: loadModels, high: false },
+  { key: "templates", ms: 30000, run: loadTemplates, high: false },
+  { key: "disk", ms: 30000, run: loadDisk, high: false },
+];
+
+const pollTimers = new Map();
+
+function startPoller(poller) {
+  if (pollTimers.has(poller.key)) return;
+  pollTimers.set(
+    poller.key,
+    window.setInterval(() => {
+      poller.run();
+    }, poller.ms),
+  );
+}
+
+function stopPoller(poller) {
+  const timer = pollTimers.get(poller.key);
+  if (timer) {
+    window.clearInterval(timer);
+    pollTimers.delete(poller.key);
   }
-});
+}
+
+function startPollers(highOnly) {
+  for (const poller of POLLERS) {
+    if (highOnly && !poller.high) continue;
+    startPoller(poller);
+  }
+}
+
+function stopHighPollers() {
+  for (const poller of POLLERS) {
+    if (poller.high) stopPoller(poller);
+  }
+}
+
+function setPollState(paused) {
+  const label = el("poll-state");
+  if (!label) return;
+  label.textContent = paused ? "页面在后台，已暂停自动刷新" : "自动刷新中";
+  label.classList.toggle("paused", paused);
+}
+
+function handleVisibilityChange() {
+  if (document.hidden) {
+    stopHighPollers();
+    setPollState(true);
+    return;
+  }
+  setPollState(false);
+  startPollers(true);
+  for (const poller of POLLERS) {
+    if (poller.high) poller.run();
+  }
+}
+
+/* ==========================================================================
+ * 刷新全部
+ * ========================================================================== */
+
+async function refreshAll(silent) {
+  await action(
+    el("refresh-all"),
+    "refresh",
+    "刷新中…",
+    async () => {
+      const results = await Promise.allSettled([
+        loadInfo(),
+        loadRemote(),
+        loadStatus(),
+        loadRuns(),
+        loadModels(),
+        loadDisk(),
+        loadDevices(true),
+        loadTokens(),
+        loadTemplates(),
+        loadLog(),
+      ]);
+      const failed =
+        results.filter((item) => item.status === "rejected").length +
+        results.filter((item) => item.status === "fulfilled" && item.value === false).length;
+      if (failed) {
+        if (!silent) wbNotify(`有 ${failed} 项数据读取失败，已保留上一次结果`, "warn");
+      } else if (!silent) {
+        wbNotify("已刷新", "ok");
+      }
+      return true;
+    },
+    "刷新失败",
+  );
+}
+
+/* ==========================================================================
+ * 事件绑定
+ * ========================================================================== */
+
+function bindDialog() {
+  el("wb-modal-ok").addEventListener("click", dialogSubmit);
+  el("wb-modal-cancel").addEventListener("click", () => dialogFinish(false));
+  el("wb-modal").addEventListener("click", (event) => {
+    if (event.target === el("wb-modal")) dialogFinish(false);
+  });
+  el("wb-modal-input").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      dialogSubmit();
+    }
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key !== "Escape") return;
+    if (!el("wb-modal").hidden) {
+      event.preventDefault();
+      dialogFinish(false);
+      return;
+    }
+    if (!el("tok-edit").hidden) {
+      event.preventDefault();
+      closeTokenEdit();
+    }
+  });
+
+  el("tok-edit-cancel").addEventListener("click", closeTokenEdit);
+  el("tok-edit").addEventListener("click", (event) => {
+    if (event.target === el("tok-edit")) closeTokenEdit();
+  });
+  el("tok-edit-save").addEventListener("click", async () => {
+    if (!editingTokenId) return;
+    const images = el("tok-edit-images").value.trim();
+    if (images !== "" && (!/^\d+$/.test(images) || Number(images) > 100000)) {
+      const errorBox = el("tok-edit-err");
+      errorBox.textContent = "张数要填 0~100000 的整数，留空表示不限";
+      errorBox.hidden = false;
+      el("tok-edit-images").focus();
+      return;
+    }
+    const targetId = editingTokenId;
+    await action(
+      el("tok-edit-save"),
+      `token-edit:${targetId}`,
+      "保存中…",
+      async () => {
+        await api(`/workbench/api/tokens/${encodeURIComponent(targetId)}`, {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ expires_at: el("tok-edit-expires").value, images }),
+        });
+        closeTokenEdit();
+        await loadTokens();
+        wbNotify("令牌额度已更新", "ok");
+        return true;
+      },
+      "改限额失败",
+    );
+  });
+}
+
+function bindStaticEvents() {
+  el("refresh-all").addEventListener("click", () => refreshAll(false));
+
+  el("remote-start").addEventListener("click", async () => {
+    await action(
+      el("remote-start"),
+      "remote:start",
+      "开启中…",
+      async () => {
+        await api("/workbench/api/remote/start", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify({ provider: el("remote-provider").value }),
+        });
+        wbNotify("隧道启动请求已提交", "info");
+        return true;
+      },
+      "开启失败",
+    );
+    await loadRemote();
+    await loadTokens();
+  });
+
+  el("remote-stop").addEventListener("click", async () => {
+    await action(
+      el("remote-stop"),
+      "remote:stop",
+      "关闭中…",
+      async () => {
+        await api("/workbench/api/remote/stop", { method: "POST" });
+        wbNotify("公网隧道已关闭", "ok");
+        return true;
+      },
+      "关闭失败",
+    );
+    await loadRemote();
+    await loadTokens();
+  });
+
+  el("remote-copy").addEventListener("click", async () => {
+    if (!state.remoteUrl) return;
+    const ok = await copyText(state.remoteUrl);
+    el("remote-copy").textContent = ok ? "已复制" : "复制失败";
+    window.setTimeout(() => {
+      el("remote-copy").textContent = "复制";
+    }, 1200);
+  });
+
+  el("remote-open").addEventListener("click", () => {
+    if (state.remoteUrl) window.open(state.remoteUrl, "_blank");
+  });
+
+  el("tok-add").addEventListener("click", addToken);
+  el("tok-new").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addToken();
+  });
+  el("tok-label").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") addToken();
+  });
+  el("tok-clear").addEventListener("click", clearStaleTokens);
+
+  el("log-box").addEventListener("toggle", () => {
+    if (el("log-box").open) loadLog();
+  });
+  el("log-refresh").addEventListener("click", async () => {
+    await action(
+      el("log-refresh"),
+      "log:refresh",
+      "读取中…",
+      async () => {
+        await loadLog();
+        return true;
+      },
+      "读取日志失败",
+    );
+  });
+
+  el("disk-clean-old").addEventListener("click", () => cleanOldImages(el("disk-clean-old")));
+  el("disk-days").addEventListener("input", syncDiskDaysButton);
+
+  el("backup-export").addEventListener("click", async () => {
+    await action(
+      el("backup-export"),
+      "backup:export",
+      "准备中…",
+      async () => {
+        wbNotify("已开始下载备份文件", "info");
+        markUpdated("backup");
+        window.location.href = "/workbench/api/backup";
+        await sleep(600);
+        return true;
+      },
+      "导出失败",
+    );
+  });
+  el("backup-import-btn").addEventListener("click", () => el("backup-import").click());
+  el("backup-import").addEventListener("change", async (event) => {
+    const file = event.target.files && event.target.files[0];
+    if (!file) return;
+    try {
+      await importBackup(file);
+    } finally {
+      event.target.value = "";
+    }
+  });
+}
+
+function bindFilters() {
+  el("run-tpl-filter").addEventListener("change", renderRuns);
+  el("run-status-filter").addEventListener("change", renderRuns);
+  el("run-search").addEventListener("input", renderRuns);
+  el("dev-filter").addEventListener("input", renderDevices);
+  el("tok-filter").addEventListener("input", renderTokens);
+  el("tpl-filter").addEventListener("input", renderTemplates);
+}
+
+function bindDelegatedClicks() {
+  document.addEventListener("click", async (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const button = target.closest("button");
+    if (!button) return;
+    const data = button.dataset;
+
+    if (data.copy) {
+      const node = el(data.copy);
+      const text = node ? (node.textContent || "").trim() : "";
+      if (!text || text === "读取中…" || text === "-") return;
+      const ok = await copyText(text);
+      button.textContent = ok ? "已复制" : "复制失败";
+      window.setTimeout(() => {
+        button.textContent = "复制";
+      }, 1200);
+      return;
+    }
+
+    if (data.open) {
+      const node = el(data.open);
+      const text = node ? (node.textContent || "").trim() : "";
+      if (!/^https?:\/\//i.test(text)) return;
+      window.open(text, "_blank");
+      return;
+    }
+
+    if (data.detail) {
+      await toggleTemplateDetail(data.detail);
+      return;
+    }
+
+    if (data.approve) {
+      await approveDevice(button, data.approve);
+      return;
+    }
+    if (data.reject) {
+      await rejectDevice(button, data.reject);
+      return;
+    }
+    if (data.revoke) {
+      await revokeDevice(button, data.revoke);
+      return;
+    }
+
+    if (data.tokInvite) {
+      await copyTokenInvite(button, data.tokInvite);
+      return;
+    }
+    if (data.tokLimit) {
+      openTokenEdit(data.tokLimit);
+      return;
+    }
+    if (data.tokUsage) {
+      await clearTokenUsage(button, data.tokUsage);
+      return;
+    }
+    if (data.tokReset) {
+      await resetToken(button, data.tokReset);
+      return;
+    }
+    if (data.tokDel) {
+      await deleteToken(button, data.tokDel, data.tokName || "");
+      return;
+    }
+
+    if (data.rename) {
+      await renameTemplate(button, data.rename, data.name || "");
+      return;
+    }
+    if (data.del) {
+      await deleteTemplate(button, data.del, data.name || "");
+      return;
+    }
+
+    if (data.diskClean) {
+      await cleanDiskGroup(button, data.diskClean);
+    }
+  });
+}
+
+function bindDeviceChanges() {
+  document.addEventListener("toggle", (event) => {
+    const id = event.target && event.target.dataset ? event.target.dataset.perm : "";
+    if (!id) return;
+    if (event.target.open) openPerms.add(id);
+    else openPerms.delete(id);
+  }, true);
+
+  document.addEventListener("change", async (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+
+    const adminId = target.dataset ? target.dataset.devAdmin : "";
+    if (adminId) {
+      await saveDevice(adminId, { admin: target.checked });
+      return;
+    }
+
+    const allId = target.dataset ? target.dataset.devAll : "";
+    if (allId) {
+      await saveDevice(allId, { templates: target.checked ? null : [] });
+      return;
+    }
+
+    const devId = target.dataset ? target.dataset.devTpl : "";
+    if (devId) {
+      const boxes = [...document.querySelectorAll(`[data-dev-tpl="${devId}"]`)];
+      const picked = boxes.filter((box) => box.checked).map((box) => box.value);
+      await saveDevice(devId, { templates: picked.length === boxes.length ? null : picked });
+    }
+  });
+}
+
+/* ==========================================================================
+ * 启动
+ * ========================================================================== */
+
+function init() {
+  bindDialog();
+  bindStaticEvents();
+  bindFilters();
+  bindDelegatedClicks();
+  bindDeviceChanges();
+
+  document.addEventListener("visibilitychange", handleVisibilityChange);
+  startPollers(false);
+  if (document.hidden) {
+    stopHighPollers();
+    setPollState(true);
+  } else {
+    setPollState(false);
+  }
+
+  markUpdated("backup");
+  markUpdated("log");
+  syncDiskDaysButton();
+  refreshAll(true);
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
+}

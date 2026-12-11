@@ -1325,3 +1325,27 @@ body.has-tabs .view { padding-bottom: 90px; }
 }
 
 .perf-chip.busy { color: var(--ok); border-color: rgba(52, 211, 153, .4); }
+
+/* ---------- 桌面宽屏：把手机版收成一条居中的窄栏，别在 2K 屏上拉满 ---------- */
+@media (min-width: 900px) {
+  body {
+    max-width: 840px;
+    margin: 0 auto;
+    border-left: 1px solid var(--line);
+    border-right: 1px solid var(--line);
+  }
+  .tabbar,
+  .actionbar {
+    left: 50%;
+    right: auto;
+    transform: translateX(-50%);
+    width: 840px;
+    max-width: 100%;
+  }
+  .view { padding: 20px 24px 120px; }
+  .gallery-grid,
+  .skeleton-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .viewer-caption,
+  .viewer-info { max-width: 840px; margin-left: auto; margin-right: auto; }
+}
