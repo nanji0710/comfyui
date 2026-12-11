@@ -362,14 +362,22 @@ class WorkbenchApi(private val settings: Settings) {
         Unit
     }
 
-    suspend fun updateDevice(id: String, admin: Boolean? = null, templates: List<String>? = null) =
-        withContext(Dispatchers.IO) {
-            val body = JSONObject()
-            if (admin != null) body.put("admin", admin)
-            if (templates != null) body.put("templates", JSONArray(templates))
-            call("/workbench/api/devices/$id", "PATCH", body.toString())
-            Unit
+    suspend fun updateDevice(
+        id: String,
+        admin: Boolean? = null,
+        templates: List<String>? = null,
+        allTemplates: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (admin != null) body.put("admin", admin)
+        // allTemplates 必须显式发 null，否则后端认为“这个字段没改”
+        when {
+            allTemplates -> body.put("templates", JSONObject.NULL)
+            templates != null -> body.put("templates", JSONArray(templates))
         }
+        call("/workbench/api/devices/$id", "PATCH", body.toString())
+        Unit
+    }
 
     suspend fun deleteDevice(id: String) = withContext(Dispatchers.IO) {
         call("/workbench/api/devices/$id", "DELETE")

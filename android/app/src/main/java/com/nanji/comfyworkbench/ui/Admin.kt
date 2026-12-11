@@ -2,6 +2,7 @@ package com.nanji.comfyworkbench.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -402,9 +403,11 @@ fun AdminRoot(
             onToggle = { id -> if (id in selected.value) selected.value.remove(id) else selected.value.add(id) },
             onDismiss = { picking = null },
             onSave = {
-                val value: List<String>? = if (all.value) null else selected.value.toList()
+                val allNow = all.value
+                val value: List<String>? = if (allNow) null else selected.value.toList()
                 picking = null
-                act { api.updateDevice(device.id, templates = value) }
+                // allTemplates=true 时显式发 templates:null，否则后端会当成“没改”
+                act { api.updateDevice(device.id, templates = value, allTemplates = allNow) }
             },
         )
     }
@@ -1000,22 +1003,60 @@ private fun TemplatePickerSheet(
                 fontWeight = FontWeight.SemiBold,
                 color = GlassColors.Ink,
             )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                if (all) "全部工作流可见（含以后新发布的）" else "已选 ${selected.size} / ${templates.size} 个",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkSoft,
+            )
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassCheckbox(checked = all, onCheckedChange = onToggleAll)
+            // 整行可点：点“全部”就切到全部模式；点具体某个工作流会自动从“全部”切到单独选择
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onToggleAll(!all) }
+                    .padding(vertical = 6.dp, horizontal = 4.dp),
+            ) {
+                GlassCheckbox(checked = all, onCheckedChange = { onToggleAll(it) })
                 Text("全部（新发布的自动可见）", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
             }
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(4.dp))
             LazyColumn(
                 Modifier.fillMaxWidth().heightIn(max = 360.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 items(templates, key = { it.id }) { tpl ->
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val checked = all || tpl.id in selected
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                // 从“全部”切到单选时，先关掉全部，再选中这一项
+                                if (all) {
+                                    onToggleAll(false)
+                                    onToggle(tpl.id)
+                                } else {
+                                    onToggle(tpl.id)
+                                }
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                    ) {
                         GlassCheckbox(
-                            checked = all || tpl.id in selected,
-                            onCheckedChange = { onToggle(tpl.id) },
-                            enabled = !all,
+                            checked = checked,
+                            onCheckedChange = { on ->
+                                if (all) {
+                                    onToggleAll(false)
+                                    if (on) onToggle(tpl.id)
+                                } else {
+                                    onToggle(tpl.id)
+                                }
+                            },
                         )
                         Text(
                             tpl.name,
