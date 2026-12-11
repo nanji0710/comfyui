@@ -277,7 +277,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                                     .onFailure { error = it.message }
                             }
                         }
-                    })
+                    }, onNeedPair = { pairGate = true })
                     tab == Tab.Gallery -> GalleryScreen(api)
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
                     else -> AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
@@ -343,18 +343,48 @@ private fun PairingScreen(
     var token by remember { mutableStateOf(settings.accessToken) }
     var status by remember { mutableStateOf(initialStatus) }
     var busy by remember { mutableStateOf(false) }
+    var canReapply by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
 
-    // Tailscale 连上后自动重连进入，不用手动点
+    // 一进配对页就先问一次状态：被拒的设备能直接看到「重新申请授权」
+    LaunchedEffect(Unit) {
+        runCatching { api.pair(settings.accessToken.ifBlank { null }) }.onSuccess { state ->
+            when {
+                state.approved -> onDone()
+                state.blocked != null -> {
+                    status = state.blocked
+                    canReapply = state.reapply
+                }
+            }
+        }
+    }
+
+    // 每 2.5 秒问一次配对状态：被允许后自动进入；被拒绝/未授权则留在本页显示「重新申请」
     LaunchedEffect(Unit) {
         while (true) {
             delay(2500)
-            val me = runCatching { api.me() }.getOrNull() ?: continue
-            status = "已连上服务器，正在进入…"
-            onDone()
-            return@LaunchedEffect
+            val state = runCatching { api.pair(settings.accessToken.ifBlank { null }) }.getOrNull() ?: continue
+            when {
+                state.approved -> {
+                    status = "已连上服务器，正在进入…"
+                    onDone()
+                    return@LaunchedEffect
+                }
+                state.blocked != null -> {
+                    status = state.blocked
+                    canReapply = state.reapply
+                }
+                state.needToken -> {
+                    status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
+                    canReapply = false
+                }
+                else -> {
+                    status = "已发送配对请求，请在电脑上点「允许」…"
+                    canReapply = false
+                }
+            }
         }
     }
 
@@ -427,20 +457,24 @@ private fun PairingScreen(
                                 when {
                                     state.approved -> {
                                         status = "已授权，正在进入…"
+                                        canReapply = false
                                         onDone()
                                         return@launch
                                     }
                                     state.blocked != null -> {
                                         status = state.blocked
-                                        return@launch
+                                        canReapply = state.reapply
                                     }
                                     state.needToken -> {
                                         status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
-                                        return@launch
+                                        canReapply = false
                                     }
-                                    else -> status = "已发送配对请求，请在电脑上点「允许」…"
+                                    else -> {
+                                        status = "已发送配对请求，请在电脑上点「允许」…"
+                                        canReapply = false
+                                    }
                                 }
-                                delay(2000)
+                                delay(2500)
                                 state = api.pair()
                             }
                         } catch (e: ApiException) {
@@ -462,6 +496,21 @@ private fun PairingScreen(
             status?.let {
                 Spacer(Modifier.height(14.dp))
                 Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Warn)
+            }
+            if (canReapply) {
+                Spacer(Modifier.height(10.dp))
+                GlassChip("重新申请授权", false) {
+                    scope.launch {
+                        try {
+                            val state = api.reapplyPair()
+                            canReapply = false
+                            status = if (state.approved) "已授权，正在进入…" else "已重新申请，请在电脑「设备授权」里点「允许」"
+                            if (state.approved) onDone()
+                        } catch (e: Exception) {
+                            status = "重新申请失败：${e.message}（如果是刚升级，先重启 ComfyUI）"
+                        }
+                    }
+                }
             }
             if (tailscaleInstalled) {
                 Spacer(Modifier.height(14.dp))
@@ -582,7 +631,13 @@ private fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boolean, onOpen: (String) -> Unit) {
+private fun TemplatesScreen(
+    api: WorkbenchApi,
+    serverLabel: String,
+    isAdmin: Boolean,
+    onOpen: (String) -> Unit,
+    onNeedPair: () -> Unit,
+) {
     // 先吃缓存：切页签回来时直接出内容，不再白屏转圈
     var items by remember { mutableStateOf(WorkbenchStore.templates) }
     var failed by remember { mutableStateOf<String?>(null) }
@@ -634,6 +689,8 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
                     updatedAt = WorkbenchStore.templatesAt
                 }.onFailure {
                     failed = it.message
+                    // 403 = 这台设备还没被允许（未授权 / 被拒 / 被撤销）→ 去配对页重新申请
+                    if ((it as? com.nanji.comfyworkbench.data.ApiException)?.code == 403) onNeedPair()
                     if (items == null) items = emptyList()
                 }
             }

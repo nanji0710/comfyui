@@ -465,17 +465,25 @@ class WorkbenchApi(private val settings: Settings) {
         val blocked: String?,
         val name: String?,
         val needToken: Boolean,
+        val reapply: Boolean = false,
+    )
+
+    private fun parsePair(json: JSONObject) = PairState(
+        approved = json.optBoolean("approved"),
+        blocked = json.optString("blocked").takeIf { it.isNotBlank() } ?: json.optString("error").takeIf { it.isNotBlank() },
+        name = json.optString("name").takeIf { it.isNotBlank() },
+        needToken = json.optBoolean("need_token"),
+        reapply = json.optBoolean("reapply"),
     )
 
     suspend fun pair(access: String? = null): PairState = withContext(Dispatchers.IO) {
         val body = JSONObject().apply { if (!access.isNullOrBlank()) put("access", access) }
-        val json = call("/workbench/api/pair", "POST", body.toString())
-        PairState(
-            approved = json.optBoolean("approved"),
-            blocked = json.optString("blocked").takeIf { it.isNotBlank() } ?: json.optString("error").takeIf { it.isNotBlank() },
-            name = json.optString("name").takeIf { it.isNotBlank() },
-            needToken = json.optBoolean("need_token"),
-        )
+        parsePair(call("/workbench/api/pair", "POST", body.toString()))
+    }
+
+    /** 被管理员拒绝过的设备重新排队（rejected -> pending），管理员会在设备授权里重新看到它。 */
+    suspend fun reapplyPair(): PairState = withContext(Dispatchers.IO) {
+        parsePair(call("/workbench/api/pair/reapply", "POST", "{}"))
     }
 
     suspend fun favorites(): Set<String> = withContext(Dispatchers.IO) {

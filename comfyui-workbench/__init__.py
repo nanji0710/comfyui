@@ -1450,6 +1450,7 @@ async def api_pair(request: web.Request) -> web.Response:
                 "blocked_title": "未获授权",
                 "device": device_id,
                 "name": row["name"],
+                "reapply": True,
             })
         if row["status"] == "approved":
             _touch_device(device_id)
@@ -1745,6 +1746,54 @@ async def api_token_delete(request: web.Request) -> web.Response:
         ", ".join(revoked) or "-",
     )
     return web.json_response({"ok": True, "revoked": "、".join(revoked), "tokens": _list_tokens()})
+
+
+@routes.post("/workbench/api/pair/reapply")
+async def api_pair_reapply(request: web.Request) -> web.Response:
+    """被拒绝过的设备重新排队：rejected -> pending，管理员会在「设备授权」里再看到它。
+
+    注意：只对「被拒绝」生效；试用到期 / 张数用完 / 已被删除的设备不会因为点一下就恢复。
+    """
+    if not _pairing_enabled():
+        return web.json_response({"ok": True, "approved": True, "pairing": False})
+    device_id = _device_key(request)
+    row = _device_row(device_id) if device_id else None
+    if row is None:
+        return web.json_response({
+            "ok": True,
+            "approved": False,
+            "pairing": True,
+            "reapply": True,
+            "blocked_title": "需要重新配对",
+            "blocked": "这台设备的记录不在了，请刷新页面重新配对",
+        })
+    reason = _device_limit_reason(device_id)
+    if reason:
+        return web.json_response({
+            "ok": True,
+            "approved": False,
+            "pairing": True,
+            "blocked": reason,
+            "blocked_title": "试用已结束",
+        })
+    was = row["status"]
+    if was == "rejected":
+        with closing(_connect()) as conn:
+            conn.execute(
+                "UPDATE devices SET status='pending', last_seen=?, last_addr=? WHERE id=?",
+                (time.time(), (request.remote or "").strip(), device_id),
+            )
+            conn.commit()
+        LOGGER.info("workbench: device %s re-applied after rejection", device_id)
+    return web.json_response({
+        "ok": True,
+        "approved": was == "approved",
+        "pairing": True,
+        "device": device_id,
+        "name": row["name"],
+        "status": "pending" if was == "rejected" else was,
+        "reapplied": was == "rejected",
+    })
 
 
 @routes.get("/workbench/api/devices")

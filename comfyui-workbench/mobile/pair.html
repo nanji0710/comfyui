@@ -59,6 +59,11 @@
       box-shadow: 0 6px 18px rgba(123, 140, 255, .3);
     }
     .token button:disabled { opacity: .6; }
+    .reapply {
+      margin-top: 14px; width: 100%; padding: 11px 16px; border: 1px solid var(--line); border-radius: 12px;
+      background: rgba(255, 255, 255, .06); color: var(--text); font: inherit; font-weight: 600; cursor: pointer;
+    }
+    .reapply:disabled { opacity: .5; }
   </style>
 </head>
 <body>
@@ -72,6 +77,7 @@
       <button id="token-submit" type="button">提交</button>
     </div>
     <div class="err" id="token-err"></div>
+    <button class="reapply" id="reapply" type="button" hidden>重新申请授权</button>
     <div class="hint" id="hint">电脑端打开「工作台管理」页面，在「设备授权」里确认这台设备。确认后本页会自动进入。</div>
   </div>
   <script src="/workbench/static/pair.js"></script>
