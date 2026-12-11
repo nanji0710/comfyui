@@ -704,6 +704,9 @@ def _request_addr(request: web.Request) -> str:
     """队列页显示“从哪来”：本机 / 局域网 IP / Tailscale IP / 公网访客地址。"""
     if _is_public_entry(request):
         return _public_client_addr(request)
+    forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
+    if forwarded and not _is_loopback(forwarded):
+        return forwarded
     remote = (request.remote or "").strip()
     if _is_loopback(remote):
         return "本机"
@@ -1079,10 +1082,12 @@ def _coerce(spec: dict, value: Any) -> Any:
         else:
             num = float(value)
         lo, hi = spec.get("min"), spec.get("max")
+        # 数值越界不报错，直接夹到合法区间：种子这类默认值可能来自旧工作流，
+        # 直接拒绝会让用户看到“种子不能大于…”然后整单失败
         if lo is not None and num < lo:
-            raise ValueError(f"{label}：不能小于 {lo}")
+            num = lo
         if hi is not None and num > hi:
-            raise ValueError(f"{label}：不能大于 {hi}")
+            num = hi
         return num
 
     if kind == "bool":
@@ -3576,7 +3581,10 @@ def _core_headers(request: web.Request, device: str) -> dict:
         key: value
         for key, value in request.headers.items()
         if key.lower()
-        not in ("host", "content-length", "x-workbench-device", "x-workbench-public", "x-workbench-proxied")
+        not in (
+            "host", "content-length", "x-workbench-device", "x-workbench-public",
+            "x-workbench-proxied", "x-workbench-addr",
+        )
     }
     # ComfyUI 的 origin 中间件会比对 Host 与 Origin；这里统一改写成回环地址，
     # 否则手机从局域网 IP 发 POST 会被判 403。
@@ -3587,6 +3595,8 @@ def _core_headers(request: web.Request, device: str) -> dict:
         headers["Referer"] = f"{loopback}/"
     if device:
         headers["X-Workbench-Device"] = device
+    # 代理转发的来源永远是回环，把真实客户端地址带给核心（队列页要显示）
+    headers["X-Workbench-Addr"] = (request.remote or "").strip()
     return headers
 
 
