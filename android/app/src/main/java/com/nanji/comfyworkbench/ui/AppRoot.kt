@@ -81,6 +81,9 @@ import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -115,6 +118,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
+        // 先用进程内缓存点亮界面（切页签/重进 App 都不再白屏转圈），再决定要不要刷
+        WorkbenchStore.me?.let { isAdmin = it.admin && !GUEST_PREVIEW }
         // 服务器填的是 Tailscale 固定地址（100.64/10 或 *.ts.net）而手机端 VPN 还没连上：
         // 安卓不允许第三方 App 直接开别人的 VPN，只能先把 Tailscale 拉到前台，等它自己连上。
         if (Tailscale.isTailscaleAddress(settings.baseUrl) && !Tailscale.isVpnActive(context)) {
@@ -122,25 +127,49 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             autoTailscale = Tailscale.isInstalled(context) && Tailscale.open(context)
             if (!autoTailscale) booting = null
         }
-        runCatching { api.me() }
-            .onSuccess {
-                isAdmin = it.admin && !GUEST_PREVIEW
-                booting = null
+        // 后台预热：模板 / 图库 / 队列首屏，和 me() 并发跑，用户点过去时就已经有数据了
+        scope.launch {
+            runCatching { api.templates() }.onSuccess { (list, admin) ->
+                WorkbenchStore.saveTemplates(list, admin)
             }
-            .onFailure {
-                pairGate = true
-                // 像是网络不通（不是 401）且装了 Tailscale：顺手把 Tailscale 拉起来
-                if (!autoTailscale && (it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
-                    autoTailscale = Tailscale.open(context)
+        }
+        scope.launch {
+            runCatching { api.gallery() }.onSuccess { WorkbenchStore.saveGallery(it, null) }
+        }
+        scope.launch {
+            runCatching { api.runs(30) }.onSuccess { WorkbenchStore.saveQueue(it) }
+        }
+
+        if (!WorkbenchStore.isStale(WorkbenchStore.meAt, WorkbenchStore.TTL_ME)) {
+            booting = null
+        } else {
+            runCatching { api.me() }
+                .onSuccess {
+                    WorkbenchStore.saveMe(it)
+                    isAdmin = it.admin && !GUEST_PREVIEW
+                    booting = null
                 }
-            }
+                .onFailure {
+                    pairGate = true
+                    // 像是网络不通（不是 401）且装了 Tailscale：顺手把 Tailscale 拉起来
+                    if (!autoTailscale && (it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
+                        autoTailscale = Tailscale.open(context)
+                    }
+                }
+        }
     }
 
     if (pairGate) {
         PairingScreen(api, settings, autoTailscale, booting) {
             pairGate = false
             booting = null
-            scope.launch { runCatching { api.me() }.onSuccess { isAdmin = it.admin } }
+            WorkbenchStore.clear()
+            scope.launch {
+                runCatching { api.me() }.onSuccess {
+                    WorkbenchStore.saveMe(it)
+                    isAdmin = it.admin
+                }
+            }
         }
         return
     }
@@ -187,14 +216,27 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         settings = settings,
                         initial = baseUrl,
-                        onSave = { url -> baseUrl = url },
+                        onSave = { url ->
+                            baseUrl = url
+                            // 换了服务器就把缓存清掉，避免显示上一台的数据
+                            if (url != settings.baseUrl) WorkbenchStore.clear()
+                        },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
                     tab == Tab.Templates -> TemplatesScreen(api, settings.baseUrl, isAdmin, onOpen = { id ->
-                        scope.launch {
-                            runCatching { api.template(id) }
-                                .onSuccess { detail = it }
-                                .onFailure { error = it.message }
+                        // 详情有缓存就直接进，不再等网络；没有才请求
+                        val cached = WorkbenchStore.detail(id)
+                        if (cached != null) {
+                            detail = cached
+                        } else {
+                            scope.launch {
+                                runCatching { api.template(id) }
+                                    .onSuccess {
+                                        WorkbenchStore.saveDetail(it)
+                                        detail = it
+                                    }
+                                    .onFailure { error = it.message }
+                            }
                         }
                     })
                     tab == Tab.Gallery -> GalleryScreen(api)
@@ -502,36 +544,60 @@ private fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
 
 @Composable
 private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boolean, onOpen: (String) -> Unit) {
-    var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
+    // 先吃缓存：切页签回来时直接出内容，不再白屏转圈
+    var items by remember { mutableStateOf(WorkbenchStore.templates) }
     var failed by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
-    var remaining by remember { mutableStateOf<Int?>(null) }
+    var remaining by remember { mutableStateOf(WorkbenchStore.me?.remaining) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(0L) }
+    var updatedAt by remember { mutableStateOf(WorkbenchStore.templatesAt) }
     var reload by remember { mutableStateOf(0) }
+    val listState = WorkbenchStore.templatesScroll
 
     LaunchedEffect(reload) {
+        val force = reload > 0
+        if (!force && items != null &&
+            !WorkbenchStore.isStale(WorkbenchStore.templatesAt, WorkbenchStore.TTL_TEMPLATES)
+        ) {
+            remaining = WorkbenchStore.me?.remaining ?: remaining
+            updatedAt = WorkbenchStore.templatesAt
+            return@LaunchedEffect
+        }
         loading = true
-        items = null
         failed = null
-        checks = null
         try {
-            val health = runCatching { api.health() }
-                .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
-            val me = runCatching { api.me() }
-            me.onSuccess { remaining = it.remaining }
-            val identity = me.fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" })
-            val templates = runCatching { api.templates() }
-            val count = templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" })
-            checks = listOf(
-                "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
-                "健康检查" to health,
-                "身份" to identity,
-                "模板" to count,
-            )
-            templates.onSuccess { items = it.first }
-                .onFailure { failed = it.message; items = emptyList() }
-            updatedAt = System.currentTimeMillis()
+            // me / templates 并发；健康检查只在模板拉失败时才补一刀（少一个 RTT）
+            coroutineScope {
+                val meDeferred = async { runCatching { api.me() } }
+                val templatesDeferred = async { runCatching { api.templates() } }
+
+                val me = meDeferred.await()
+                me.onSuccess {
+                    WorkbenchStore.saveMe(it)
+                    remaining = it.remaining
+                }
+                val templates = templatesDeferred.await()
+                val health = if (templates.isFailure) {
+                    runCatching { api.health() }
+                        .fold({ if (it) "✅ 通" else "❌ 返回异常" }, { "❌ ${it.message}" })
+                } else {
+                    "✅ 通"
+                }
+                checks = listOf(
+                    "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
+                    "健康检查" to health,
+                    "身份" to me.fold({ if (it.admin) "✅ 管理员" else "✅ 普通设备" }, { "❌ ${it.message}" }),
+                    "模板" to templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" }),
+                )
+                templates.onSuccess { (list, admin) ->
+                    WorkbenchStore.saveTemplates(list, admin)
+                    items = list
+                    updatedAt = WorkbenchStore.templatesAt
+                }.onFailure {
+                    failed = it.message
+                    if (items == null) items = emptyList()
+                }
+            }
         } finally {
             loading = false
         }
@@ -552,6 +618,7 @@ private fun TemplatesScreen(api: WorkbenchApi, serverLabel: String, isAdmin: Boo
             )
         }
         else -> LazyColumn(
+            state = listState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = LIST_BOTTOM_PAD.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -664,12 +731,19 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     var currentRunId by remember { mutableStateOf<String?>(null) }
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
-    var library by remember { mutableStateOf<List<PromptItem>>(emptyList()) }
+    var library by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     LaunchedEffect(template.id) {
-        runCatching { api.prompts() }.onSuccess { library = it }
+        if (!WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
+            WorkbenchStore.prompts?.let { library = it }
+            return@LaunchedEffect
+        }
+        runCatching { api.prompts() }.onSuccess {
+            WorkbenchStore.savePrompts(it)
+            library = it
+        }
     }
 
     LaunchedEffect(template.id) {
@@ -792,6 +866,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                                         api.savePrompt(current, current.replace("\n", " ").take(12), template.name)
                                                     }
                                                     library = runCatching { api.prompts() }.getOrDefault(library)
+                                                    WorkbenchStore.savePrompts(library)
                                                 }
                                             },
                                         )
@@ -1251,23 +1326,42 @@ private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
 @Composable
 private fun GalleryScreen(api: WorkbenchApi) {
-    var runs by remember { mutableStateOf<List<GalleryRun>?>(null) }
-    var favorites by remember { mutableStateOf<Set<String>>(emptySet()) }
+    // 缓存优先：切页签回来直接有图，不转圈
+    var runs by remember { mutableStateOf(WorkbenchStore.gallery) }
+    var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewer by remember { mutableStateOf<GalleryItem?>(null) }
     var toast by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(0L) }
+    var updatedAt by remember { mutableStateOf(WorkbenchStore.galleryAt) }
     var reload by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val gridState = WorkbenchStore.galleryScroll
 
     LaunchedEffect(reload) {
+        val force = reload > 0
+        if (!force && runs != null &&
+            !WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)
+        ) {
+            updatedAt = WorkbenchStore.galleryAt
+            return@LaunchedEffect
+        }
         loading = true
         try {
-            runCatching { api.gallery() }.onSuccess { runs = it }
-                .onFailure { if (runs == null) runs = emptyList() }
-            runCatching { api.favorites() }.onSuccess { favorites = it }
-            updatedAt = System.currentTimeMillis()
+            coroutineScope {
+                val galleryDeferred = async { runCatching { api.gallery() } }
+                val favDeferred = async { runCatching { api.favorites() } }
+                val gallery = galleryDeferred.await()
+                val favs = favDeferred.await().getOrNull()
+                favs?.let { favorites = it }
+                gallery.onSuccess {
+                    WorkbenchStore.saveGallery(it, favs)
+                    runs = it
+                    updatedAt = WorkbenchStore.galleryAt
+                }.onFailure {
+                    if (runs == null) runs = emptyList()
+                }
+            }
         } finally {
             loading = false
         }
@@ -1296,6 +1390,7 @@ private fun GalleryScreen(api: WorkbenchApi) {
         }
         else -> LazyVerticalGrid(
             columns = GridCells.Fixed(3),
+            state = gridState,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = LIST_BOTTOM_PAD.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
