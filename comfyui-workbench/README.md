@@ -25,7 +25,7 @@
 
 - 电脑：`comfyui-host`，固定 IP **`100.x.y.z`**
 - 手机地址：**`http://100.x.y.z:8189/workbench`**
-- 访问口令：`<redacted>`（在 `ComfyUI/user/workbench/config.json` 的 `token`）
+- 访问口令：**不在仓库里**，见 `ComfyUI/user/workbench/config.json` 的 `token`（2026-12-11 已轮换，旧口令作废）
 
 手机使用步骤：
 
@@ -50,6 +50,16 @@
 
 删除本目录，再删 `ComfyUI/user/workbench/` 即可，不影响其它插件。
 
+## 自检（不用启动 ComfyUI）
+
+改完鉴权 / 图片 / 队列 / 磁盘任一接口，先跑这个再重启线上：
+
+```powershell
+& "<ComfyUI目录>\python\python.exe" comfyui-workbench\selftest\run_all.py
+```
+
+用两个桩模块把插件单独跑起来（独立库 + 8199/8190/8191 端口），30 条用例覆盖状态缓存、运行归属、收藏 owner、配置白名单、磁盘清理、日志、备份往返、口令限流、跨站拦截、公网降权。详见 `selftest/README.md`。
+
 ## 接口
 
 | 方法 | 路径 | 说明 |
@@ -62,11 +72,17 @@
 | POST | `/workbench/api/devices/{id}/approve` | 允许设备（仅管理员） |
 | POST | `/workbench/api/publish` | 发布模板（仅管理员，前端扩展调用） |
 | POST | `/workbench/api/generate` | 提交生成（模板需有权限） |
+| GET | `/workbench/api/runs` | 运行列表（含 `owner` / `owner_name` / `addr` / `token`） |
 | GET | `/workbench/api/runs/{id}` | 任务状态 |
 | GET | `/workbench/api/gallery` | 图库（普通设备只返回自己出的图） |
 | GET | `/workbench/api/image` | 输出图代理（别人的图 403） |
 | POST | `/workbench/api/upload` | 参考图上传代理 |
 | GET | `/workbench/api/me` | 自己的试用额度（手机端提醒用） |
+| GET | `/workbench/api/status` | 队列 / 显卡 / 显存 / 内存 / 磁盘（3 秒内缓存，nvidia-smi 在子线程跑） |
+| GET | `/workbench/api/disk` | 输出目录占用（按目录分组，供管理页清理） |
+| POST | `/workbench/api/disk/cleanup` | 清理某个目录或 N 天前的图（仅管理员，支持 `dry_run`） |
+| GET | `/workbench/api/log` | ComfyUI 日志尾部（仅管理员） |
+| GET / PATCH | `/workbench/api/config` | 读 / 改 `auto_sync`（仅管理员，白名单） |
 | GET | `/workbench/api/remote` | 公网试用状态（仅管理员） |
 | POST | `/workbench/api/remote/{start\|stop}` | 开 / 关公网隧道（仅管理员） |
 | GET | `/workbench/api/tokens` | 邀请令牌列表 + 当前公网链接（仅管理员） |

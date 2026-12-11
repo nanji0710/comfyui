@@ -14,11 +14,13 @@ import asyncio
 import atexit
 import copy
 import hashlib
+import hmac
 import json
 import logging
 import os
 import random
 import re
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -73,7 +75,14 @@ def _connect() -> sqlite3.Connection:
     os.makedirs(_DATA_DIR, exist_ok=True)
     conn = sqlite3.connect(_DB_PATH, timeout=10)
     conn.row_factory = sqlite3.Row
+    # 管理页 + 手机同时轮询时会出现并发写；NORMAL 配合 WAL 足够，别用 FULL
+    conn.execute("PRAGMA synchronous=NORMAL")
     return conn
+
+
+def _query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
+    with closing(_connect()) as conn:
+        return conn.execute(sql, params).fetchall()
 
 
 def _init_db() -> None:
@@ -175,6 +184,14 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE access_tokens ADD COLUMN quota INTEGER")
         if "used" not in token_columns:
             conn.execute("ALTER TABLE access_tokens ADD COLUMN used INTEGER NOT NULL DEFAULT 0")
+        fav_columns = [row[1] for row in conn.execute("PRAGMA table_info(favorites)")]
+        if "owner" not in fav_columns:
+            conn.execute("ALTER TABLE favorites ADD COLUMN owner TEXT")
+            # 老收藏是当时唯一那台已授权设备的
+            conn.execute(
+                "UPDATE favorites SET owner=(SELECT id FROM devices"
+                " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
+            )
         device_columns = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
         if "invite_token" not in device_columns:
             conn.execute("ALTER TABLE devices ADD COLUMN invite_token TEXT")
@@ -184,6 +201,9 @@ def _init_db() -> None:
                 " SELECT id FROM access_tokens WHERE access_tokens.device_id = devices.id"
                 ") WHERE invite_token IS NULL"
             )
+        conn.commit()
+        # WAL 是库级设置，写一次就持久生效；必须在事务外执行，否则 SQLite 会拒绝
+        conn.execute("PRAGMA journal_mode=WAL")
         conn.commit()
 
 
@@ -422,15 +442,17 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
         params = (owner,)
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT id, template_name, status, items_json, created_at, finished_at, addr, token_id"
+            "SELECT id, template_id, template_name, status, items_json, created_at, finished_at, owner, addr, token_id"
             f" FROM runs{where} ORDER BY created_at DESC LIMIT ?",
             (*params, max(1, min(limit, 100))),
         ).fetchall()
         token_rows = conn.execute("SELECT id, token, label FROM access_tokens").fetchall()
+        device_rows = conn.execute("SELECT id, name FROM devices").fetchall()
     tokens = {
         row["id"]: (row["label"] or "").strip() or _mask_token(row["token"])
         for row in token_rows
     }
+    device_names = {row["id"]: (row["name"] or "").strip() for row in device_rows}
     out = []
     for row in rows:
         items = json.loads(row["items_json"])
@@ -438,8 +460,10 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
+        owner = row["owner"] or ""
         out.append({
             "id": row["id"],
+            "template_id": row["template_id"] or "",
             "template_name": row["template_name"],
             "status": row["status"],
             "created_at": created,
@@ -447,6 +471,8 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             "duration": round(finished - created, 1) if finished and created else None,
             "image_count": len(images),
             "error": (error or "")[:200] or None,
+            "owner": owner,
+            "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
             "addr": row["addr"] or "",
             "token": tokens.get(row["token_id"] or "", ""),
         })
@@ -2444,11 +2470,7 @@ async def api_generate(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "run_id": run_id, "batch": batch})
 
 
-@routes.get("/workbench/api/backup")
-async def api_backup(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
+def _export_payload() -> dict:
     with closing(_connect()) as conn:
         rows = conn.execute("SELECT * FROM templates ORDER BY created_at").fetchall()
     templates = []
@@ -2463,11 +2485,64 @@ async def api_backup(request: web.Request) -> web.Response:
             "updated_at": row["updated_at"],
         })
     payload = {
-        "version": 1,
+        "version": 2,
         "exported_at": time.time(),
         "templates": templates,
         "prompts": _list_prompts(),
+        # 下面三块只做归档参考：恢复时不会自动写回（设备 id / 令牌绑定和本机环境强相关）
+        "devices": [
+            {
+                "id": row["id"],
+                "name": row["name"],
+                "status": row["status"],
+                "is_admin": bool(row["is_admin"]),
+                "templates": row["templates"],
+                "last_addr": row["last_addr"],
+                "created_at": row["created_at"],
+            }
+            for row in _query("SELECT id,name,status,is_admin,templates,last_addr,created_at FROM devices")
+        ],
+        "tokens": [
+            {
+                "token": row["token"],
+                "label": row["label"],
+                "link": row["link"],
+                "expires_at": row["expires_at"],
+                "quota": row["quota"],
+                "used": row["used"],
+            }
+            for row in _query("SELECT token,label,link,expires_at,quota,used FROM access_tokens")
+        ],
+        "favorites": [row["key"] for row in _query("SELECT key FROM favorites")],
     }
+    return payload
+
+
+def _pre_restore_backup() -> str:
+    """导入前把当前模板 + 提示词存一份，恢复错了还能退回来。"""
+    target_dir = os.path.join(_DATA_DIR, "backups")
+    os.makedirs(target_dir, exist_ok=True)
+    path = os.path.join(target_dir, "pre-restore-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(_export_payload(), handle, ensure_ascii=False, indent=2)
+    stale = sorted(
+        (name for name in os.listdir(target_dir) if name.startswith("pre-restore-")),
+        reverse=True,
+    )[5:]
+    for name in stale:
+        try:
+            os.remove(os.path.join(target_dir, name))
+        except OSError:
+            pass
+    return path
+
+
+@routes.get("/workbench/api/backup")
+async def api_backup(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    payload = _export_payload()
     name = "workbench-backup-" + time.strftime("%Y%m%d-%H%M") + ".json"
     return web.Response(
         text=json.dumps(payload, ensure_ascii=False, indent=2),
@@ -2487,6 +2562,11 @@ async def api_backup_restore(request: web.Request) -> web.Response:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("备份格式不对")
+
+    try:
+        pre_restore = _pre_restore_backup()
+    except OSError as exc:
+        return _json_error(f"导入前的自动备份失败：{exc}", 500)
 
     restored = 0
     skipped = 0
@@ -2550,7 +2630,240 @@ async def api_backup_restore(request: web.Request) -> web.Response:
             restored += 1
         conn.commit()
 
-    return web.json_response({"ok": True, "restored": restored, "skipped": skipped})
+    return web.json_response({"ok": True, "restored": restored, "skipped": skipped, "pre_restore": pre_restore})
+
+
+_IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_DISK_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
+
+
+def _output_root() -> str:
+    return os.path.abspath(folder_paths.get_output_directory())
+
+
+def _scan_output_groups() -> dict:
+    """按「直接包含图片的目录」统计体积（如 image/2026-12-11），管理页用来清理磁盘。"""
+    root = _output_root()
+    result: dict = {
+        "output_root": root,
+        "groups": [],
+        "root": {"files": 0, "bytes": 0},
+        "scanned_at": int(time.time()),
+    }
+    try:
+        usage = shutil.disk_usage(root)
+        result["total"] = usage.total
+        result["free"] = usage.free
+    except OSError:
+        pass
+
+    buckets: dict[str, dict] = {}
+    try:
+        for dirpath, _dirs, names in os.walk(root):
+            rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
+            if rel_dir == ".":
+                rel_dir = ""
+            for name in names:
+                if os.path.splitext(name)[1].lower() not in _IMAGE_EXT:
+                    continue
+                try:
+                    stat = os.stat(os.path.join(dirpath, name))
+                except OSError:
+                    continue
+                if not rel_dir:
+                    result["root"]["files"] += 1
+                    result["root"]["bytes"] += stat.st_size
+                    continue
+                bucket = buckets.setdefault(
+                    rel_dir, {"path": rel_dir, "files": 0, "bytes": 0, "mtime": 0}
+                )
+                bucket["files"] += 1
+                bucket["bytes"] += stat.st_size
+                bucket["mtime"] = max(bucket["mtime"], int(stat.st_mtime))
+    except OSError:
+        return result
+
+    result["groups"] = sorted(buckets.values(), key=lambda group: group["mtime"], reverse=True)
+    return result
+
+
+def _iter_image_files(base: str, recursive: bool):
+    """列出目录里的图片文件；recursive=False 只看这一层（管理页按目录清理时用）。"""
+    if recursive:
+        for dirpath, _dirs, names in os.walk(base):
+            for name in names:
+                if os.path.splitext(name)[1].lower() in _IMAGE_EXT:
+                    yield os.path.join(dirpath, name)
+        return
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for name in names:
+        if os.path.splitext(name)[1].lower() not in _IMAGE_EXT:
+            continue
+        full = os.path.join(base, name)
+        if os.path.isfile(full):
+            yield full
+
+
+@routes.get("/workbench/api/disk")
+async def api_disk(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    if _DISK_CACHE["data"] is None or time.time() - _DISK_CACHE["at"] > 20:
+        data = await asyncio.get_running_loop().run_in_executor(None, _scan_output_groups)
+        _DISK_CACHE.update({"at": time.time(), "data": data})
+    return web.json_response({"ok": True, **_DISK_CACHE["data"]})
+
+
+@routes.post("/workbench/api/disk/cleanup")
+async def api_disk_cleanup(request: web.Request) -> web.Response:
+    """删除 output 下某个目录里的图（dry_run 只统计），或清理 N 天前的图。"""
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体格式不对")
+
+    root = _output_root()
+    dry_run = bool(data.get("dry_run"))
+    rel = str(data.get("path") or "").replace("\\", "/").strip("/")
+    older = data.get("older_than_days")
+    cutoff = 0.0
+    if rel:
+        if ".." in rel.split("/") or re.match(r"^[A-Za-z]:", rel):
+            return _json_error("路径不合法")
+        target = os.path.abspath(os.path.join(root, rel))
+        try:
+            if os.path.commonpath([root, target]) != root or not os.path.isdir(target):
+                return _json_error("目录不存在或不在输出目录里", 404)
+        except ValueError:
+            return _json_error("路径不合法")
+        bases = [(target, False)]
+    elif older is not None:
+        try:
+            days = int(older)
+        except (TypeError, ValueError):
+            return _json_error("天数不合法")
+        if not 1 <= days <= 3650:
+            return _json_error("天数需要在 1~3650 之间")
+        cutoff = time.time() - days * 86400
+        bases = [(root, True)]
+    else:
+        return _json_error("缺少 path 或 older_than_days")
+
+    removed = 0
+    freed = 0
+    keys: set[str] = set()
+    for base, recursive in bases:
+        for full in _iter_image_files(base, recursive):
+            dirpath = os.path.dirname(full)
+            name = os.path.basename(full)
+            try:
+                stat = os.stat(full)
+            except OSError:
+                continue
+            if cutoff and stat.st_mtime >= cutoff:
+                continue
+            if not dry_run:
+                try:
+                    os.remove(full)
+                except OSError:
+                    continue
+            removed += 1
+            freed += stat.st_size
+            rel_dir = os.path.relpath(dirpath, root).replace("\\", "/")
+            subfolder = "" if rel_dir == "." else rel_dir
+            keys.add(f"output/{subfolder}/{name}")
+
+    if not dry_run and keys:
+        _prune_runs(keys)
+        with closing(_connect()) as conn:
+            conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
+            conn.commit()
+        _DISK_CACHE.update({"at": 0.0, "data": None})
+        for base, recursive in bases:
+            if not recursive:
+                try:
+                    os.rmdir(base)
+                except OSError:
+                    pass
+
+    return web.json_response({
+        "ok": True,
+        "dry_run": dry_run,
+        "removed": removed,
+        "bytes": freed,
+    })
+
+
+@routes.get("/workbench/api/log")
+async def api_log(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    try:
+        count = int(request.rel_url.query.get("lines", 200))
+    except ValueError:
+        count = 200
+    count = max(20, min(count, 500))
+    path = os.path.join(folder_paths.get_user_directory(), "comfyui.log")
+
+    def read_tail() -> list[str]:
+        if not os.path.isfile(path):
+            return []
+        with open(path, "rb") as handle:
+            handle.seek(0, os.SEEK_END)
+            size = handle.tell()
+            handle.seek(max(0, size - 256 * 1024))
+            text = handle.read().decode("utf-8", "replace")
+        return text.splitlines()[-count:]
+
+    try:
+        lines = await asyncio.get_running_loop().run_in_executor(None, read_tail)
+    except OSError as exc:
+        return _json_error(f"读取日志失败：{exc}", 500)
+    return web.json_response({"ok": True, "path": path, "lines": lines})
+
+
+@routes.get("/workbench/api/config")
+async def api_config(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    config = _workbench_config()
+    return web.json_response({
+        "ok": True,
+        "config": {
+            "auto_sync": _auto_sync_enabled(),
+            "pair": _pairing_enabled(),
+            "lan": bool(config.get("lan", True)),
+            "token_set": bool(_workbench_token()),
+        },
+    })
+
+
+@routes.patch("/workbench/api/config")
+async def api_config_update(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict) or "auto_sync" not in data:
+        return _json_error("只支持修改 auto_sync")
+    value = bool(data["auto_sync"])
+    _save_config_key("auto_sync", value)
+    LOGGER.info("workbench: auto_sync -> %s", value)
+    return web.json_response({"ok": True, "config": {"auto_sync": _auto_sync_enabled()}})
 
 
 _TAILSCALE_EXE = r"C:\Program Files\Tailscale\tailscale.exe"
@@ -2748,16 +3061,36 @@ async def api_models(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "folders": folders, "missing": missing})
 
 
-@routes.get("/workbench/api/status")
-async def api_status(request: web.Request) -> web.Response:
-    """管理页用的实时状态：队列、显存/内存、磁盘、版本。"""
-    status: dict = {"ok": True, "queue": {}, "system": {}, "disk": {}}
-    timeout = aiohttp.ClientTimeout(total=8, connect=3)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
+_STATUS_SNAPSHOT: dict[str, Any] = {"at": 0.0, "queue": {}, "system": {}}
+_STATUS_SESSION: aiohttp.ClientSession | None = None
+_STATUS_LOCK = asyncio.Lock()
+
+
+def _status_session() -> aiohttp.ClientSession:
+    """复用一条到 ComfyUI 本体的连接，别每 3 秒新建一次 ClientSession。"""
+    global _STATUS_SESSION
+    if _STATUS_SESSION is None or _STATUS_SESSION.closed:
+        _STATUS_SESSION = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=8, connect=3),
+            connector=aiohttp.TCPConnector(limit=4),
+        )
+    return _STATUS_SESSION
+
+
+async def _status_core() -> tuple[dict, dict]:
+    """队列 + system_stats：1.5 秒内复用，多开标签不会重复打核心。"""
+    if time.time() - _STATUS_SNAPSHOT["at"] < 1.5:
+        return _STATUS_SNAPSHOT["queue"], _STATUS_SNAPSHOT["system"]
+    async with _STATUS_LOCK:
+        if time.time() - _STATUS_SNAPSHOT["at"] < 1.5:
+            return _STATUS_SNAPSHOT["queue"], _STATUS_SNAPSHOT["system"]
+        session = _status_session()
+        queue_out: dict = {}
+        system_out: dict = {}
         try:
             async with session.get(f"{_base_url()}/queue") as resp:
                 queue = await resp.json()
-            status["queue"] = {
+            queue_out = {
                 "running": len(queue.get("queue_running") or []),
                 "pending": len(queue.get("queue_pending") or []),
             }
@@ -2768,7 +3101,7 @@ async def api_status(request: web.Request) -> web.Response:
                 stats = await resp.json()
             system = stats.get("system") or {}
             device = (stats.get("devices") or [{}])[0] if stats.get("devices") else {}
-            status["system"] = {
+            system_out = {
                 "comfyui_version": system.get("comfyui_version"),
                 "python_version": system.get("python_version"),
                 "device": device.get("name"),
@@ -2779,17 +3112,29 @@ async def api_status(request: web.Request) -> web.Response:
             }
         except Exception:  # noqa: BLE001
             LOGGER.debug("workbench: 读取 system_stats 失败", exc_info=True)
+        _STATUS_SNAPSHOT.update({"at": time.time(), "queue": queue_out, "system": system_out})
+        return queue_out, system_out
+
+
+@routes.get("/workbench/api/status")
+async def api_status(request: web.Request) -> web.Response:
+    """管理页用的实时状态：队列、显存/内存、磁盘、版本。"""
+    status: dict = {"ok": True, "queue": {}, "system": {}, "disk": {}, "ts": time.time()}
+    queue, system = await _status_core()
+    status["queue"] = dict(queue)
+    status["system"] = dict(system)
 
     try:
-        import shutil
-
         usage = shutil.disk_usage(folder_paths.get_output_directory())
         status["disk"] = {"total": usage.total, "free": usage.free}
     except Exception:  # noqa: BLE001
         LOGGER.debug("workbench: 读取磁盘失败", exc_info=True)
 
     status["tailscale"] = _cached("tailscale", 15.0, _tailscale_info)
-    status["load"] = _system_load()
+    # nvidia-smi 是子进程（50~300ms，GPU 忙时更久），必须离开事件循环，并缓存 2.5 秒
+    status["load"] = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: _cached("system_load", 2.5, _system_load)
+    )
     if not _request_access(request)["admin"]:
         # 普通设备只给性能条需要的数据：隐藏主机指纹（Tailscale 节点名/IP、版本、显卡型号）
         status.pop("tailscale", None)
@@ -2847,8 +3192,14 @@ def _image_source_path(image: dict) -> str | None:
     return path
 
 
+_FACT_CACHE: dict[str, tuple[int, dict]] = {}
+
+
 def _image_facts(image: dict) -> dict:
-    """读取一张输出图的宽高与字节数，手机端看图时显示。"""
+    """读取一张输出图的宽高与字节数，手机端看图时显示。
+
+    结果按 (路径, mtime) 缓存：图库每次轮询都重新解码头，60 张就是 60 次 Image.open。
+    """
     path = _image_source_path(image)
     if path is None:
         return {}
@@ -2856,8 +3207,12 @@ def _image_facts(image: dict) -> dict:
         stat = os.stat(path)
     except OSError:
         return {}
-    # mtime 同时充当缓存版本号：ComfyUI 删图后会重用文件名，只靠文件名会命中旧缩略图
-    facts = {"bytes": stat.st_size, "mtime": int(stat.st_mtime)}
+    mtime = int(stat.st_mtime)
+    cached = _FACT_CACHE.get(path)
+    if cached and cached[0] == mtime:
+        return cached[1]
+    # mtime 同时充当缓存版本号：ComfyUI 删图后会重用文件名，只靠文件名会命中旧数据
+    facts = {"bytes": stat.st_size, "mtime": mtime}
     try:
         from PIL import Image
 
@@ -2865,6 +3220,9 @@ def _image_facts(image: dict) -> dict:
             facts["width"], facts["height"] = handle.size
     except Exception:
         pass
+    if len(_FACT_CACHE) > 512:
+        _FACT_CACHE.clear()
+    _FACT_CACHE[path] = (mtime, facts)
     return facts
 
 
@@ -2980,10 +3338,17 @@ def _fav_key(image: dict) -> str:
 
 @routes.get("/workbench/api/favorites")
 async def api_favorites(request: web.Request) -> web.Response:
-    with closing(_connect()) as conn:
-        rows = conn.execute("SELECT key FROM favorites ORDER BY created_at DESC").fetchall()
-    keys = [row["key"] for row in rows]
     owner = _view_owner(request)
+    with closing(_connect()) as conn:
+        if owner is None:
+            rows = conn.execute("SELECT key FROM favorites ORDER BY created_at DESC").fetchall()
+        else:
+            # 老数据（迁移前）没有 owner，仍然让大家都能看到，避免收藏凭空消失
+            rows = conn.execute(
+                "SELECT key FROM favorites WHERE owner=? OR owner IS NULL ORDER BY created_at DESC",
+                (owner,),
+            ).fetchall()
+    keys = [row["key"] for row in rows]
     if owner is not None:
         visible = {key for key, image_owner in _run_image_index().items() if image_owner == owner}
         keys = [key for key in keys if key in visible]
@@ -3002,14 +3367,21 @@ async def api_favorite_toggle(request: web.Request) -> web.Response:
         return _json_error("没有访问这张图片的权限", 403)
     key = _fav_key(data)
     on = bool(data.get("on"))
+    admin = bool(_request_access(request)["admin"])
+    owner = _request_owner(request)
     with closing(_connect()) as conn:
         if on:
             conn.execute(
-                "INSERT OR IGNORE INTO favorites(key, created_at) VALUES(?,?)",
-                (key, time.time()),
+                "INSERT OR IGNORE INTO favorites(key, created_at, owner) VALUES(?,?,?)",
+                (key, time.time(), owner),
             )
-        else:
+        elif admin:
             conn.execute("DELETE FROM favorites WHERE key=?", (key,))
+        else:
+            conn.execute(
+                "DELETE FROM favorites WHERE key=? AND (owner=? OR owner IS NULL)",
+                (key, owner),
+            )
         conn.commit()
     return web.json_response({"ok": True, "on": on, "key": key})
 
@@ -3489,6 +3861,74 @@ def _redirect(location: str, token: str = "") -> web.Response:
     return response
 
 
+# 口令门限流：同一来源 5 分钟内错 5 次就锁 5 分钟，防止局域网里慢速爆破
+AUTH_MAX_FAILS = 5
+AUTH_FAIL_WINDOW = 300.0
+_AUTH_FAILS: dict[str, list[float]] = {}
+_AUTH_LOCK = threading.Lock()
+
+
+def _auth_source(request: web.Request) -> str:
+    return (request.remote or "").strip() or "unknown"
+
+
+def _auth_blocked(source: str) -> bool:
+    now = time.time()
+    with _AUTH_LOCK:
+        hits = [stamp for stamp in _AUTH_FAILS.get(source, []) if now - stamp < AUTH_FAIL_WINDOW]
+        if hits:
+            _AUTH_FAILS[source] = hits
+        else:
+            _AUTH_FAILS.pop(source, None)
+        return len(hits) >= AUTH_MAX_FAILS
+
+
+def _note_auth_failure(source: str) -> None:
+    with _AUTH_LOCK:
+        _AUTH_FAILS.setdefault(source, []).append(time.time())
+
+
+def _clear_auth_failures(source: str) -> None:
+    with _AUTH_LOCK:
+        _AUTH_FAILS.pop(source, None)
+
+
+def _secret_matches(supplied: str, expected: str) -> bool:
+    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+
+def _too_many_attempts(is_page: bool) -> web.Response:
+    message = "口令尝试次数过多，请 5 分钟后再试"
+    if is_page:
+        return web.Response(status=429, text=message, content_type="text/html", headers={"Retry-After": "300"})
+    return web.json_response({"ok": False, "error": message}, status=429, headers={"Retry-After": "300"})
+
+
+_UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def _cross_site(request: web.Request) -> bool:
+    """跨站表单/脚本不能盲打「批准设备」「开关公网」这类接口。
+
+    只在 8189 / 8186 这两个入口判断（那里看得到浏览器原始的 Host 和 Origin）；
+    转发到 8188 之后 Host 已经变成 127.0.0.1，再比会全部误杀。
+    没有 Origin 的请求（App、curl、手机原生客户端）照常放行。
+    """
+    if (request.headers.get("Sec-Fetch-Site") or "").lower() == "cross-site":
+        return True
+    origin = (request.headers.get("Origin") or "").strip()
+    if not origin:
+        return False
+    host = (request.headers.get("Host") or "").strip().lower()
+    if not host:
+        return False
+    try:
+        parsed = URL(origin)
+    except ValueError:
+        return True
+    return parsed.authority.lower() != host
+
+
 async def _workbench_gate(
     request: web.Request, trust_loopback: bool, public: bool = False
 ) -> web.Response | None:
@@ -3526,14 +3966,20 @@ async def _workbench_gate(
             or request.headers.get("X-Workbench-Token")
             or request.cookies.get("wb_token")
         )
-        if supplied != token:
+        source = _auth_source(request)
+        if _auth_blocked(source):
+            return _too_many_attempts(is_page)
+        if not _secret_matches(str(supplied or ""), token):
             if request.path == "/workbench/_auth" and request.method == "POST":
                 form = await request.post()
-                if str(form.get("token") or "") == token:
+                if _secret_matches(str(form.get("token") or ""), token):
+                    _clear_auth_failures(source)
                     return _redirect("/workbench", token)
+            _note_auth_failure(source)
             if is_page:
                 return web.Response(status=401, text=_LOGIN_PAGE, content_type="text/html")
             return web.json_response({"ok": False, "error": "需要访问口令"}, status=401)
+        _clear_auth_failures(source)
 
         # 用 ?token= 打开页面时，换成 Cookie 并去掉 URL 里的口令
         if is_page and request.query.get("token") == token and request.cookies.get("wb_token") != token:
@@ -3667,6 +4113,8 @@ async def _lan_proxy(request: web.Request) -> web.Response:
     """局域网 / Tailscale 入口（8189）：过闸后转发给 ComfyUI 本体的 /workbench*。"""
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
+    if request.method in _UNSAFE_METHODS and _cross_site(request):
+        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
 
     blocked = await _workbench_gate(request, trust_loopback=False)
     if blocked is not None:
@@ -3686,6 +4134,8 @@ async def _public_proxy(request: web.Request) -> web.Response:
     """公网隧道入口（只监听 127.0.0.1）：来访一律当外部设备，不做本机放行。"""
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
+    if request.method in _UNSAFE_METHODS and _cross_site(request):
+        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
 
     blocked = await _workbench_gate(request, trust_loopback=False, public=True)
     if blocked is not None:
@@ -4070,8 +4520,6 @@ def _run_cloudflared(exe: str, proxy: str) -> int:
 
 
 def _find_ssh() -> str:
-    import shutil
-
     return shutil.which("ssh") or r"C:\Windows\System32\OpenSSH\ssh.exe"
 
 
