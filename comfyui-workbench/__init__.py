@@ -2913,10 +2913,10 @@ def _download_name(raw: str | None, fallback: str) -> str:
 
 
 def _fav_key(image: dict) -> str:
-    return (
-        f"{image.get('type') or 'output'}/{image.get('subfolder') or ''}/"
-        f"{image.get('filename') or ''}"
-    )
+    # ComfyUI 在 Windows 上返回的 subfolder 是 image\2026-12-08（反斜杠），
+    # 客户端可能传 image/2026-12-08；统一成 / 再比对，避免同图两个 key
+    subfolder = (image.get("subfolder") or "").replace("\\", "/")
+    return f"{image.get('type') or 'output'}/{subfolder}/{image.get('filename') or ''}"
 
 
 @routes.get("/workbench/api/favorites")
@@ -3537,11 +3537,10 @@ def _core_headers(request: web.Request, device: str) -> dict:
 async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
     body = await request.read()
     timeout = aiohttp.ClientTimeout(total=600, connect=10)
-    # 用 raw_path + query_string + encoded=True 转发：绝不让 yarl 重新规范化点段（否则
-    # /workbench/static/../api/xxx 会被悄悄改成 /workbench/api/xxx）。
+    # 用 raw_path + encoded=True 转发：raw_path 已经包含 query（aiohttp 语义），
+    # 绝不能再拼一次 query，也绝不能让 yarl 重新规范化点段。
     raw = request.raw_path or ""
-    query = request.query_string or ""
-    target = URL(f"{_base_url()}{raw}" + (f"?{query}" if query else ""), encoded=True)
+    target = URL(f"{_base_url()}{raw}", encoded=True)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.request(
             request.method,
@@ -3582,7 +3581,9 @@ _WORKBENCH_PATH_PREFIXES = ("/workbench/api/", "/workbench/static/", "/workbench
 
 
 def _safe_proxy_path(request: web.Request) -> bool:
-    raw = (request.raw_path or "")
+    # raw_path 会带上 query 字符串；图片请求的 subfolder 正常就会编码成 %5C / %2F，
+    # 只能对「路径部分」做点段检查，否则所有带子目录的图都会被误杀成 404
+    raw = (request.raw_path or "").split("?", 1)[0]
     path = (request.path or "")
     low = raw.lower()
     if "\\" in raw or "\\" in path:
