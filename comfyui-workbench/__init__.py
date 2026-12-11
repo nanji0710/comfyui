@@ -158,6 +158,9 @@ def _init_db() -> None:
         run_columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
         if "owner" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
+        for column in ("addr", "token_id"):
+            if column not in run_columns:
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
             # 升级前的图都是当时唯一那台已授权设备出的，归给它，免得手机看不到自己的图
             conn.execute(
                 "UPDATE runs SET owner=(SELECT id FROM devices"
@@ -358,7 +361,15 @@ def _delete_template(tid: str) -> bool:
         return cur.rowcount > 0
 
 
-def _create_run(template_id: str, template_name: str, params: dict, batch: int, owner: str = "") -> str:
+def _create_run(
+    template_id: str,
+    template_name: str,
+    params: dict,
+    batch: int,
+    owner: str = "",
+    addr: str = "",
+    token_id: str | None = None,
+) -> str:
     rid = uuid.uuid4().hex[:12]
     items = [
         {"index": i, "status": "queued", "prompt_id": None, "images": [], "error": None}
@@ -366,10 +377,10 @@ def _create_run(template_id: str, template_name: str, params: dict, batch: int, 
     ]
     with closing(_connect()) as conn:
         conn.execute(
-            "INSERT INTO runs(id, template_id, template_name, params_json, status, items_json, created_at, owner)"
-            " VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO runs(id, template_id, template_name, params_json, status, items_json, created_at,"
+            " owner, addr, token_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (rid, template_id, template_name, json.dumps(params, ensure_ascii=False), "queued",
-             json.dumps(items, ensure_ascii=False), time.time(), owner or None),
+             json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None, token_id or None),
         )
         conn.commit()
     _bump_runs_version()
@@ -411,10 +422,15 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
         params = (owner,)
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT id, template_name, status, items_json, created_at, finished_at"
+            "SELECT id, template_name, status, items_json, created_at, finished_at, addr, token_id"
             f" FROM runs{where} ORDER BY created_at DESC LIMIT ?",
             (*params, max(1, min(limit, 100))),
         ).fetchall()
+        token_rows = conn.execute("SELECT id, token, label FROM access_tokens").fetchall()
+    tokens = {
+        row["id"]: (row["label"] or "").strip() or _mask_token(row["token"])
+        for row in token_rows
+    }
     out = []
     for row in rows:
         items = json.loads(row["items_json"])
@@ -431,6 +447,8 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             "duration": round(finished - created, 1) if finished and created else None,
             "image_count": len(images),
             "error": (error or "")[:200] or None,
+            "addr": row["addr"] or "",
+            "token": tokens.get(row["token_id"] or "", ""),
         })
     return out
 
@@ -680,6 +698,38 @@ def _request_owner(request: web.Request) -> str:
     if _is_local_admin(request):
         return ""
     return _device_key(request)
+
+
+def _request_addr(request: web.Request) -> str:
+    """队列页显示“从哪来”：本机 / 局域网 IP / Tailscale IP / 公网访客地址。"""
+    if _is_public_entry(request):
+        return _public_client_addr(request)
+    remote = (request.remote or "").strip()
+    if _is_loopback(remote):
+        return "本机"
+    return remote
+
+
+def _mask_token(value: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        return ""
+    if len(value) <= 4:
+        return value
+    return f"{value[:2]}…{value[-2:]}"
+
+
+def _token_display(token_id: str | None) -> str:
+    """令牌在队列里显示成「备注」或「前2位…后2位」，不暴露完整值。"""
+    if not token_id:
+        return ""
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT token, label FROM access_tokens WHERE id=?", (token_id,)
+        ).fetchone()
+    if row is None:
+        return ""
+    return (row["label"] or "").strip() or _mask_token(row["token"])
 
 
 def _view_owner(request: web.Request) -> str | None:
@@ -2378,7 +2428,11 @@ async def api_generate(request: web.Request) -> web.Response:
             return _json_error(f"张数不够：还剩 {info['remaining']} 张，你选了 {batch} 张", 403)
         _add_token_usage(token_row["id"], batch)
 
-    run_id = _create_run(row["id"], row["name"], values, batch, _request_owner(request))
+    run_id = _create_run(
+        row["id"], row["name"], values, batch, _request_owner(request),
+        addr=_request_addr(request),
+        token_id=(token_row["id"] if token_row is not None else None),
+    )
     task = asyncio.create_task(_run_batch(run_id, dict(row), values, batch))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
@@ -3119,6 +3173,8 @@ async def api_run(request: web.Request) -> web.Response:
             "items": items,
             "created_at": row["created_at"],
             "finished_at": row["finished_at"],
+            "addr": row["addr"] or "",
+            "token": _token_display(row["token_id"]),
         },
     })
 
