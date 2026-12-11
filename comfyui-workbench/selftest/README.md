@@ -1,0 +1,26 @@
+# selftest —— 不启动 ComfyUI 的后端回归
+
+用两个桩模块（`folder_paths` / `server`）把 `__init__.py` 单独跑起来：独立数据库（`selftest/.sandbox`）、独立端口（8199 / 8190 / 8191），不碰正在运行的 ComfyUI（8188 / 8189 / 8186）。
+
+```powershell
+# 一条命令跑完（起实例 → 跑用例 → 关进程）
+& "<ComfyUI目录>\python\python.exe" comfyui-workbench\selftest\run_all.py
+```
+
+覆盖的回归项（31 条）：
+
+| 组 | 验证内容 |
+|---|---|
+| 基础 | health / info / status；status 第二次 <100ms（进程内缓存生效） |
+| 运行 | `/api/runs` 的 `owner` / `owner_name` / `template_id` |
+| 收藏 | 读写、`owner` 落库 |
+| 配置 | `GET/PATCH /api/config` 白名单（只允许 `auto_sync`） |
+| 磁盘 | `/api/disk` 分组、`dry_run` 不删、拒绝 `..`、删图后清理 runs |
+| 日志 | `/api/log` 尾部行数 |
+| 备份 | 导出 version 2、导入生成 `pre_restore` |
+| 鉴权 | 正确口令 200、跨站 POST 403、同源放行、第 6 次错误口令 429 |
+| 公网 | `8186` 匿名 `/api/me` 必须是 `admin:false` |
+
+改完鉴权、图片、队列、磁盘任一接口，先跑这个再重启线上。
+
+注意：`selftest/.sandbox` 是可丢弃的测试库，删掉即可重置；`run.py` 每次启动会写一份测试口令配置（`selftest-token`），与线上 `config.json` 无关。
