@@ -924,7 +924,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                     }
                 }
 
-                if (prompts.isNotEmpty()) {
+                if (prompts.isNotEmpty() || negatives.isNotEmpty()) {
                     item {
                         GlassCard(Modifier.fillMaxWidth()) {
                             Text("提示词", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
@@ -941,9 +941,23 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                     modifier = Modifier.fillMaxWidth(),
                                 )
                             }
-                            if (prompts.isNotEmpty()) {
+                            // 反向提示词紧跟在正向后面，普通模式也一直显示（不再塞进「专业参数」里）
+                            negatives.forEachIndexed { index, spec ->
+                                if (prompts.isNotEmpty() || index > 0) Spacer(Modifier.height(10.dp))
+                                GlassTextField(
+                                    value = values[spec.key]?.toString().orEmpty(),
+                                    onValueChange = { values[spec.key] = it },
+                                    label = spec.label.ifBlank { "反向提示词" },
+                                    placeholder = "不想出现的画面…",
+                                    minLines = 2,
+                                    maxLines = 6,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                            val primary = prompts.firstOrNull()
+                            if (primary != null) {
                                 Spacer(Modifier.height(12.dp))
-                                val firstKey = prompts.first().key
+                                val firstKey = primary.key
                                 val current = values[firstKey]?.toString().orEmpty()
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -1030,28 +1044,14 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                                 if (index > 0) Spacer(Modifier.height(12.dp))
                                 ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
                             }
-                            if (negatives.isNotEmpty()) {
-                                Spacer(Modifier.height(12.dp))
-                                negatives.forEach { spec ->
-                                    GlassTextField(
-                                        value = values[spec.key]?.toString().orEmpty(),
-                                        onValueChange = { values[spec.key] = it },
-                                        label = spec.label,
-                                        minLines = 2,
-                                        maxLines = 6,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                }
-                            }
                         }
                     }
-                } else if (extras.isNotEmpty() || negatives.isNotEmpty()) {
+                } else if (extras.isNotEmpty()) {
                     item {
                         GlassCard(Modifier.fillMaxWidth(), onClick = { pro = true }) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    "还有 ${extras.size + negatives.size} 个专业参数",
+                                    "还有 ${extras.size} 个专业参数",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = GlassColors.InkSoft,
                                     modifier = Modifier.weight(1f),
