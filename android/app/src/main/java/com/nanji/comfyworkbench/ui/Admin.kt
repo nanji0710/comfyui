@@ -50,6 +50,7 @@ import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import java.util.UUID
 
 /** 管理页：单页分组 + 行右侧实时摘要 + 就地展开的设备/令牌卡。 */
@@ -69,6 +70,7 @@ fun AdminRoot(
     var runs by remember { mutableStateOf(WorkbenchStore.adminRuns ?: emptyList()) }
     var remote by remember { mutableStateOf(WorkbenchStore.remote) }
     var inviteLink by remember { mutableStateOf(WorkbenchStore.inviteLink) }
+    var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.adminAt) }
@@ -140,6 +142,17 @@ fun AdminRoot(
             } catch (e: Exception) {
                 error = e.message
             }
+        }
+    }
+
+    // PC 的 CPU / GPU / 显存 / 内存：进管理页后每 3 秒刷一次
+    LaunchedEffect(Unit) {
+        while (true) {
+            runCatching { api.status() }.onSuccess {
+                WorkbenchStore.status = it
+                statusJson = it
+            }
+            kotlinx.coroutines.delay(3000)
         }
     }
 
@@ -332,6 +345,8 @@ fun AdminRoot(
         }
 
         item { GlassSectionLabel("运行状态") }
+
+        item { PcStatusCard(statusJson) }
 
         item {
             GlassCard(Modifier.fillMaxWidth()) {
@@ -1023,4 +1038,163 @@ private fun TemplatePickerSheet(
             }
         }
     }
+}
+
+/* ───────────────────────── 电脑占用（CPU / GPU / 显存 / 内存） ───────────────────────── */
+
+@Composable
+private fun PcStatusCard(status: JSONObject?) {
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "电脑占用",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = GlassColors.Ink,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                if (status == null) "读取中…" else "每 3 秒刷新",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkFaint,
+            )
+        }
+
+        if (status == null) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "正在读取电脑的 CPU / 显卡 / 内存占用…",
+                style = MaterialTheme.typography.bodySmall,
+                color = GlassColors.InkSoft,
+            )
+            return@GlassCard
+        }
+
+        val load = status.optJSONObject("load")
+        val gpu = load?.optJSONObject("gpu")
+        val ram = load?.optJSONObject("ram")
+        val cpu = load?.optDouble("cpu", -1.0)?.takeIf { it >= 0 }
+        val gpuUtil = gpu?.optInt("util", -1)?.takeIf { it >= 0 }
+        val gpuTemp = gpu?.optInt("temp", -1)?.takeIf { it >= 0 }
+        val vramUsed = gpu?.optLong("mem_used", 0) ?: 0
+        val vramTotal = gpu?.optLong("mem_total", 0) ?: 0
+        val ramUsed = ram?.optLong("used", 0) ?: 0
+        val ramTotal = ram?.optLong("total", 0) ?: 0
+        val ramPct = ram?.optDouble("percent", -1.0)?.takeIf { it >= 0 }
+
+        Spacer(Modifier.height(10.dp))
+        MetricBar(
+            label = "显卡",
+            value = buildString {
+                append(gpuUtil?.let { "$it%" } ?: "—")
+                if (gpuTemp != null) append(" · ${gpuTemp}°C")
+            },
+            fraction = (gpuUtil ?: 0) / 100f,
+            color = GlassColors.MintDeep,
+            sub = if (vramTotal > 0) "显存 ${gbText(vramUsed)} / ${gbText(vramTotal)}" else null,
+            subFraction = if (vramTotal > 0) vramUsed.toFloat() / vramTotal else null,
+            subColor = GlassColors.Cyan,
+        )
+        Spacer(Modifier.height(10.dp))
+        MetricBar(
+            label = "CPU",
+            value = cpu?.let { "${it.toInt()}%" } ?: "—",
+            fraction = (cpu?.toFloat() ?: 0f) / 100f,
+            color = GlassColors.Info,
+        )
+        Spacer(Modifier.height(10.dp))
+        MetricBar(
+            label = "内存",
+            value = ramPct?.let { "${it.toInt()}%" } ?: "—",
+            fraction = (ramPct?.toFloat() ?: 0f) / 100f,
+            color = GlassColors.Warn,
+            sub = if (ramTotal > 0) "${gbText(ramUsed)} / ${gbText(ramTotal)}" else null,
+            subFraction = if (ramTotal > 0) ramUsed.toFloat() / ramTotal else null,
+            subColor = GlassColors.Peach,
+        )
+
+        val disk = status.optJSONObject("disk")
+        val diskFree = disk?.optLong("free", 0) ?: 0
+        val diskTotal = disk?.optLong("total", 0) ?: 0
+        if (diskTotal > 0) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "磁盘剩余 ${gbText(diskFree)} / ${gbText(diskTotal)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkSoft,
+            )
+        }
+        val queue = status.optJSONObject("queue")
+        if (queue != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "队列：运行 ${queue.optInt("running")} · 排队 ${queue.optInt("pending")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkSoft,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MetricBar(
+    label: String,
+    value: String,
+    fraction: Float,
+    color: Color,
+    sub: String? = null,
+    subFraction: Float? = null,
+    subColor: Color = GlassColors.Mint,
+) {
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft, modifier = Modifier.weight(1f))
+            Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(5.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(GlassColors.Mint.copy(alpha = 0.16f)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(color),
+            )
+        }
+        if (sub != null) {
+            Spacer(Modifier.height(5.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(sub, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft, modifier = Modifier.weight(1f))
+            }
+            if (subFraction != null) {
+                Spacer(Modifier.height(4.dp))
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(GlassColors.Cyan.copy(alpha = 0.14f)),
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth(subFraction.coerceIn(0f, 1f))
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(subColor),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun gbText(bytes: Long): String {
+    if (bytes <= 0) return "—"
+    return String.format(java.util.Locale.US, "%.1f GB", bytes / 1073741824.0)
 }

@@ -78,6 +78,9 @@ object WorkbenchStore {
     var adminAt: Long = 0L
         private set
 
+    /** PC 运行状态（/api/status 原始 JSON，只在内存里，3 秒刷一次）。 */
+    var status: org.json.JSONObject? = null
+
     val templatesScroll = LazyListState()
     val galleryScroll = LazyGridState()
     val queueScroll = LazyListState()

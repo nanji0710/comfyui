@@ -8,6 +8,11 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,6 +25,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -48,6 +54,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -55,11 +63,16 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -1460,144 +1473,320 @@ private fun GalleryScreen(api: WorkbenchApi) {
     }
 
     viewer?.let { item ->
-        val image = item.image
-        val run = item.run
-        val key = favKey(image)
-        var busy by remember(key) { mutableStateOf(false) }
-        var note by remember(key) { mutableStateOf<String?>(null) }
+        GalleryViewer(
+            api = api,
+            items = remember(groups) { groups.flatMap { it.items } },
+            startIndex = remember(item) { groups.flatMap { it.items }.indexOf(item).coerceAtLeast(0) },
+            favorites = favorites,
+            onFavorites = { favorites = it },
+            onClose = { viewer = null },
+            toast = toast,
+        )
+    }
+}
 
-        GlassDialogSurface(onDismiss = { viewer = null }) {
+/* ───────────────────────── 看图器（滑动切换 / 双指缩放 / 提示词默认隐藏） ───────────────────────── */
+
+@Composable
+private fun GalleryViewer(
+    api: WorkbenchApi,
+    items: List<GalleryItem>,
+    startIndex: Int,
+    favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit,
+    onClose: () -> Unit,
+    toast: String?,
+) {
+    if (items.isEmpty()) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = startIndex.coerceIn(0, items.lastIndex),
+        pageCount = { items.size },
+    )
+    var showPrompt by remember { mutableStateOf(false) }
+    var note by remember { mutableStateOf<String?>(null) }
+    var zoomed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    val page = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val item = items[page]
+    val image = item.image
+    val run = item.run
+    val key = favKey(image)
+
+    // 翻页时重置缩放，否则会卡在放大状态不能滑
+    LaunchedEffect(page) {
+        zoomed = false
+        showPrompt = false
+        note = null
+    }
+
+    fun copyText(text: String, label: String) {
+        if (text.isBlank()) {
+            note = "这张图没有记录$label"
+        } else {
+            clipboard.setText(AnnotatedString(text))
+            note = "已复制$label"
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(GlassColors.PageTop, GlassColors.PageMid, GlassColors.PageBottom)
+                    )
+                ),
+        ) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-                AuthedImage(
-                    api = api,
-                    image = image,
-                    width = 1280,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(18.dp)),
-                )
-                Spacer(Modifier.height(10.dp))
+            // 顶部：关闭 / 序号 / 收藏 / 保存
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                GlassIconButton(GlassIcon.Close, onClick = onClose)
                 Text(
-                    run.templateName.ifBlank { "未命名工作流" } + " · " + formatTime(run.createdAt),
-                    style = MaterialTheme.typography.bodySmall,
+                    "${page + 1} / ${items.size}",
+                    style = MaterialTheme.typography.labelMedium,
                     color = GlassColors.InkSoft,
                 )
-                if (run.prompt.isNotBlank()) {
-                    Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.weight(1f))
+                GlassIconButton(
+                    GlassIcon.Heart,
+                    onClick = {
+                        scope.launch {
+                            val on = runCatching { api.toggleFavorite(image, key !in favorites) }.getOrDefault(false)
+                            onFavorites(if (on) favorites + key else favorites - key)
+                            note = if (on) "已收藏" else "已取消收藏"
+                        }
+                    },
+                    tint = if (key in favorites) GlassColors.Danger else GlassColors.InkSoft,
+                )
+                GlassIconButton(
+                    GlassIcon.Download,
+                    onClick = {
+                        scope.launch {
+                            try {
+                                val bytes = api.download(image)
+                                saveImageToGallery(context, bytes, image.filename)
+                                note = "已保存到相册"
+                            } catch (e: Exception) {
+                                note = "保存失败：${e.message}"
+                            }
+                        }
+                    },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+
+            // 图片：左右滑动切换；双指放大；放大时禁止翻页
+            androidx.compose.foundation.pager.HorizontalPager(
+                state = pagerState,
+                userScrollEnabled = !zoomed,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                pageSpacing = 12.dp,
+            ) { index ->
+                ZoomableImage(
+                    api = api,
+                    image = items[index].image,
+                    onScaleChanged = { scale -> zoomed = scale > 1.01f },
+                )
+            }
+
+            Spacer(Modifier.height(8.dp))
+            Text(
+                run.templateName.ifBlank { "未命名工作流" } + " · " + formatTime(run.createdAt),
+                style = MaterialTheme.typography.bodySmall,
+                color = GlassColors.InkSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+
+            Spacer(Modifier.height(8.dp))
+            // 提示词默认隐藏：一个开关 + 两个复制按钮
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                GlassChip(
+                    if (showPrompt) "隐藏提示词" else "显示提示词",
+                    selected = showPrompt,
+                    onClick = { showPrompt = !showPrompt },
+                )
+                GlassChip("复制正向", selected = false, onClick = { copyText(run.prompt, "正向提示词") })
+                GlassChip("复制反向", selected = false, onClick = { copyText(run.negative, "反向提示词") })
+            }
+
+            if (showPrompt) {
+                Spacer(Modifier.height(8.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 168.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
                     SelectionContainer {
                         Text(
-                            run.prompt,
+                            if (run.prompt.isBlank()) "（没有正向提示词）" else run.prompt,
                             style = MaterialTheme.typography.bodyMedium,
                             color = GlassColors.Ink,
-                            maxLines = 4,
-                            overflow = TextOverflow.Ellipsis,
                         )
                     }
-                } else {
-                    Spacer(Modifier.height(8.dp))
-                    Text("这张图没记录提示词", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
-                }
-                if (run.negative.isNotBlank()) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        "负面：${run.negative}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.InkSoft,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    GlassButton(
-                        onClick = {
-                            scope.launch {
-                                val on = runCatching { api.toggleFavorite(image, key !in favorites) }.getOrDefault(false)
-                                favorites = if (on) favorites + key else favorites - key
-                                note = if (on) "已收藏" else "已取消收藏"
-                            }
-                        },
-                    ) {
-                        GlassIconView(
-                            GlassIcon.Heart,
-                            Modifier.size(15.dp),
-                            tint = if (key in favorites) GlassColors.Danger else GlassColors.InkSoft,
-                            filled = key in favorites,
-                        )
-                        Spacer(Modifier.width(6.dp))
+                    if (run.negative.isNotBlank()) {
+                        Spacer(Modifier.height(6.dp))
                         Text(
-                            if (key in favorites) "已收藏" else "收藏",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = GlassColors.Ink,
+                            "负面：${run.negative}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.InkSoft,
                         )
                     }
-                    GlassButton(
-                        onClick = {
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassButton(
+                    onClick = {
+                        if (!busy && run.templateId.isNotBlank()) {
+                            busy = true
+                            note = null
                             scope.launch {
                                 try {
-                                    val bytes = api.download(image)
-                                    saveImageToGallery(context, bytes, image.filename)
-                                    note = "已保存到相册"
+                                    api.generate(run.templateId, run.params, 1)
+                                    note = "已按这条提示词提交 1 张，去「队列」看进度"
                                 } catch (e: Exception) {
-                                    note = "保存失败：${e.message}"
+                                    note = "提交失败：${e.message}"
+                                } finally {
+                                    busy = false
                                 }
                             }
-                        },
-                    ) {
-                        GlassIconView(GlassIcon.Download, Modifier.size(15.dp), tint = GlassColors.InkSoft)
-                        Spacer(Modifier.width(6.dp))
-                        Text("保存到相册", style = MaterialTheme.typography.labelLarge, color = GlassColors.Ink)
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                    GlassButton(
-                        onClick = {
-                            if (!busy && run.templateId.isNotBlank()) {
-                                busy = true
-                                note = null
-                                scope.launch {
-                                    try {
-                                        api.generate(run.templateId, run.params, 1)
-                                        note = "已按这条提示词提交 1 张，去「队列」看进度"
-                                    } catch (e: Exception) {
-                                        note = "提交失败：${e.message}"
-                                    } finally {
-                                        busy = false
-                                    }
-                                }
-                            }
-                        },
-                        enabled = !busy && run.templateId.isNotBlank(),
-                        filled = true,
-                    ) {
-                        GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            if (busy) "提交中…" else "按这条再来一张",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                    Spacer(Modifier.weight(1f))
-                    GlassButton(onClick = { viewer = null }) {
-                        Text("关闭", style = MaterialTheme.typography.labelLarge, color = GlassColors.InkSoft)
-                    }
-                }
-                (note ?: toast)?.let {
-                    Spacer(Modifier.height(6.dp))
+                        }
+                    },
+                    enabled = !busy && run.templateId.isNotBlank(),
+                    filled = true,
+                ) {
+                    GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
                     Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (it.contains("失败") || it.contains("连不上")) GlassColors.Danger else GlassColors.Ok,
+                        if (busy) "提交中…" else "按这条再来一张",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        style = MaterialTheme.typography.labelLarge,
                     )
                 }
             }
+
+            (note ?: toast)?.let {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (it.contains("失败") || it.contains("连不上")) GlassColors.Danger else GlassColors.Ok,
+                )
+            }
+            }
         }
+    }
+}
+
+/** 可双指缩放/拖动、双击复位的图片（缩放时不翻页）。 */
+@Composable
+private fun ZoomableImage(
+    api: WorkbenchApi,
+    image: ImageRef,
+    onScaleChanged: (Float) -> Unit,
+) {
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val zoomState by rememberUpdatedState(scale)
+    val offsetState by rememberUpdatedState(offset)
+    LaunchedEffect(scale) { onScaleChanged(scale) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { boxSize = it }
+            .pointerInput(image) {
+                // 只有「双指」或「已放大后的单指拖动」才消费事件：
+                // 未放大时的单指左右滑要留给 Pager 翻页。
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val newScale = (zoomState * zoomChange).coerceIn(1f, 5f)
+                                val maxX = (boxSize.width * (newScale - 1f)) / 2f
+                                val maxY = (boxSize.height * (newScale - 1f)) / 2f
+                                val newOffset = if (newScale <= 1.001f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        (offsetState.x + panChange.x).coerceIn(-maxX, maxX),
+                                        (offsetState.y + panChange.y).coerceIn(-maxY, maxY),
+                                    )
+                                }
+                                scale = newScale
+                                offset = newOffset
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (zoomState > 1.01f) {
+                            val panChange = event.calculatePan()
+                            if (panChange != Offset.Zero) {
+                                val maxX = (boxSize.width * (zoomState - 1f)) / 2f
+                                val maxY = (boxSize.height * (zoomState - 1f)) / 2f
+                                offset = Offset(
+                                    (offsetState.x + panChange.x).coerceIn(-maxX, maxX),
+                                    (offsetState.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .pointerInput(image) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (zoomState > 1.01f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        AuthedImage(
+            api = api,
+            image = image,
+            width = 1280,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+        )
     }
 }
 
