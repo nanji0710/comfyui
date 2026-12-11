@@ -2161,11 +2161,6 @@ private fun SettingsScreen(
             )
         }
         Spacer(Modifier.height(24.dp))
-        Text(
-            "工作台 App ${com.nanji.comfyworkbench.BuildConfig.VERSION_NAME} · 仅自己使用，访客请用公网链接",
-            style = MaterialTheme.typography.bodySmall,
-            color = GlassColors.InkSoft,
-        )
 
         Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -24,7 +24,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="工作台"
+        android:label="像素光束"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
