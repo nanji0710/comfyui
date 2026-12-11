@@ -34,7 +34,7 @@ const state = {
   activeRunId: null,
 };
 
-const PARAM_ORDER = { image: 0, text: 1 };
+const PARAM_ORDER = { text: 0, image: 1 };
 
 function textRank(param) {
   const label = String(param.label || "");
