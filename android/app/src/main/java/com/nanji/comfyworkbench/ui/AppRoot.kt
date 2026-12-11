@@ -1713,6 +1713,7 @@ private fun GalleryViewer(
     var note by remember { mutableStateOf<String?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
     val page = pagerState.currentPage.coerceIn(0, items.lastIndex)
     val item = items[page]
     val image = item.image
@@ -1758,7 +1759,7 @@ private fun GalleryViewer(
                     .navigationBarsPadding()
                     .padding(horizontal = 14.dp, vertical = 10.dp),
             ) {
-            // 顶部：关闭 / 序号 / 收藏 / 保存
+            // 顶部：关闭 / 序号（收藏、下载、删除放到下面的大按钮，避免小图标点不中）
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 GlassIconButton(GlassIcon.Close, onClick = onClose)
                 Text(
@@ -1767,36 +1768,6 @@ private fun GalleryViewer(
                     color = GlassColors.InkSoft,
                 )
                 Spacer(Modifier.weight(1f))
-                GlassIconButton(
-                    GlassIcon.Heart,
-                    onClick = {
-                        scope.launch {
-                            val on = runCatching { api.toggleFavorite(image, key !in favorites) }.getOrDefault(false)
-                            onFavorites(if (on) favorites + key else favorites - key)
-                            note = if (on) "已收藏" else "已取消收藏"
-                        }
-                    },
-                    tint = if (key in favorites) GlassColors.Danger else GlassColors.InkSoft,
-                )
-                GlassIconButton(
-                    GlassIcon.Download,
-                    onClick = {
-                        scope.launch {
-                            try {
-                                val bytes = api.download(image)
-                                saveImageToGallery(context, bytes, image.filename)
-                                note = "已保存到相册"
-                            } catch (e: Exception) {
-                                note = "保存失败：${e.message}"
-                            }
-                        }
-                    },
-                )
-                GlassIconButton(
-                    GlassIcon.Trash,
-                    onClick = { onDelete(image) },
-                    tint = GlassColors.Danger,
-                )
             }
 
             Spacer(Modifier.height(8.dp))
@@ -1860,6 +1831,86 @@ private fun GalleryViewer(
                         )
                     }
                 }
+            }
+
+            Spacer(Modifier.height(10.dp))
+            // 收藏 / 下载 / 删除：改成带头文字的大按钮，点完立刻有 Toast + 状态文字
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                GlassButton(
+                    onClick = {
+                        val want = key !in favorites
+                        val prev = favorites
+                        // 先乐观更新，网络失败再回滚
+                        onFavorites(if (want) favorites + key else favorites - key)
+                        note = if (want) "已收藏" else "已取消收藏"
+                        scope.launch {
+                            runCatching { api.toggleFavorite(image, want) }
+                                .onSuccess { on ->
+                                    // 用操作前的快照算，别用可能已经乐观更新的 favorites
+                                    onFavorites(if (on) prev + key else prev - key)
+                                    note = if (on) "已收藏" else "已取消收藏"
+                                    android.widget.Toast.makeText(context, note, android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { e ->
+                                    onFavorites(prev)
+                                    note = "收藏失败：${e.message}"
+                                    android.widget.Toast.makeText(context, note, android.widget.Toast.LENGTH_LONG).show()
+                                }
+                        }
+                    },
+                    filled = key in favorites,
+                ) {
+                    GlassIconView(
+                        GlassIcon.Heart,
+                        Modifier.size(15.dp),
+                        tint = if (key in favorites) Color.White else GlassColors.Danger,
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (key in favorites) "已收藏" else "收藏",
+                        color = if (key in favorites) Color.White else GlassColors.Ink,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                GlassButton(
+                    onClick = {
+                        if (downloading) return@GlassButton
+                        downloading = true
+                        note = "下载中…"
+                        scope.launch {
+                            try {
+                                val bytes = api.download(image)
+                                saveImageToGallery(context, bytes, image.filename)
+                                note = "已保存到相册"
+                                android.widget.Toast
+                                    .makeText(context, "已保存到相册", android.widget.Toast.LENGTH_SHORT)
+                                    .show()
+                            } catch (e: Exception) {
+                                note = "保存失败：${e.message}"
+                                android.widget.Toast
+                                    .makeText(context, note, android.widget.Toast.LENGTH_LONG)
+                                    .show()
+                            } finally {
+                                downloading = false
+                            }
+                        }
+                    },
+                    enabled = !downloading,
+                ) {
+                    GlassIconView(GlassIcon.Download, Modifier.size(15.dp), tint = GlassColors.InkSoft)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        if (downloading) "下载中…" else "下载",
+                        color = GlassColors.Ink,
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                GlassIconButton(
+                    GlassIcon.Trash,
+                    onClick = { onDelete(image) },
+                    tint = GlassColors.Danger,
+                )
             }
 
             Spacer(Modifier.height(10.dp))
@@ -2246,4 +2297,6 @@ private fun dayLabel(ts: Double): String {
 }
 
 private fun favKey(image: ImageRef): String =
-    "${image.type.ifBlank { "output" }}/${image.subfolder}/${image.filename}"
+    // 服务端会把 Windows 的 image\2026-12-11 归一成 image/2026-12-11，
+    // 这里必须同样归一，否则收藏状态永远对不上
+    "${image.type.ifBlank { "output" }}/${image.subfolder.replace("\\", "/")}/${image.filename}"
