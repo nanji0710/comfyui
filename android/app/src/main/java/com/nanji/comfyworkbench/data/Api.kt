@@ -125,6 +125,16 @@ data class RemoteInfo(
 
 class ApiException(message: String, val code: Int = 0) : IOException(message)
 
+/**
+ * 老版本缓存里没有 `random` 字段（升级前存的 TemplateDetail），
+ * 这时按 key / input 名字兜底判断：种子类参数必须默认随机，否则一批 4 张会全命中缓存。
+ */
+internal fun inferParamRandom(obj: JSONObject, key: String, input: String): Boolean {
+    if (!obj.isNull("random")) return obj.optBoolean("random")
+    val name = "${key.substringAfterLast('.')} $input".lowercase()
+    return name.contains("seed")
+}
+
 class WorkbenchApi(private val settings: Settings) {
 
     private fun base(): String = Endpoints.activeBase(settings).trimEnd('/')
@@ -219,7 +229,7 @@ class WorkbenchApi(private val settings: Settings) {
                 options = options,
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
-                random = p.optBoolean("random"),
+                random = inferParamRandom(p, p.optString("key"), p.optString("input")),
             )
         }
         TemplateDetail(
@@ -230,11 +240,18 @@ class WorkbenchApi(private val settings: Settings) {
         )
     }
 
-    suspend fun generate(templateId: String, params: Map<String, Any?>, batch: Int): String =
+    suspend fun generate(
+        templateId: String,
+        params: Map<String, Any?>,
+        batch: Int,
+        varySeed: Boolean = false,
+    ): String =
         withContext(Dispatchers.IO) {
             val body = JSONObject().apply {
                 put("template_id", templateId)
                 put("batch", batch)
+                // 「按这条再来一张」用它强制换种子，否则 ComfyUI 会直接命中缓存返回同一张
+                put("vary_seed", varySeed)
                 put("params", JSONObject(params.mapValues { it.value ?: "" }))
             }
             call("/workbench/api/generate", "POST", body.toString()).optString("run_id")

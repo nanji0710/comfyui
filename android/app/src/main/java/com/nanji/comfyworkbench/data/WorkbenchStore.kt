@@ -34,7 +34,7 @@ object WorkbenchStore {
     const val TTL_ADMIN = 15_000L
     const val TTL_PROMPTS = 60_000L
 
-    private const val PREFS = "wb_cache_v2"
+    private const val PREFS = "wb_cache_v3"
     private const val KEY_SERVER = "server"
     private var prefs: SharedPreferences? = null
 
@@ -478,7 +478,7 @@ object WorkbenchStore {
                 options = p.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
-                random = p.optBoolean("random"),
+                random = inferParamRandom(p, p.optString("key"), p.optString("input")),
             )
         }
         return TemplateDetail(
