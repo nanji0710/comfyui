@@ -478,6 +478,7 @@ object WorkbenchStore {
                 options = p.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
+                random = p.optBoolean("random"),
             )
         }
         return TemplateDetail(
