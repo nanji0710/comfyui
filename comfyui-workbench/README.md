@@ -1,4 +1,4 @@
-# ComfyUI Workbench（自用版）
+﻿# ComfyUI Workbench（自用版）
 
 把 ComfyUI 工作流降维成一张手机表单：只显示你勾选的几个参数，打开就能填、就能出图。
 
@@ -25,7 +25,7 @@
 
 - 电脑：`comfyui-host`，固定 IP **`100.x.y.z`**
 - 手机地址：**`http://100.x.y.z:8189/workbench`**
-- 访问口令：**不在仓库里**，见 `ComfyUI/user/workbench/config.json` 的 `token`（2026-12-11 已轮换，旧口令作废）
+- 访问口令：见 `ComfyUI/user/workbench/config.json` 的 `token`（2026-12-12 按要求固定为原口令；仓库文档不写明文）
 
 手机使用步骤：
 
