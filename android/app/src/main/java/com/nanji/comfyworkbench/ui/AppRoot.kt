@@ -2306,7 +2306,8 @@ private fun GalleryViewer(
                             note = null
                             scope.launch {
                                 try {
-                                    api.generate(run.templateId, run.params, 1)
+                                    // 去掉种子 + vary_seed：否则「再来一张」会命中 ComfyUI 缓存，返回同一张
+                                    api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
                                     note = "已按这条提示词提交 1 张，去「队列」看进度"
                                 } catch (e: Exception) {
                                     note = "提交失败：${e.message}"
@@ -2711,6 +2712,10 @@ private fun dayLabel(ts: Double): String {
     if (ts <= 0) return "未知日期"
     return DayFormat.format(Date((ts * 1000).toLong()))
 }
+
+/** 去掉种子类参数：交给服务端重新随机（「再来一张」必须这样，否则命中缓存返回同一张）。 */
+private fun Map<String, Any?>.withoutSeeds(): Map<String, Any?> =
+    filterKeys { key -> !key.substringAfterLast('.').lowercase().contains("seed") }
 
 private fun favKey(image: ImageRef): String =
     // 服务端会把 Windows 的 image\2026-12-11 归一成 image/2026-12-11，
