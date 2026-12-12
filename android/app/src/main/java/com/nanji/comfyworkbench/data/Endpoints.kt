@@ -52,6 +52,11 @@ object Endpoints {
     var lanPairPending: Boolean = false
         private set
 
+    /** 局域网探测返回 401：多半是 App 里存的访问口令和电脑上的不一致。 */
+    @Volatile
+    var lanAuthRequired: Boolean = false
+        private set
+
     private val mutex = Mutex()
 
     /** 线路选好之前，页面里的第一次请求先等一下（最多 1.5s），避免先打到慢线路上。 */
@@ -142,8 +147,16 @@ object Endpoints {
             if (wifi && lanResult?.probe == null && lanResult?.code == 403 && lanResult.url.isNotBlank()) {
                 pairLan(lanResult.url, settings)
                 lanPairPending = true
+                lanAuthRequired = false
             } else if (lanResult?.probe != null) {
                 lanPairPending = false
+                lanAuthRequired = false
+            } else if (wifi && lanResult?.code == 401) {
+                // 局域网要口令，但 App 里存的不对（比如电脑上换了口令）：
+                // 不静默回退，首页会提示去设置里更新口令
+                lanAuthRequired = true
+            } else {
+                lanAuthRequired = false
             }
             lastLanProbeOk = lanResult?.probe != null
 
