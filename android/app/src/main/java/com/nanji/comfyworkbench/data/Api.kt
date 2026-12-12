@@ -30,6 +30,8 @@ data class ParamSpec(
     val options: List<String>,
     val multiline: Boolean,
     val integer: Boolean,
+    /** 种子类参数：每次生成应该换一个随机值（manifest 里的 random） */
+    val random: Boolean = false,
 )
 
 data class TemplateDetail(
@@ -217,6 +219,7 @@ class WorkbenchApi(private val settings: Settings) {
                 options = options,
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
+                random = p.optBoolean("random"),
             )
         }
         TemplateDetail(

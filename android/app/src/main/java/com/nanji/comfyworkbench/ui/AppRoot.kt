@@ -150,6 +150,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var autoTailscale by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
     var routeBase by remember { mutableStateOf(Endpoints.activeBase(settings)) }
+    // 局域网设备还没在电脑上批准（App 会自动建一条待批准记录）
+    var lanPending by remember { mutableStateOf(Endpoints.lanPairPending) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -159,9 +161,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         // 选线路：同一 Wi-Fi 走局域网（几毫秒），否则走 Tailscale 固定 IP
         runCatching { Endpoints.resolve(context, settings) }
         routeBase = Endpoints.activeBase(settings)
-        // 服务器填的是 Tailscale 固定地址（100.64/10 或 *.ts.net）而手机端 VPN 还没连上：
-        // 安卓不允许第三方 App 直接开别人的 VPN，只能先把 Tailscale 拉到前台，等它自己连上。
-        if (Tailscale.isTailscaleAddress(settings.baseUrl) && !Tailscale.isVpnActive(context)) {
+        lanPending = Endpoints.lanPairPending
+        // 只有「实际走的线路」还是 Tailscale 固定地址时才需要拉起 VPN；
+        // 已经切到局域网时不要打开 Tailscale（否则同一 Wi-Fi 下也会被拽进 VPN）。
+        if (Tailscale.isTailscaleAddress(routeBase) && !Tailscale.isVpnActive(context)) {
             booting = "正在唤起 Tailscale…"
             autoTailscale = Tailscale.isInstalled(context) && Tailscale.open(context)
             if (!autoTailscale) booting = null
@@ -190,8 +193,11 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 }
                 .onFailure {
                     pairGate = true
-                    // 像是网络不通（不是 401）且装了 Tailscale：顺手把 Tailscale 拉起来
-                    if (!autoTailscale && (it as? ApiException)?.code != 401 && Tailscale.isInstalled(context)) {
+                    // 像是网络不通（不是 401）且当前线路是 Tailscale、也装了 Tailscale：顺手拉起来
+                    val route = Endpoints.activeBase(settings)
+                    if (!autoTailscale && (it as? ApiException)?.code != 401 &&
+                        Tailscale.isTailscaleAddress(route) && Tailscale.isInstalled(context)
+                    ) {
                         autoTailscale = Tailscale.open(context)
                     }
                 }
@@ -225,6 +231,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 scope.launch {
                     runCatching { Endpoints.resolve(context, settings) }
                     routeBase = Endpoints.activeBase(settings)
+                    lanPending = Endpoints.lanPairPending
                 }
             }
         }
@@ -321,6 +328,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         serverLabel = routeBase,
                         isAdmin = isAdmin,
+                        lanPending = lanPending,
                         onOpen = openTemplate,
                         onNeedPair = { pairGate = true },
                     )
@@ -702,6 +710,7 @@ private fun TemplatesScreen(
     api: WorkbenchApi,
     serverLabel: String,
     isAdmin: Boolean,
+    lanPending: Boolean,
     onOpen: (String) -> Unit,
     onNeedPair: () -> Unit,
 ) {
@@ -793,6 +802,7 @@ private fun TemplatesScreen(
                     count = list.size,
                     loading = loading,
                     updatedAt = updatedAt,
+                    lanPending = lanPending,
                     onRefresh = { if (!loading) reload += 1 },
                 )
             }
@@ -813,6 +823,7 @@ private fun StatusStrip(
     count: Int,
     loading: Boolean,
     updatedAt: Long,
+    lanPending: Boolean,
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -838,6 +849,13 @@ private fun StatusStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (lanPending) {
+                Text(
+                    "局域网待批准 · 去电脑「设备授权」点允许（之后同一 Wi-Fi 自动走局域网）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GlassColors.Warn,
+                )
+            }
         }
         RefreshChip(loading, onRefresh)
     }
@@ -888,6 +906,8 @@ private fun WorkflowCard(tpl: TemplateInfo, onClick: () -> Unit) {
 @Composable
 private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAdmin: Boolean) {
     val values = remember(template.id) { mutableStateMapOf<String, Any?>() }
+    // 种子类参数默认「每次随机」：不提交这个键，服务端会在每一批里重新随机（否则 4 张会命中缓存变成同一张）
+    val randomSeeds = remember(template.id) { mutableStateMapOf<String, Boolean>() }
     // 重新进入同一个模板：上次提交的 run 如果还在跑，就直接恢复轮询、继续显示进度
     val restored = remember(template.id) { WorkbenchStore.activeRun(template.id) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -949,7 +969,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                         templateName = template.name,
                         runId = id,
                         status = info.status,
-                        imageCount = info.items.sumOf { it.images.size },
+                        imageCount = info.items.flatMap { it.images }.distinctBy { favKey(it) }.size,
                         elapsedMs = System.currentTimeMillis() - startedAt,
                         error = info.items.firstOrNull { !it.error.isNullOrBlank() }?.error,
                     )
@@ -973,6 +993,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
 
     LaunchedEffect(template.id) {
         template.params.forEach { spec ->
+            if (spec.random) randomSeeds[spec.key] = true
             values[spec.key] = when (spec.type) {
                 "number" -> spec.default ?: 0
                 "bool" -> spec.default ?: false
@@ -1220,7 +1241,17 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                             Spacer(Modifier.height(10.dp))
                             extras.forEachIndexed { index, spec ->
                                 if (index > 0) Spacer(Modifier.height(12.dp))
-                                ParamField(api, context, spec, values[spec.key], isAdmin) { values[spec.key] = it }
+                                ParamField(
+                                    api = api,
+                                    context = context,
+                                    spec = spec,
+                                    value = values[spec.key],
+                                    isAdmin = isAdmin,
+                                    seedRandom = if (spec.random) randomSeeds[spec.key] ?: true else null,
+                                    onToggleSeedRandom = {
+                                        randomSeeds[spec.key] = !(randomSeeds[spec.key] ?: true)
+                                    },
+                                ) { values[spec.key] = it }
                             }
                         }
                     }
@@ -1286,7 +1317,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
 
                 run?.let { info ->
                     item {
-                        val images = info.items.flatMap { it.images }
+                        // 同一张图可能被多个 batch 引用（种子没变时 ComfyUI 命中缓存），展示时去重
+                        val images = info.items.flatMap { it.images }.distinctBy { favKey(it) }
                         GlassCard(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
@@ -1365,7 +1397,7 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                             val startedAt = System.currentTimeMillis()
                             try {
                                 // 数值参数提交前转成真正的 Int/Double（越界夹取），不再全传字符串
-                                val id = api.generate(template.id, submitValues(template, values), batch)
+                                val id = api.generate(template.id, submitValues(template, values, randomSeeds), batch)
                                 currentRunId = id
                                 // 先落盘再轮询：页面被销毁 / App 被杀，下次进来还能接着看
                                 WorkbenchStore.saveActiveRun(id, template.id, startedAt)
@@ -1480,16 +1512,25 @@ private fun coerceNumberForSubmit(spec: ParamSpec, raw: Any?): Any? {
 }
 
 /** 生成提交用：把表单里的字符串值转成服务端期望的类型（数字 Int/Double、布尔、字符串）。 */
-private fun submitValues(template: TemplateDetail, values: Map<String, Any?>): Map<String, Any?> =
-    template.params.associate { spec ->
-        spec.key to when (spec.type) {
+private fun submitValues(
+    template: TemplateDetail,
+    values: Map<String, Any?>,
+    randomSeeds: Map<String, Boolean>,
+): Map<String, Any?> = buildMap {
+    template.params.forEach { spec ->
+        // 「每次随机」的种子直接不提交：服务端 _apply_params 会对每一批重新取随机数，
+        // 这样 4 张才会是 4 个不同的种子（提交固定种子会被 ComfyUI 缓存命中，变成同一张图）
+        if (spec.random && (randomSeeds[spec.key] ?: true)) return@forEach
+        val converted = when (spec.type) {
             "number" -> coerceNumberForSubmit(spec, values[spec.key])
             "bool" -> values[spec.key] as? Boolean ?: false
             "select" -> (values[spec.key] as? String)?.takeIf { it.isNotBlank() }
                 ?: spec.options.firstOrNull().orEmpty()
             else -> values[spec.key]?.toString().orEmpty()
         }
+        put(spec.key, converted)
     }
+}
 
 /** 下拉类参数：选项少的用胶囊，选项多的（K 采样器等）收成一行，点开底部面板选。 */
 @Composable
@@ -1575,6 +1616,9 @@ private fun ParamField(
     spec: ParamSpec,
     value: Any?,
     isAdmin: Boolean,
+    /** 种子类参数：null = 这个参数不是种子；true/false = 当前是否「每次随机」 */
+    seedRandom: Boolean? = null,
+    onToggleSeedRandom: (() -> Unit)? = null,
     onChange: (Any?) -> Unit,
 ) {
     when (spec.type) {
@@ -1625,18 +1669,46 @@ private fun ParamField(
             }
         }
 
-        "number" -> GlassTextField(
-            enabled = isAdmin,
-            // 按 integer / step 规整显示：1024.0 不会显示成 1024.0，1.6 也不会被改成别的值
-            value = formatNumberValue(value, spec.integer),
-            onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
-            label = spec.label,
-            singleLine = true,
-            keyboardOptions = KeyboardOptions(
-                keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
-            ),
-            modifier = Modifier.fillMaxWidth(),
-        )
+        "number" -> {
+            if (spec.random && seedRandom != null) {
+                // 种子：默认随机（不提交），切到固定后才把输入框里的值发给服务端
+                val random = seedRandom
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    GlassTextField(
+                        enabled = isAdmin && !random,
+                        value = if (random) "" else formatNumberValue(value, spec.integer),
+                        onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
+                        label = spec.label,
+                        placeholder = if (random) "每次生成随机" else null,
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    GlassChip(
+                        label = if (random) "🎲 随机" else "固定",
+                        selected = random,
+                        role = Role.Switch,
+                        onClick = { onToggleSeedRandom?.invoke() },
+                    )
+                }
+            } else {
+                GlassTextField(
+                    enabled = isAdmin,
+                    // 按 integer / step 规整显示：1024.0 不会显示成 1024.0，1.6 也不会被改成别的值
+                    value = formatNumberValue(value, spec.integer),
+                    onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
+                    label = spec.label,
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        }
 
         "image" -> {
             var name by remember { mutableStateOf((value as? String).orEmpty()) }
@@ -1775,8 +1847,11 @@ private fun GalleryScreen(api: WorkbenchApi) {
     }
 
     // 后端返回的是 run，每个 run 可能多张图；先摊平成图片再分页，避免一页里某条 run 带十几张
+    // 同一张图被多个 batch 引用时（旧数据 / 缓存命中）只留一份
     val allItems = remember(runs) {
+        val seen = HashSet<String>()
         runs.orEmpty().flatMap { run -> run.images.map { GalleryItem(it, run) } }
+            .filter { seen.add(favKey(it.image)) }
     }
     val visibleItems = remember(allItems, visibleCount) { allItems.take(visibleCount) }
     val groups = remember(visibleItems) {

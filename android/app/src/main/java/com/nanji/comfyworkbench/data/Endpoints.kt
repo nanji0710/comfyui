@@ -47,6 +47,11 @@ object Endpoints {
     var lastLanProbeOk: Boolean = false
         private set
 
+    /** 局域网设备还没被电脑批准（App 已经自动建了待批准记录，等管理员点「允许」）。 */
+    @Volatile
+    var lanPairPending: Boolean = false
+        private set
+
     private val mutex = Mutex()
 
     /** 线路选好之前，页面里的第一次请求先等一下（最多 1.5s），避免先打到慢线路上。 */
@@ -108,12 +113,41 @@ object Endpoints {
             if (wifi && settings.lanUrl.isBlank()) {
                 discoverLan(settings)
             }
-            val candidates = buildList {
-                add(settings.baseUrl)
-                if (wifi && settings.lanUrl.isNotBlank()) add(settings.lanUrl)
-            }.distinct()
 
-            if (candidates.size == 1) {
+            suspend fun probeAll(): List<ProbeResult> {
+                val urls = buildList {
+                    add(settings.baseUrl)
+                    if (wifi && settings.lanUrl.isNotBlank()) add(settings.lanUrl)
+                }.distinct()
+                return coroutineScope {
+                    urls.map { url -> async { probe(url, settings) } }.map { it.await() }
+                }
+            }
+
+            var results = probeAll()
+            var lanResult = results.firstOrNull { it.url == settings.lanUrl }
+            // 存下来的局域网地址可能已经过期（换了 Wi-Fi / 路由器重新分配 IP）：
+            // 清掉重新问一次，否则会一直以为「局域网不通」而永远回退 Tailscale
+            if (wifi && lanResult?.probe == null && settings.lanUrl.isNotBlank()) {
+                settings.lanUrl = ""
+                discoverLan(settings)
+                if (settings.lanUrl.isNotBlank()) {
+                    results = probeAll()
+                    lanResult = results.firstOrNull { it.url == settings.lanUrl }
+                }
+            }
+
+            // 403 = 这台手机在局域网里还没被授权。主动建一条「待批准」记录：
+            // 电脑上点一次「允许」，之后同一 Wi-Fi 就走局域网（否则永远回退 Tailscale）。
+            if (wifi && lanResult?.probe == null && lanResult?.code == 403 && lanResult.url.isNotBlank()) {
+                pairLan(lanResult.url, settings)
+                lanPairPending = true
+            } else if (lanResult?.probe != null) {
+                lanPairPending = false
+            }
+            lastLanProbeOk = lanResult?.probe != null
+
+            if (results.size <= 1) {
                 val had = active != null
                 active = null
                 activeLatencyMs = -1
@@ -121,16 +155,8 @@ object Endpoints {
                 return@withLock had
             }
 
-            // 并发探测，取最快且可用的；但局域网身份和主地址身份不一致时留在主地址
-            val results = coroutineScope {
-                candidates.map { url ->
-                    async { url to probe(url, settings) }
-                }.map { it.await() }
-            }
-            val primaryProbe = results.firstOrNull { it.first == settings.baseUrl }?.second
-            val lanProbe = results.firstOrNull { it.first == settings.lanUrl }?.second
-            lastLanProbeOk = lanProbe != null
-
+            val primaryProbe = results.firstOrNull { it.url == settings.baseUrl }?.probe
+            val lanProbe = lanResult?.probe
             val chosenProbe: Pair<String, Probe>? = when {
                 lanProbe == null -> primaryProbe?.let { settings.baseUrl to it }
                 primaryProbe == null -> settings.lanUrl to lanProbe
@@ -174,21 +200,47 @@ object Endpoints {
 
     private data class Probe(val latency: Long, val admin: Boolean)
 
+    private data class ProbeResult(val url: String, val probe: Probe?, val code: Int)
+
+    /**
+     * 局域网还没授权时，主动调一次 `/api/pair` 建一条待批准记录（和浏览器首次打开一样），
+     * 顺便把服务端下发的 `wb_device` Cookie 存下来——否则这台手机永远拿不到局域网身份。
+     */
+    private fun pairLan(base: String, settings: Settings) {
+        runCatching {
+            val conn = connect("$base/workbench/api/pair", "POST", "{}", settings)
+            try {
+                if (conn.responseCode !in 200..299) return@runCatching
+                conn.headerFields.entries
+                    .filter { it.key?.equals("Set-Cookie", ignoreCase = true) == true }
+                    .flatMap { it.value.orEmpty() }
+                    .forEach { header ->
+                        Regex("wb_device=([0-9a-fA-F]{16})").find(header)?.let {
+                            settings.deviceCookie = it.groupValues[1]
+                        }
+                    }
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
     /** 探测一个地址：能拿到 200 才算可用，返回耗时 + 是否管理员（身份要和主地址一致才切）。 */
-    private fun probe(base: String, settings: Settings): Probe? {
+    private fun probe(base: String, settings: Settings): ProbeResult {
         val started = System.currentTimeMillis()
         val conn = runCatching { connect("$base/workbench/api/templates", "GET", null, settings) }.getOrNull()
-            ?: return null
+            ?: return ProbeResult(base, null, 0)
         return try {
-            if (conn.responseCode == 200) {
+            val code = conn.responseCode
+            if (code == 200) {
                 val text = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
                 val admin = runCatching { JSONObject(text).optBoolean("admin") }.getOrDefault(false)
-                Probe(System.currentTimeMillis() - started, admin)
+                ProbeResult(base, Probe(System.currentTimeMillis() - started, admin), code)
             } else {
-                null
+                ProbeResult(base, null, code)
             }
         } catch (e: IOException) {
-            null
+            ProbeResult(base, null, 0)
         } finally {
             conn.disconnect()
         }
