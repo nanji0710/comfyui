@@ -1135,6 +1135,47 @@ def _coerce(spec: dict, value: Any) -> Any:
     return str(value)
 
 
+def _is_default_value(spec: dict, raw: Any) -> bool:
+    """客户端把模板默认值原样回传时，当成「用户没动过这个参数」。"""
+    default = spec.get("default")
+    if default is None or raw is None:
+        return False
+    try:
+        return float(raw) == float(default)
+    except (TypeError, ValueError):
+        return str(raw).strip() == str(default).strip()
+
+
+def _values_for_item(
+    specs: list[dict], values: dict, used_seeds: set[int], vary_seed: bool = False
+) -> dict:
+    """算一批生成用的参数。
+
+    种子类参数在三种情况下重新随机：没填、回传的是模板默认值（老客户端就是原样回传）、
+    或者客户端明确要求换种子（「按这条再来一张」）。同一批里不重复，避免 ComfyUI 命中缓存
+    把同一张图返回给每一条 batch。
+    """
+    item = dict(values)
+    for spec in specs:
+        if not spec.get("random") or spec.get("type") != "number":
+            continue
+        key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
+        raw = item.get(key)
+        if not vary_seed and raw not in (None, "") and not _is_default_value(spec, raw):
+            continue
+        lo = int(spec.get("min") or 0)
+        hi = int(spec.get("max") or 2147483647)
+        lo, hi = min(lo, hi), max(lo, hi)
+        value = random.randint(lo, hi)
+        for _ in range(16):
+            if value not in used_seeds:
+                break
+            value = random.randint(lo, hi)
+        used_seeds.add(value)
+        item[key] = value
+    return item
+
+
 def _apply_params(prompt: dict, specs: list[dict], values: dict) -> dict:
     for spec in specs:
         key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
@@ -1272,7 +1313,7 @@ def _history_error(history: dict) -> str:
 _CANCEL_RUNS: set[str] = set()
 
 
-async def _run_batch(run_id: str, template: dict, values: dict, batch: int) -> None:
+async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary_seed: bool = False) -> None:
     base_prompt = json.loads(template["prompt_json"])
     specs = json.loads(template["manifest_json"]).get("params") or []
     items: list[dict] = [
@@ -1280,6 +1321,8 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int) -> N
         for i in range(batch)
     ]
     final_status = "error"
+    used_seeds: set[int] = set()
+    LOGGER.info("workbench: run %s batch=%s vary_seed=%s", run_id, batch, vary_seed)
 
     try:
         timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=120)
@@ -1288,9 +1331,16 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int) -> N
                 if run_id in _CANCEL_RUNS:
                     break
                 prompt = copy.deepcopy(base_prompt)
+                item_values = _values_for_item(specs, values, used_seeds, vary_seed)
                 try:
-                    _apply_params(prompt, specs, values)
+                    _apply_params(prompt, specs, item_values)
                     _sanitize_prompt(prompt)
+                    seed_keys = [key for key in item_values if "seed" in key.lower()]
+                    if seed_keys:
+                        LOGGER.info(
+                            "workbench: item %s/%s seeds=%s",
+                            i + 1, batch, {key: item_values[key] for key in seed_keys},
+                        )
                 except Exception as exc:  # noqa: BLE001 - 单条失败不应中断整批
                     items[i].update(status="error", error=str(exc))
                     _update_run(run_id, "running", items)
@@ -2464,7 +2514,9 @@ async def api_generate(request: web.Request) -> web.Response:
         addr=_request_addr(request),
         token_id=(token_row["id"] if token_row is not None else None),
     )
-    task = asyncio.create_task(_run_batch(run_id, dict(row), values, batch))
+    task = asyncio.create_task(
+        _run_batch(run_id, dict(row), values, batch, bool(data.get("vary_seed")))
+    )
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
     return web.json_response({"ok": True, "run_id": run_id, "batch": batch})

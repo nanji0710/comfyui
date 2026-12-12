@@ -224,6 +224,64 @@ def main():
     listed_run = next((row for row in listed.get("runs") or [] if row.get("id") == run_id), None)
     check("runs: image_count 按文件去重", (listed_run or {}).get("image_count") == 1, str((listed_run or {}).get("image_count")))
 
+    # ---- 老客户端会把模板默认种子原样回传：服务端必须自己换，否则 4 张还是同一张 ----
+    status, data = jcall(f"{BASE}/__submitted")
+    before = len(data.get("prompts") or [])
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 12345, "3.steps": 8}, "batch": 4},
+    )
+    run_id = data.get("run_id") or ""
+    for _ in range(40):
+        status, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    status, data = jcall(f"{BASE}/__submitted")
+    prompts = (data.get("prompts") or [])[before:]
+    seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
+    check("batch: 回传默认种子也会换", len(seeds) == 4 and len(set(seeds)) == 4, str(seeds))
+    check("batch: 换掉的种子不等于默认值", 12345 not in seeds, str(seeds))
+
+    # ---- 「按这条再来一张」：显式种子 + vary_seed 也要换 ----
+    status, data = jcall(f"{BASE}/__submitted")
+    before = len(data.get("prompts") or [])
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 777, "3.steps": 8}, "batch": 1, "vary_seed": True},
+    )
+    run_id = data.get("run_id") or ""
+    for _ in range(40):
+        status, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    status, data = jcall(f"{BASE}/__submitted")
+    prompts = (data.get("prompts") or [])[before:]
+    seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
+    check("again: vary_seed 换掉固定种子", len(seeds) == 1 and seeds[0] != 777, str(seeds))
+
+    # ---- 不传 vary_seed 的显式种子仍然尊重（固定种子要能复现） ----
+    status, data = jcall(f"{BASE}/__submitted")
+    before = len(data.get("prompts") or [])
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 777, "3.steps": 8}, "batch": 1},
+    )
+    run_id = data.get("run_id") or ""
+    for _ in range(40):
+        status, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    status, data = jcall(f"{BASE}/__submitted")
+    prompts = (data.get("prompts") or [])[before:]
+    seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
+    check("fixed: 显式种子保持不变", seeds == [777], str(seeds))
+
     status, _ = call(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": TOKEN})
     check("lan: 正确口令 200", status == 200, str(status))
     status, _ = jcall(
