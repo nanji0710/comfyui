@@ -150,8 +150,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var autoTailscale by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
     var routeBase by remember { mutableStateOf(Endpoints.activeBase(settings)) }
-    // 局域网设备还没在电脑上批准（App 会自动建一条待批准记录）
-    var lanPending by remember { mutableStateOf(Endpoints.lanPairPending) }
+    // 局域网为什么没走成：待批准 / 口令不对（不静默回退，给一句可操作的话）
+    var lanHint by remember { mutableStateOf<String?>(lanHintNow()) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -161,7 +161,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         // 选线路：同一 Wi-Fi 走局域网（几毫秒），否则走 Tailscale 固定 IP
         runCatching { Endpoints.resolve(context, settings) }
         routeBase = Endpoints.activeBase(settings)
-        lanPending = Endpoints.lanPairPending
+        lanHint = lanHintNow()
         // 只有「实际走的线路」还是 Tailscale 固定地址时才需要拉起 VPN；
         // 已经切到局域网时不要打开 Tailscale（否则同一 Wi-Fi 下也会被拽进 VPN）。
         if (Tailscale.isTailscaleAddress(routeBase) && !Tailscale.isVpnActive(context)) {
@@ -231,7 +231,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 scope.launch {
                     runCatching { Endpoints.resolve(context, settings) }
                     routeBase = Endpoints.activeBase(settings)
-                    lanPending = Endpoints.lanPairPending
+                    lanHint = lanHintNow()
                 }
             }
         }
@@ -328,7 +328,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         serverLabel = routeBase,
                         isAdmin = isAdmin,
-                        lanPending = lanPending,
+                        lanHint = lanHint,
                         onOpen = openTemplate,
                         onNeedPair = { pairGate = true },
                     )
@@ -705,12 +705,19 @@ private fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
     }
 }
 
+/** 局域网没走成时给一句能操作的话（没有就返回 null）。 */
+private fun lanHintNow(): String? = when {
+    Endpoints.lanPairPending -> "局域网待批准 · 去电脑「设备授权」点允许"
+    Endpoints.lanAuthRequired -> "局域网口令失效 · 去「设置」填当前访问口令"
+    else -> null
+}
+
 @Composable
 private fun TemplatesScreen(
     api: WorkbenchApi,
     serverLabel: String,
     isAdmin: Boolean,
-    lanPending: Boolean,
+    lanHint: String?,
     onOpen: (String) -> Unit,
     onNeedPair: () -> Unit,
 ) {
@@ -802,7 +809,7 @@ private fun TemplatesScreen(
                     count = list.size,
                     loading = loading,
                     updatedAt = updatedAt,
-                    lanPending = lanPending,
+                    lanHint = lanHint,
                     onRefresh = { if (!loading) reload += 1 },
                 )
             }
@@ -823,7 +830,7 @@ private fun StatusStrip(
     count: Int,
     loading: Boolean,
     updatedAt: Long,
-    lanPending: Boolean,
+    lanHint: String?,
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -849,9 +856,9 @@ private fun StatusStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (lanPending) {
+            if (lanHint != null) {
                 Text(
-                    "局域网待批准 · 去电脑「设备授权」点允许（之后同一 Wi-Fi 自动走局域网）",
+                    lanHint,
                     style = MaterialTheme.typography.labelSmall,
                     color = GlassColors.Warn,
                 )
