@@ -456,7 +456,7 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
     out = []
     for row in rows:
         items = json.loads(row["items_json"])
-        images = [img for item in items for img in item.get("images") or []]
+        images = _dedupe_images([img for item in items for img in item.get("images") or []])
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
@@ -3242,6 +3242,7 @@ async def api_gallery(request: web.Request) -> web.Response:
 
     runs: list[dict] = []
     manifests: dict[str, list[dict]] = {}
+    seen_images: set[str] = set()
     owner = _view_owner(request)
     where = ""
     where_params: tuple = ()
@@ -3286,9 +3287,12 @@ async def api_gallery(request: web.Request) -> web.Response:
             run_items = json.loads(row["items_json"])
         except ValueError:
             continue
-        images = [image for item in run_items for image in (item.get("images") or [])]
+        # 同一张图在多个 batch 里被引用时只算一次（缓存命中会产生这种记录）
+        images = _dedupe_images([image for item in run_items for image in (item.get("images") or [])])
+        images = [image for image in images if _fav_key(image) not in seen_images]
         if not images:
             continue
+        seen_images.update(_fav_key(image) for image in images)
         _attach_image_facts(images)
 
         try:
@@ -3334,6 +3338,25 @@ def _fav_key(image: dict) -> str:
     # 客户端可能传 image/2026-12-08；统一成 / 再比对，避免同图两个 key
     subfolder = (image.get("subfolder") or "").replace("\\", "/")
     return f"{image.get('type') or 'output'}/{subfolder}/{image.get('filename') or ''}"
+
+
+def _dedupe_images(images: list) -> list:
+    """同一张图被多次引用时只保留一份。
+
+    批量生成里如果种子没变，ComfyUI 会命中缓存把同一份输出返回给每一批，
+    items 里就会出现 4 条指向同一个文件的记录；图库/计数按「文件」算才对。
+    """
+    seen: set[str] = set()
+    out = []
+    for image in images:
+        if not isinstance(image, dict):
+            continue
+        key = _fav_key(image)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(image)
+    return out
 
 
 @routes.get("/workbench/api/favorites")
@@ -3540,7 +3563,8 @@ async def api_run(request: web.Request) -> web.Response:
         return _json_error("没有访问这个任务的权限", 403)
     items = json.loads(row["items_json"])
     for item in items:
-        _attach_image_facts(item.get("images") or [])
+        item["images"] = _dedupe_images(item.get("images") or [])
+        _attach_image_facts(item["images"])
     return web.json_response({
         "ok": True,
         "run": {

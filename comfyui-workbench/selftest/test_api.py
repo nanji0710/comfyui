@@ -83,6 +83,22 @@ def seed():
             None,
         ),
     )
+    # 批量生成的回归模板：种子参数（random=true）+ 一个普通数字
+    prompt = {"3": {"class_type": "KSampler", "inputs": {"seed": 12345, "steps": 8}}}
+    manifest = {
+        "version": 1,
+        "params": [
+            {"key": "3.seed", "node": "3", "input": "seed", "type": "number",
+             "label": "种子", "default": 12345, "min": 0, "max": 4294967295, "random": True},
+            {"key": "3.steps", "node": "3", "input": "steps", "type": "number",
+             "label": "步数", "default": 8, "min": 1, "max": 100},
+        ],
+    }
+    conn.execute(
+        "INSERT OR REPLACE INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)"
+        " VALUES('tpl1','zimage',?,?,?,?,?,?)",
+        (json.dumps(prompt), json.dumps(manifest), now - 100, now, "file:selftest", "x"),
+    )
     conn.execute(
         "INSERT OR REPLACE INTO devices(id,name,ua,status,created_at,is_admin) VALUES('dev-phone','TEST-DEVICE','','approved',?,1)",
         (now,),
@@ -173,6 +189,40 @@ def main():
     pre = data.get("pre_restore") or ""
     check("backup: 导入成功", status == 200 and data.get("ok"))
     check("backup: 生成导入前备份", os.path.isfile(pre), pre)
+
+    # ---- 批量生成：客户端不带种子时，每一批必须换种子（否则 ComfyUI 命中缓存 → 同一张图） ----
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.steps": 8}, "batch": 4},
+    )
+    run_id = data.get("run_id") or ""
+    check("batch: 提交成功", status == 200 and bool(run_id), str(data)[:120])
+    detail = {}
+    for _ in range(40):
+        status, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    run = detail.get("run") or {}
+    items = run.get("items") or []
+    check("batch: 4 条都完成", run.get("status") == "done" and len(items) == 4, f"{run.get('status')}/{len(items)}")
+    status, data = jcall(f"{BASE}/__submitted")
+    prompts = (data.get("prompts") or [])[-4:]
+    seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
+    check("batch: 4 次提交都有 seed", len(seeds) == 4 and all(seed is not None for seed in seeds), str(seeds))
+    check("batch: 4 个 seed 互不相同", len(set(seeds)) == 4, str(seeds))
+
+    status, gallery = jcall(f"{BASE}/workbench/api/gallery?limit=10")
+    batch_run = next((row for row in gallery.get("runs") or [] if row.get("id") == run_id), None)
+    check(
+        "gallery: 同一文件只出现一次",
+        batch_run is not None and len(batch_run.get("images") or []) == 1,
+        str(len((batch_run or {}).get("images") or [])),
+    )
+    status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
+    listed_run = next((row for row in listed.get("runs") or [] if row.get("id") == run_id), None)
+    check("runs: image_count 按文件去重", (listed_run or {}).get("image_count") == 1, str((listed_run or {}).get("image_count")))
 
     status, _ = call(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": TOKEN})
     check("lan: 正确口令 200", status == 200, str(status))
