@@ -108,6 +108,7 @@ object Endpoints {
     fun activeLabel(settings: Settings): String = when {
         active == null -> "Tailscale"
         active == settings.lanUrl -> "局域网"
+        active == settings.fallbackUrl.trimEnd('/') -> "公网兜底"
         else -> "自定义"
     }
 

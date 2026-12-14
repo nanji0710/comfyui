@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -362,6 +363,8 @@ fun GlassTextField(
     minLines: Int = 1,
     maxLines: Int = if (singleLine) 1 else 6,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    /** 密码框传 PasswordVisualTransformation()；普通输入保持默认 */
+    visualTransformation: VisualTransformation = VisualTransformation.None,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -390,6 +393,7 @@ fun GlassTextField(
                 textStyle = MaterialTheme.typography.bodyMedium.copy(color = GlassColors.Ink),
                 cursorBrush = SolidColor(GlassColors.MintDeep),
                 keyboardOptions = keyboardOptions,
+                visualTransformation = visualTransformation,
                 singleLine = singleLine,
                 minLines = if (singleLine) 1 else minLines,
                 maxLines = if (singleLine) 1 else maxLines.coerceAtLeast(if (singleLine) 1 else minLines),
