@@ -63,6 +63,19 @@ class Settings(context: Context) {
             prefs.edit().putString("fallback_url", value.trim().trimEnd('/')).apply()
         }
 
+    /** 上次登录用的用户名/密码：下次打开 App 预填在登录页里（只存在本机） */
+    var savedUsername: String
+        get() = prefs.getString("saved_username", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("saved_username", value.trim()).apply()
+        }
+
+    var savedPassword: String
+        get() = prefs.getString("saved_password", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("saved_password", value).apply()
+        }
+
     /** 线路选择：auto = 优先 Tailscale、慢/不通时自动切公网；fallback = 手动强制走公网兜底 */
     var routeMode: String
         get() = prefs.getString("route_mode", "auto").orEmpty()
