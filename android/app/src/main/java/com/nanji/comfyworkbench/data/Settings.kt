@@ -2,6 +2,8 @@ package com.nanji.comfyworkbench.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
 
 class Settings(context: Context) {
     private val prefs: SharedPreferences =
@@ -75,6 +77,44 @@ class Settings(context: Context) {
         set(value) {
             prefs.edit().putString("saved_password", value).apply()
         }
+
+    /** 本机登录过的账号（用户名 + 会话令牌 + 角色），用来在设置页里快捷切换 */
+    fun knownAccounts(): List<Triple<String, String, String>> {
+        val raw = prefs.getString("known_accounts", "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val user = o.optString("u")
+                val token = o.optString("t")
+                if (user.isBlank() || token.isBlank()) null else Triple(user, token, o.optString("r", "user"))
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun rememberAccount(username: String, token: String, role: String) {
+        if (username.isBlank() || token.isBlank()) return
+        val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) } +
+            Triple(username, token, role)
+        val arr = JSONArray()
+        list.forEach { (u, t, r) ->
+            arr.put(JSONObject().put("u", u).put("t", t).put("r", r))
+        }
+        prefs.edit().putString("known_accounts", arr.toString()).apply()
+    }
+
+    fun forgetAccount(username: String) {
+        val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) }
+        val arr = JSONArray()
+        list.forEach { (u, t, r) ->
+            arr.put(JSONObject().put("u", u).put("t", t).put("r", r))
+        }
+        prefs.edit().putString("known_accounts", arr.toString()).apply()
+    }
+
+    fun tokenFor(username: String): String? =
+        knownAccounts().firstOrNull { it.first.equals(username, ignoreCase = true) }?.second
 
     /** 线路选择：auto = 优先 Tailscale、慢/不通时自动切公网；fallback = 手动强制走公网兜底 */
     var routeMode: String

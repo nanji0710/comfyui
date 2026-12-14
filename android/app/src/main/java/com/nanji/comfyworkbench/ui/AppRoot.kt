@@ -376,11 +376,49 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             }
                         },
                         onLogout = {
+                            settings.forgetAccount(settings.savedUsername)
                             settings.sessionToken = ""
                             settings.savedPassword = ""
                             WorkbenchStore.clear()
                             showSettings = false
                             pairGate = true
+                        },
+                        onAddAccount = {
+                            // 去登录另一个账号，但保留已登录账号列表，方便之后快捷切回
+                            settings.savedPassword = ""
+                            showSettings = false
+                            pairGate = true
+                        },
+                        onSwitchAccount = { name ->
+                            val token = settings.tokenFor(name)
+                            showSettings = false
+                            if (token.isNullOrBlank()) {
+                                settings.savedUsername = name
+                                settings.savedPassword = ""
+                                settings.sessionToken = ""
+                                WorkbenchStore.clear()
+                                pairGate = true
+                            } else {
+                                settings.sessionToken = token
+                                settings.savedUsername = name
+                                settings.savedPassword = ""
+                                WorkbenchStore.clear()
+                                scope.launch {
+                                    val ok = runCatching { api.me() }
+                                        .onSuccess {
+                                            WorkbenchStore.saveMe(it)
+                                            isAdmin = it.admin
+                                        }
+                                        .isSuccess
+                                    if (!ok) {
+                                        // 会话过期：从列表里清掉，回登录页
+                                        settings.forgetAccount(name)
+                                        settings.sessionToken = ""
+                                        pairGate = true
+                                    }
+                                    routeBase = Endpoints.activeBase(settings)
+                                }
+                            }
                         },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
@@ -511,10 +549,15 @@ private fun LoginScreen(
                 settings.fallbackUrl = normalizeUrl(fallback)
                 Endpoints.fallback()
                 Endpoints.resolve(context, settings)
-                api.login(username.trim(), password)
-                // 记住这次登录用的账号密码，下次打开直接预填
+                val account = api.login(username.trim(), password)
+                // 记住这次登录用的账号密码，下次打开直接预填；同时记进「已登录账号」列表
                 settings.savedUsername = username.trim()
                 settings.savedPassword = password
+                settings.rememberAccount(
+                    username.trim(),
+                    settings.sessionToken,
+                    account?.optString("role") ?: "user",
+                )
                 WorkbenchStore.clear()
                 status = null
                 onDone()
@@ -597,16 +640,6 @@ private fun LoginScreen(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            if (settings.savedUsername.isNotBlank()) {
-                Spacer(Modifier.height(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    GlassChip("换个账号", false, onClick = {
-                        username = ""
-                        password = ""
-                        status = "输入另一个账号的用户名和密码"
-                    })
-                }
-            }
             Spacer(Modifier.height(18.dp))
             GlassButton(onClick = { submit() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 if (busy) {
@@ -1925,6 +1958,72 @@ private fun ParamField(
     }
 }
 
+
+/* ───────────────────────── 切换账号 ───────────────────────── */
+
+@Composable
+private fun SwitchAccountDialog(
+    accounts: List<Triple<String, String, String>>,
+    current: String,
+    onPick: (String) -> Unit,
+    onAdd: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassDialogSurface(onDismiss = onDismiss) {
+        Text(
+            "切换账号",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = GlassColors.Ink,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "点一下直接切过去，不用重新输密码",
+            style = MaterialTheme.typography.labelSmall,
+            color = GlassColors.InkFaint,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        accounts.forEach { (user, _, role) ->
+            val isCurrent = user.equals(current, ignoreCase = true)
+            GlassCard(
+                Modifier.fillMaxWidth(),
+                onClick = { if (!isCurrent) onPick(user) },
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            user,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium,
+                            color = GlassColors.Ink,
+                        )
+                        Text(
+                            if (role == "admin") "管理员" else "普通账号",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GlassColors.InkSoft,
+                        )
+                    }
+                    if (isCurrent) {
+                        Text(
+                            "当前",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = GlassColors.MintDeep,
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        Spacer(Modifier.height(4.dp))
+        GlassButton(onClick = onAdd, filled = true, modifier = Modifier.fillMaxWidth()) {
+            Text("登录其他账号", color = Color.White, fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
 /* ───────────────────────── 图库 ───────────────────────── */
 
 private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
@@ -2648,6 +2747,8 @@ private fun SettingsScreen(
     isAdmin: Boolean,
     onSave: (String) -> Unit,
     onLogout: () -> Unit,
+    onSwitchAccount: (String) -> Unit,
+    onAddAccount: () -> Unit,
 ) {
     var url by remember { mutableStateOf(initial) }
     var fallback by remember { mutableStateOf(settings.fallbackUrl) }
@@ -2660,6 +2761,7 @@ private fun SettingsScreen(
     var crashText by remember { mutableStateOf(CrashLog.lastCrash(context)) }
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var autoRoute by remember { mutableStateOf(settings.autoRoute) }
+    var showSwitch by remember { mutableStateOf(false) }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -2702,8 +2804,28 @@ private fun SettingsScreen(
                         color = GlassColors.InkSoft,
                     )
                 }
+                GlassChip("切换账号", false, onClick = {
+                    if (settings.knownAccounts().size > 1) showSwitch = true else onAddAccount()
+                })
+                Spacer(Modifier.width(8.dp))
                 GlassChip("退出登录", false, onClick = onLogout)
             }
+        }
+
+        if (showSwitch) {
+            SwitchAccountDialog(
+                accounts = settings.knownAccounts(),
+                current = settings.savedUsername,
+                onPick = { name ->
+                    showSwitch = false
+                    onSwitchAccount(name)
+                },
+                onAdd = {
+                    showSwitch = false
+                    onAddAccount()
+                },
+                onDismiss = { showSwitch = false },
+            )
         }
 
         GlassSectionLabel("服务器")
