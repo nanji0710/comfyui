@@ -1932,3 +1932,195 @@ if (document.readyState === "loading") {
 } else {
   init();
 }
+
+/* ───────────────────────── 账号（权限完全由账号决定） ───────────────────────── */
+
+const accState = { list: [] };
+
+function accTemplateText(account) {
+  if (account.role === "admin") return "全部（管理员）";
+  if (account.templates === null) return "全部工作流";
+  if (!account.templates.length) return "无";
+  return `${account.templates.length} 个工作流`;
+}
+
+function renderAccounts() {
+  const body = el("acc-body");
+  const empty = el("acc-empty");
+  if (!body) return;
+  el("acc-count").textContent = accState.list.length;
+  if (!accState.list.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    return;
+  }
+  empty.hidden = true;
+  const templates = state.templates || [];
+  body.innerHTML = accState.list.map((account) => {
+    const isAdmin = account.role === "admin";
+    const boxes = templates.map((template) => {
+      const checked = isAdmin || account.templates === null || (account.templates || []).includes(template.id);
+      return `<label><input type="checkbox" data-acc-tpl="${account.id}" value="${template.id}"${checked ? " checked" : ""}${isAdmin ? " disabled" : ""} /> ${escapeHtml(template.name)}</label>`;
+    }).join("");
+    return `<tr>
+      <td data-label="账号"><span class="dev-name">${escapeHtml(account.username)}</span><span class="dev-addr">${escapeHtml(account.id)}</span></td>
+      <td data-label="角色"><span class="badge ${isAdmin ? "ok" : ""}">${isAdmin ? "管理员" : "普通"}</span>${account.disabled ? ' <span class="badge bad">已禁用</span>' : ""}</td>
+      <td data-label="可见工作流" class="perm-cell">
+        <details class="perm" data-acc-perm="${account.id}">
+          <summary>${escapeHtml(accTemplateText(account))}</summary>
+          <div class="perm-list">
+            <label class="all"><input type="checkbox" data-acc-all="${account.id}"${account.templates === null && !isAdmin ? " checked" : ""}${isAdmin ? " disabled" : ""} /> 全部（含以后新发布的）</label>
+            ${boxes || '<span class="note">还没有发布模板</span>'}
+          </div>
+        </details>
+      </td>
+      <td data-label="最近登录">${fmtTime(account.last_login)}</td>
+      <td class="actions">
+        <button data-acc-pw="${account.id}" aria-label="修改 ${escapeHtml(account.username)} 的密码">改密码</button>
+        <button data-acc-role="${account.id}" data-role="${account.role}">${isAdmin ? "取消管理员" : "设为管理员"}</button>
+        <button data-acc-toggle="${account.id}" data-disabled="${account.disabled ? 1 : 0}">${account.disabled ? "启用" : "禁用"}</button>
+        <button class="danger" data-acc-del="${account.id}" data-name="${escapeHtml(account.username)}">删除</button>
+      </td>
+    </tr>`;
+  }).join("");
+}
+
+async function loadAccounts() {
+  try {
+    const data = await api("/workbench/api/accounts");
+    accState.list = data.accounts || [];
+    renderAccounts();
+    if (typeof markUpdated === "function") markUpdated("acc");
+  } catch (error) {
+    if (typeof markFailed === "function") markFailed("acc", error.message);
+  }
+}
+
+async function createAccount() {
+  const name = (el("acc-name").value || "").trim();
+  const pass = el("acc-pass").value || "";
+  const role = el("acc-role").value || "user";
+  el("acc-err").textContent = "";
+  if (!name || !pass) {
+    el("acc-err").textContent = "用户名和密码都要填";
+    return;
+  }
+  el("acc-add").disabled = true;
+  try {
+    await api("/workbench/api/accounts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: name, password: pass, role, templates: role === "admin" ? null : [] }),
+    });
+    el("acc-name").value = "";
+    el("acc-pass").value = "";
+    wbNotify(`已创建账号「${name}」`, "ok");
+    await loadAccounts();
+  } catch (error) {
+    el("acc-err").textContent = `创建失败：${error.message}`;
+  } finally {
+    el("acc-add").disabled = false;
+  }
+}
+
+async function patchAccount(id, patch, message) {
+  await api(`/workbench/api/accounts/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (message) wbNotify(message, "ok");
+  await loadAccounts();
+}
+
+document.addEventListener("click", async (event) => {
+  const target = event.target;
+  if (target.id === "acc-add") {
+    await createAccount();
+    return;
+  }
+  const pw = target.dataset?.accPw;
+  if (pw) {
+    const item = accState.list.find((row) => row.id === pw);
+    const value = await wbInput({
+      title: `给「${item ? item.username : "账号"}」设置新密码`,
+      placeholder: "至少 4 位",
+      password: true,
+    });
+    if (!value) return;
+    try {
+      await patchAccount(pw, { password: value }, "密码已更新（该账号需要重新登录）");
+    } catch (error) {
+      wbNotify(`改密码失败：${error.message}`, "error");
+    }
+    return;
+  }
+  const role = target.dataset?.accRole;
+  if (role) {
+    const next = target.dataset.role === "admin" ? "user" : "admin";
+    try {
+      await patchAccount(role, { role: next }, next === "admin" ? "已设为管理员" : "已取消管理员");
+    } catch (error) {
+      wbNotify(`改角色失败：${error.message}`, "error");
+    }
+    return;
+  }
+  const toggle = target.dataset?.accToggle;
+  if (toggle) {
+    const next = target.dataset.disabled === "1" ? false : true;
+    try {
+      await patchAccount(toggle, { disabled: next }, next ? "已禁用（该账号会掉线）" : "已启用");
+    } catch (error) {
+      wbNotify(`操作失败：${error.message}`, "error");
+    }
+    return;
+  }
+  const del = target.dataset?.accDel;
+  if (del) {
+    const name = target.dataset.name || "";
+    const ok = await wbConfirm({
+      title: `删除账号「${name}」？`,
+      body: "删除后这个账号立刻无法登录，它出的图仍保留在电脑上（只有管理员看得到）。",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/workbench/api/accounts/${encodeURIComponent(del)}`, { method: "DELETE" });
+      wbNotify("已删除", "ok");
+      await loadAccounts();
+    } catch (error) {
+      wbNotify(`删除失败：${error.message}`, "error");
+    }
+  }
+});
+
+document.addEventListener("change", async (event) => {
+  const target = event.target;
+  const allId = target.dataset?.accAll;
+  if (allId) {
+    try {
+      await patchAccount(allId, { templates: target.checked ? null : [] }, target.checked ? "已设为全部工作流" : "已清空工作流权限");
+    } catch (error) {
+      wbNotify(`保存失败：${error.message}`, "error");
+    }
+    return;
+  }
+  const tplId = target.dataset?.accTpl;
+  if (tplId) {
+    const boxes = [...document.querySelectorAll(`[data-acc-tpl="${tplId}"]`)];
+    const picked = boxes.filter((box) => box.checked).map((box) => box.value);
+    try {
+      await patchAccount(tplId, { templates: picked.length === boxes.length ? null : picked }, "权限已保存");
+    } catch (error) {
+      wbNotify(`保存失败：${error.message}`, "error");
+    }
+  }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) loadAccounts();
+});
+
+loadAccounts();
+setInterval(loadAccounts, 15000);
+
