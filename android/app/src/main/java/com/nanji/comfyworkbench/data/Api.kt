@@ -145,8 +145,12 @@ class WorkbenchApi(private val settings: Settings) {
 
     private fun base(): String = Endpoints.activeBase(settings).trimEnd('/')
 
-    private fun open(path: String, method: String = "GET", body: String? = null): HttpURLConnection {
-        val conn = URL("${base()}$path").openConnection() as HttpURLConnection
+    private fun open(path: String, method: String = "GET", body: String? = null): HttpURLConnection =
+        openAt(base(), path, method, body)
+
+    /** 指定线路发请求（兜底重试时用）。 */
+    private fun openAt(targetBase: String, path: String, method: String = "GET", body: String? = null): HttpURLConnection {
+        val conn = URL("${targetBase.trimEnd('/')}$path").openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 8000
         conn.readTimeout = 20000
@@ -156,9 +160,7 @@ class WorkbenchApi(private val settings: Settings) {
         if (settings.accessToken.isNotBlank()) {
             conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
         }
-        if (settings.deviceCookie.isNotBlank()) {
-            conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
-        }
+        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -175,6 +177,7 @@ class WorkbenchApi(private val settings: Settings) {
             ?.value
             ?.forEach { header ->
                 Regex("wb_device=([0-9a-fA-F]{16})").find(header)?.let { settings.deviceCookie = it.groupValues[1] }
+                Regex("wb_session=([0-9a-fA-F]+)").find(header)?.let { settings.sessionToken = it.groupValues[1] }
             }
         if (code !in 200..299) {
             val message = runCatching { JSONObject(text).optString("error") }.getOrNull()
@@ -195,12 +198,24 @@ class WorkbenchApi(private val settings: Settings) {
         } catch (e: ApiException) {
             throw e
         } catch (e: IOException) {
-            if (method == "GET" && Endpoints.fallback()) {
-                readJson(open(path, method, body))
-            } else {
-                throw e
+            // 只对 GET 重试（POST 不能重复执行）：主地址 → 备用公网地址
+            if (method != "GET") throw e
+            for (target in Endpoints.retryBases(settings)) {
+                try {
+                    return readJson(openAt(target, path, method, body))
+                } catch (e2: IOException) {
+                    // 这条也不通，试下一条
+                }
             }
+            throw e
         }
+    }
+
+    /** 账号密码登录：成功后服务端会下发 wb_session，readJson 会自动存进 Settings。 */
+    suspend fun login(username: String, password: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("username", username).put("password", password).toString()
+        val json = call("/workbench/api/login", "POST", body)
+        json.optJSONObject("account")
     }
 
     suspend fun templates(): Pair<List<TemplateInfo>, Boolean> = withContext(Dispatchers.IO) {
@@ -559,7 +574,7 @@ class WorkbenchApi(private val settings: Settings) {
         conn.readTimeout = 60000
         conn.doOutput = true
         if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
-        if (settings.deviceCookie.isNotBlank()) conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         val output = conn.outputStream
         output.write(("--$boundary\r\n" +
@@ -585,9 +600,15 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     /** 加载图片时也要带的身份头：图片接口和 JSON 接口一样要鉴权。 */
+    /** 账户会话 + 旧设备 cookie 一起带上（服务端只认会话） */
+    private fun cookieHeader(): String? = buildList {
+        if (settings.sessionToken.isNotBlank()) add("wb_session=${settings.sessionToken}")
+        if (settings.deviceCookie.isNotBlank()) add("wb_device=${settings.deviceCookie}")
+    }.takeIf { it.isNotEmpty() }?.joinToString("; ")
+
     fun authHeaders(): Map<String, String> = buildMap {
         if (settings.accessToken.isNotBlank()) put("X-Workbench-Token", settings.accessToken)
-        if (settings.deviceCookie.isNotBlank()) put("Cookie", "wb_device=${settings.deviceCookie}")
+        cookieHeader()?.let { put("Cookie", it) }
     }
 
     /**

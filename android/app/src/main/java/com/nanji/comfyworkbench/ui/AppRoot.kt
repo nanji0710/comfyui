@@ -209,7 +209,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
 
     if (pairGate) {
-        PairingScreen(api, settings, autoTailscale, booting) {
+        LoginScreen(api, settings, booting) {
             pairGate = false
             booting = null
             WorkbenchStore.clear()
@@ -404,58 +404,50 @@ private fun Modifier.hideWhenImeVisible(insets: WindowInsets): Modifier = layout
 /* ───────────────────────── 配对（局域网/首次） ───────────────────────── */
 
 @Composable
-private fun PairingScreen(
+private fun LoginScreen(
     api: WorkbenchApi,
     settings: Settings,
-    autoTailscale: Boolean,
     initialStatus: String?,
     onDone: () -> Unit,
 ) {
     var url by remember { mutableStateOf(settings.baseUrl) }
-    var token by remember { mutableStateOf(settings.accessToken) }
+    var fallback by remember { mutableStateOf(settings.fallbackUrl) }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
     var status by remember { mutableStateOf(initialStatus) }
     var busy by remember { mutableStateOf(false) }
-    var canReapply by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
 
-    // 一进配对页就先问一次状态：被拒的设备能直接看到「重新申请授权」
-    LaunchedEffect(Unit) {
-        runCatching { api.pair(settings.accessToken.ifBlank { null }) }.onSuccess { state ->
-            when {
-                state.approved -> onDone()
-                state.blocked != null -> {
-                    status = state.blocked
-                    canReapply = state.reapply
-                }
-            }
-        }
+    fun normalizeUrl(raw: String): String {
+        val trimmed = raw.trim().trimEnd('/')
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "http://$trimmed"
     }
 
-    // 每 2.5 秒问一次配对状态：被允许后自动进入；被拒绝/未授权则留在本页显示「重新申请」
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(2500)
-            val state = runCatching { api.pair(settings.accessToken.ifBlank { null }) }.getOrNull() ?: continue
-            when {
-                state.approved -> {
-                    status = "已连上服务器，正在进入…"
-                    onDone()
-                    return@LaunchedEffect
-                }
-                state.blocked != null -> {
-                    status = state.blocked
-                    canReapply = state.reapply
-                }
-                state.needToken -> {
-                    status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
-                    canReapply = false
-                }
-                else -> {
-                    status = "已发送配对请求，请在电脑上点「允许」…"
-                    canReapply = false
-                }
+    fun submit() {
+        if (busy) return
+        if (username.isBlank() || password.isBlank()) {
+            status = "先填用户名和密码"
+            return
+        }
+        busy = true
+        status = "正在登录…"
+        scope.launch {
+            try {
+                settings.baseUrl = normalizeUrl(url)
+                settings.fallbackUrl = normalizeUrl(fallback)
+                Endpoints.fallback()
+                Endpoints.resolve(context, settings)
+                api.login(username.trim(), password)
+                WorkbenchStore.clear()
+                status = null
+                onDone()
+            } catch (e: Exception) {
+                status = e.message ?: "登录失败"
+            } finally {
+                busy = false
             }
         }
     }
@@ -486,14 +478,14 @@ private fun PairingScreen(
             }
             Spacer(Modifier.height(16.dp))
             Text(
-                "连接工作台",
+                "登录工作台",
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = GlassColors.Ink,
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                "新设备第一次连接要填电脑管理页里的「访问口令」；\n填对后等电脑点「允许」，之后同一台设备不用再填。",
+                "用管理员给你开的账号登录；能看到哪些工作流、哪些图，都由账号决定。",
                 style = MaterialTheme.typography.bodySmall,
                 color = GlassColors.InkSoft,
             )
@@ -502,117 +494,78 @@ private fun PairingScreen(
                 value = url,
                 onValueChange = { url = it },
                 label = "服务器地址",
+                placeholder = Settings.DEFAULT_BASE,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Spacer(Modifier.height(12.dp))
+            GlassTextField(
+                value = username,
+                onValueChange = { username = it },
+                label = "用户名",
                 singleLine = true,
             )
             Spacer(Modifier.height(12.dp))
             GlassTextField(
-                value = token,
-                onValueChange = { token = it },
-                label = "访问口令（新设备首次连接必填）",
+                value = password,
+                onValueChange = { password = it },
+                label = "密码",
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            )
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = fallback,
+                onValueChange = { fallback = it },
+                label = "备用地址（连不上时兜底，可留空）",
+                placeholder = Settings.DEFAULT_FALLBACK,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             Spacer(Modifier.height(18.dp))
-            GlassButton(
-                onClick = {
-                    val normalized = url.trim().trimEnd('/').let {
-                        if (it.startsWith("http://") || it.startsWith("https://")) it else "http://$it"
-                    }
-                    url = normalized
-                    busy = true
-                    status = null
-                    settings.accessToken = token
-                    settings.baseUrl = normalized
-                    scope.launch {
-                        try {
-                            var state = api.pair(token.ifBlank { null })
-                            while (true) {
-                                when {
-                                    state.approved -> {
-                                        status = "已授权，正在进入…"
-                                        canReapply = false
-                                        onDone()
-                                        return@launch
-                                    }
-                                    state.blocked != null -> {
-                                        status = state.blocked
-                                        canReapply = state.reapply
-                                    }
-                                    state.needToken -> {
-                                        status = "需要邀请令牌：请到管理页建一个，或在 Tailscale 下使用"
-                                        canReapply = false
-                                    }
-                                    else -> {
-                                        status = "已发送配对请求，请在电脑上点「允许」…"
-                                        canReapply = false
-                                    }
-                                }
-                                delay(2500)
-                                state = api.pair()
-                            }
-                        } catch (e: ApiException) {
-                            status = if (e.code == 401) "口令不对，或需要先在管理页设置访问口令" else e.message
-                        } catch (e: Exception) {
-                            status = "连不上 $normalized：${e.message}"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                },
-                modifier = Modifier.fillMaxWidth(),
-                enabled = !busy,
-                filled = true,
-                contentPadding = PaddingValues(vertical = 14.dp),
-            ) {
-                Text(if (busy) "连接中…" else "配对 / 连接", color = Color.White, fontWeight = FontWeight.SemiBold)
-            }
-            status?.let {
-                Spacer(Modifier.height(14.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Warn)
-            }
-            if (canReapply) {
-                Spacer(Modifier.height(10.dp))
-                GlassChip("重新申请授权", false) {
-                    scope.launch {
-                        try {
-                            val state = api.reapplyPair()
-                            canReapply = false
-                            status = if (state.approved) "已授权，正在进入…" else "已重新申请，请在电脑「设备授权」里点「允许」"
-                            if (state.approved) onDone()
-                        } catch (e: Exception) {
-                            status = "重新申请失败：${e.message}（如果是刚升级，先重启 ComfyUI）"
-                        }
-                    }
+            GlassButton(onClick = { submit() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+                if (busy) {
+                    CircularProgressIndicator(
+                        Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = GlassColors.Ink,
+                    )
+                    Spacer(Modifier.width(8.dp))
                 }
+                Text(
+                    if (busy) "登录中…" else "登录",
+                    color = GlassColors.Ink,
+                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleSmall,
+                )
             }
             if (tailscaleInstalled) {
-                Spacer(Modifier.height(14.dp))
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassChip("打开 Tailscale", false, onClick = { Tailscale.open(context) })
+                Spacer(Modifier.height(10.dp))
+                GlassButton(
+                    onClick = { Tailscale.open(context) },
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
                     Text(
-                        if (autoTailscale) "已帮你拉起 Tailscale，连上后自动进入" else "连上后会自动进入，不用再点",
-                        style = MaterialTheme.typography.bodySmall,
+                        "打开 Tailscale",
                         color = GlassColors.InkSoft,
+                        style = MaterialTheme.typography.bodySmall,
                     )
                 }
             }
-            Spacer(Modifier.height(22.dp))
+            status?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(it, color = GlassColors.Warn, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(16.dp))
             Text(
-                "安卓不允许第三方 App 直接开关 VPN，所以只能一键跳到 Tailscale；连上后本页 2.5 秒轮询一次，会自动进来。",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-            )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "默认地址是家里电脑的 Tailscale 地址；手机没装/没连 Tailscale 时改成局域网地址（如 192.168.x.x:8189）。",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
+                "电脑上管理页：http://127.0.0.1:8188/workbench/admin →「账户」。\n忘记密码就让管理员在那里重置。",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkFaint,
             )
             Spacer(Modifier.height(40.dp))
         }
     }
 }
-
-/* ───────────────────────── 公共小组件 ───────────────────────── */
 
 @Composable
 private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {

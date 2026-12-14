@@ -1,4 +1,4 @@
-package com.nanji.comfyworkbench.data
+﻿package com.nanji.comfyworkbench.data
 
 import android.content.Context
 import android.net.ConnectivityManager
@@ -29,7 +29,11 @@ import java.net.URL
  */
 object Endpoints {
 
-    private const val PROBE_TIMEOUT_MS = 1200
+    private const val PROBE_TIMEOUT_MS = 2000
+    /** 公网兜底要过 Tailscale ingress，给更长的探测时间 */
+    private const val FALLBACK_TIMEOUT_MS = 8000
+    /** 主线路超过这个耗时就算「很慢」，如果兜底明显更快就切过去 */
+    private const val SLOW_PRIMARY_MS = 2500L
 
     @Volatile
     var active: String? = null
@@ -57,6 +61,11 @@ object Endpoints {
     var lanAuthRequired: Boolean = false
         private set
 
+    /** 当前走的是备用公网线路（没有管理权限）。 */
+    @Volatile
+    var activeIsFallback: Boolean = false
+        private set
+
     private val mutex = Mutex()
 
     /** 线路选好之前，页面里的第一次请求先等一下（最多 1.5s），避免先打到慢线路上。 */
@@ -67,6 +76,15 @@ object Endpoints {
     }
 
     fun activeBase(settings: Settings): String = active ?: settings.baseUrl
+
+    /** GET 失败时依次尝试的线路：主地址 → 备用公网地址（排除当前正在用的那条）。 */
+    fun retryBases(settings: Settings): List<String> {
+        val current = activeBase(settings).trimEnd('/')
+        return listOf(settings.baseUrl, settings.fallbackUrl)
+            .map { it.trim().trimEnd('/') }
+            .filter { it.isNotBlank() && it != current }
+            .distinct()
+    }
 
     fun activeLabel(settings: Settings): String = when {
         active == null -> "Tailscale"
@@ -108,28 +126,38 @@ object Endpoints {
         if (!settings.autoRoute) {
             val had = active != null
             active = null
+            activeIsFallback = false
             activeLatencyMs = -1
             lastResolvedAt = System.currentTimeMillis()
             return had
         }
         return mutex.withLock {
             val wifi = isOnWifi(context)
+            val fallback = settings.fallbackUrl
             // 不知道局域网地址时，先通过主地址问一次服务器
             if (wifi && settings.lanUrl.isBlank()) {
                 discoverLan(settings)
             }
 
-            suspend fun probeAll(): List<ProbeResult> {
+            suspend fun probeAll(includeFallback: Boolean): List<ProbeResult> {
                 val urls = buildList {
                     add(settings.baseUrl)
                     if (wifi && settings.lanUrl.isNotBlank()) add(settings.lanUrl)
+                    if (includeFallback && fallback.isNotBlank()) add(fallback)
                 }.distinct()
                 return coroutineScope {
-                    urls.map { url -> async { probe(url, settings) } }.map { it.await() }
+                    urls.map { url ->
+                        async {
+                            // 公网入口要过 Tailscale 的 ingress，探测时间给宽一点
+                            probe(url, settings, if (url == fallback) FALLBACK_TIMEOUT_MS else PROBE_TIMEOUT_MS)
+                        }
+                    }.map { it.await() }
                 }
             }
 
-            var results = probeAll()
+            // 先只探主地址 + 局域网；公网兜底很慢（要过 ingress），只在主线路不通时才探，
+            // 否则每次选路都要白等好几秒。
+            var results = probeAll(includeFallback = false)
             var lanResult = results.firstOrNull { it.url == settings.lanUrl }
             // 存下来的局域网地址可能已经过期（换了 Wi-Fi / 路由器重新分配 IP）：
             // 清掉重新问一次，否则会一直以为「局域网不通」而永远回退 Tailscale
@@ -137,9 +165,15 @@ object Endpoints {
                 settings.lanUrl = ""
                 discoverLan(settings)
                 if (settings.lanUrl.isNotBlank()) {
-                    results = probeAll()
+                    results = probeAll(includeFallback = false)
                     lanResult = results.firstOrNull { it.url == settings.lanUrl }
                 }
+            }
+
+            // 主线路和局域网都不通，才探测公网兜底线路
+            val primaryDown = results.firstOrNull { it.url == settings.baseUrl }?.probe == null
+            if (primaryDown && lanResult?.probe == null && fallback.isNotBlank()) {
+                results = results + probe(fallback, settings, FALLBACK_TIMEOUT_MS)
             }
 
             // 403 = 这台手机在局域网里还没被授权。主动建一条「待批准」记录：
@@ -160,30 +194,35 @@ object Endpoints {
             }
             lastLanProbeOk = lanResult?.probe != null
 
-            if (results.size <= 1) {
-                val had = active != null
-                active = null
-                activeLatencyMs = -1
-                lastResolvedAt = System.currentTimeMillis()
-                return@withLock had
+            val primary = results.firstOrNull { it.url == settings.baseUrl }
+            val fb = results.firstOrNull { it.url == fallback && fallback.isNotBlank() }
+            val chosen: ProbeResult? = when {
+                primary?.probe != null -> {
+                    val verySlow = primary.probe.latency > SLOW_PRIMARY_MS
+                    when {
+                        // 主线路能通但慢得离谱，而公网兜底明显更快：切兜底
+                        verySlow && fb?.probe != null && fb.probe.latency * 2 < primary.probe.latency -> fb
+                        // 局域网更快且身份一致才切，避免管理页突然消失
+                        lanResult?.probe != null &&
+                            lanResult.probe.admin == primary.probe.admin &&
+                            lanResult.probe.latency <= primary.probe.latency -> lanResult
+                        else -> primary
+                    }
+                }
+                // 主线路彻底不通：局域网可用就局域网，否则用公网兜底
+                lanResult?.probe != null -> lanResult
+                fb?.probe != null -> fb
+                else -> null
             }
-
-            val primaryProbe = results.firstOrNull { it.url == settings.baseUrl }?.probe
-            val lanProbe = lanResult?.probe
-            val chosenProbe: Pair<String, Probe>? = when {
-                lanProbe == null -> primaryProbe?.let { settings.baseUrl to it }
-                primaryProbe == null -> settings.lanUrl to lanProbe
-                // 身份不一致（比如局域网这台不是管理员）就先不切，避免管理页突然消失
-                lanProbe.admin != primaryProbe.admin -> settings.baseUrl to primaryProbe
-                lanProbe.latency <= primaryProbe.latency -> settings.lanUrl to lanProbe
-                else -> settings.baseUrl to primaryProbe
-            }
-            val chosen = chosenProbe?.first
-            val latency = chosenProbe?.second?.latency
             val previous = active
-            val next = if (chosen == null || chosen == settings.baseUrl) null else chosen
+            val next = when {
+                chosen == null -> null
+                chosen.url == settings.baseUrl -> null
+                else -> chosen.url
+            }
             active = next
-            activeLatencyMs = latency ?: -1
+            activeIsFallback = next != null && fallback.isNotBlank() && next == fallback
+            activeLatencyMs = chosen?.probe?.latency ?: -1
             lastResolvedAt = System.currentTimeMillis()
             previous != next
         }
@@ -239,9 +278,11 @@ object Endpoints {
     }
 
     /** 探测一个地址：能拿到 200 才算可用，返回耗时 + 是否管理员（身份要和主地址一致才切）。 */
-    private fun probe(base: String, settings: Settings): ProbeResult {
+    private fun probe(base: String, settings: Settings, timeoutMs: Int = PROBE_TIMEOUT_MS): ProbeResult {
         val started = System.currentTimeMillis()
-        val conn = runCatching { connect("$base/workbench/api/templates", "GET", null, settings) }.getOrNull()
+        val conn = runCatching {
+            connect("$base/workbench/api/templates", "GET", null, settings, timeoutMs)
+        }.getOrNull()
             ?: return ProbeResult(base, null, 0)
         return try {
             val code = conn.responseCode
@@ -264,11 +305,12 @@ object Endpoints {
         method: String,
         body: String?,
         settings: Settings,
+        timeoutMs: Int = PROBE_TIMEOUT_MS,
     ): HttpURLConnection {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.requestMethod = method
-        conn.connectTimeout = PROBE_TIMEOUT_MS
-        conn.readTimeout = PROBE_TIMEOUT_MS
+        conn.connectTimeout = timeoutMs
+        conn.readTimeout = timeoutMs
         conn.setRequestProperty("Accept", "application/json")
         if (settings.accessToken.isNotBlank()) {
             conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
@@ -284,3 +326,4 @@ object Endpoints {
         return conn
     }
 }
+
