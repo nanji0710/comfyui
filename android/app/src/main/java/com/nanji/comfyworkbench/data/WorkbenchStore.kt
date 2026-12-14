@@ -34,7 +34,8 @@ object WorkbenchStore {
     const val TTL_ADMIN = 15_000L
     const val TTL_PROMPTS = 60_000L
 
-    private const val PREFS = "wb_cache_v3"
+    // v4：提示词库加了 kind / shared / updated_at，旧缓存里的「反向提示词」会被当成正向，直接弃用旧盘
+    private const val PREFS = "wb_cache_v4"
     private const val KEY_SERVER = "server"
     private var prefs: SharedPreferences? = null
 
@@ -98,6 +99,7 @@ object WorkbenchStore {
     val galleryScroll = LazyGridState()
     val queueScroll = LazyListState()
     val adminScroll = LazyListState()
+    val promptScroll = LazyListState()
 
     fun isStale(at: Long, ttl: Long): Boolean =
         at <= 0L || System.currentTimeMillis() - at > ttl
@@ -352,17 +354,27 @@ object WorkbenchStore {
                 put("text", p.text)
                 put("label", p.label)
                 put("template", p.template)
+                put("kind", p.kind)
+                put("shared", p.shared)
+                put("created_at", p.createdAt)
+                put("updated_at", p.updatedAt)
             })
         }
     }
 
     private fun parsePrompts(arr: JSONArray): List<PromptItem> = (0 until arr.length()).map { i ->
         val o = arr.getJSONObject(i)
+        val created = o.optDouble("created_at", 0.0)
+        val updated = o.optDouble("updated_at", 0.0)
         PromptItem(
             id = o.optString("id"),
             text = o.optString("text"),
             label = o.optString("label"),
             template = o.optString("template"),
+            kind = o.optString("kind").takeIf { it.isNotBlank() && it != "null" } ?: "positive",
+            shared = o.optBoolean("shared"),
+            createdAt = created,
+            updatedAt = updated.takeIf { it > 0.0 } ?: created,
         )
     }
 

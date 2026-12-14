@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.nanji.comfyworkbench.data.AccountInfo
 import com.nanji.comfyworkbench.data.DeviceInfo
+import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RemoteInfo
 import com.nanji.comfyworkbench.data.TemplateInfo
@@ -66,6 +67,7 @@ fun AdminRoot(
     isAdmin: Boolean,
     serverLabel: String,
     onOpenSettings: () -> Unit,
+    onOpenLibrary: () -> Unit,
 ) {
     if (!isAdmin) return
 
@@ -77,6 +79,7 @@ fun AdminRoot(
     var remote by remember { mutableStateOf(WorkbenchStore.remote) }
     var inviteLink by remember { mutableStateOf(WorkbenchStore.inviteLink) }
     var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
+    var prompts by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList<PromptItem>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.adminAt) }
@@ -106,6 +109,13 @@ fun AdminRoot(
             !WorkbenchStore.isStale(WorkbenchStore.adminAt, WorkbenchStore.TTL_ADMIN)
         ) {
             updatedAt = WorkbenchStore.adminAt
+            // 管理缓存里没有提示词库：一次都没拉过时补一次，分组行上的条数才是真的
+            if (WorkbenchStore.prompts == null) {
+                runCatching { api.prompts() }.onSuccess {
+                    prompts = it
+                    WorkbenchStore.savePrompts(it)
+                }
+            }
             return@LaunchedEffect
         }
         loading = true
@@ -119,6 +129,7 @@ fun AdminRoot(
                 val templatesDeferred = async { runCatching { api.templates().first } }
                 val runsDeferred = async { runCatching { api.runs(20) } }
                 val remoteDeferred = async { runCatching { api.remote() } }
+                val promptsDeferred = async { runCatching { api.prompts() } }
 
                 val d = devicesDeferred.await()
                 d.onSuccess { devices = it }.onFailure { error = it.message }
@@ -129,6 +140,7 @@ fun AdminRoot(
                 runsDeferred.await().onSuccess { runs = it }
                 remoteDeferred.await().onSuccess { remote = it }
                 accountsDeferred.await().onSuccess { accounts = it }
+                promptsDeferred.await().onSuccess { prompts = it; WorkbenchStore.savePrompts(it) }
 
                 if (d.isSuccess) {
                     WorkbenchStore.saveAdmin(
@@ -233,6 +245,18 @@ fun AdminRoot(
                 )
             }
             if (accounts.isEmpty()) item { GlassHint("还没有账号：点上面「新建账号」给朋友开一个。") }
+        }
+
+        item { GlassSectionLabel("内容") }
+
+        item {
+            AdminRow(
+                icon = GlassIcon.Book,
+                title = "提示词库",
+                summary = "${prompts.size} 条 · 共享 ${prompts.count { it.shared }}",
+                expanded = false,
+                onClick = onOpenLibrary,
+            )
         }
 
         item { GlassSectionLabel("发布与运行") }

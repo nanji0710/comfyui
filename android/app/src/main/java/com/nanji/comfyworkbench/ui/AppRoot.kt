@@ -99,7 +99,6 @@ import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
-import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.Tailscale
@@ -141,6 +140,7 @@ private enum class Tab(val label: String, val icon: GlassIcon) {
     Templates("生成", GlassIcon.Sparkles),
     Gallery("图库", GlassIcon.Image),
     Queue("队列", GlassIcon.List),
+    Prompts("词库", GlassIcon.Book),
     Admin("管理", GlassIcon.Gear),
 }
 
@@ -300,8 +300,15 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     BackHandler(enabled = detail == null && showSettings) { showSettings = false }
 
     // 页面内容层：渐变底 + 页面内容
+    // 词库对所有登录账号可见（普通账号只能管自己的），管理页签仍然只给管理员
     val tabs = remember(isAdmin) {
-        buildList { add(Tab.Templates); add(Tab.Gallery); add(Tab.Queue); if (isAdmin) add(Tab.Admin) }
+        buildList {
+            add(Tab.Templates)
+            add(Tab.Gallery)
+            add(Tab.Queue)
+            add(Tab.Prompts)
+            if (isAdmin) add(Tab.Admin)
+        }
     }
     // 被管理员降权（或换了非管理员线路）时 Admin 页签会消失，
     // 但 tab 状态还停在 Admin 会走到一个 `if (!isAdmin) return` 的页面 → 白屏。
@@ -342,6 +349,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     tab == Tab.Templates -> "工作台"
                     tab == Tab.Gallery -> "图库"
                     tab == Tab.Queue -> "队列"
+                    tab == Tab.Prompts -> "提示词库"
                     else -> "管理"
                 },
                 showBack = detail != null || showSettings,
@@ -446,10 +454,17 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
                     tab == Tab.Gallery -> GalleryScreen(api)
                     tab == Tab.Queue -> QueueScreen(api, onGoGenerate = { tab = Tab.Templates })
+                    tab == Tab.Prompts -> PromptLibraryScreen(api, isAdmin)
                     // isAdmin 变 false 时 Admin 页签已从 tabs 移除，这里也必须显式判断，
                     // 否则会落到 AdminRoot（首行 if (!isAdmin) return）→ 整页空白。
                     tab == Tab.Admin && isAdmin ->
-                        AdminRoot(api, isAdmin, settings.baseUrl, onOpenSettings = { showSettings = true })
+                        AdminRoot(
+                            api = api,
+                            isAdmin = isAdmin,
+                            serverLabel = settings.baseUrl,
+                            onOpenSettings = { showSettings = true },
+                            onOpenLibrary = { tab = Tab.Prompts },
+                        )
                     else -> TemplatesScreen(
                         api = api,
                         serverLabel = routeBase,
@@ -1140,7 +1155,8 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
     var currentRunId by remember(template.id) { mutableStateOf(restored?.runId) }
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
-    var library by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList()) }
+    // 正在从词库挑提示词的那个输入框（null = 选择面板没开）
+    var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
@@ -1199,17 +1215,6 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 return@poll
             }
             delay(1500L)
-        }
-    }
-
-    LaunchedEffect(template.id) {
-        if (!WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
-            WorkbenchStore.prompts?.let { library = it }
-            return@LaunchedEffect
-        }
-        runCatching { api.prompts() }.onSuccess {
-            WorkbenchStore.savePrompts(it)
-            library = it
         }
     }
 
@@ -1332,90 +1337,28 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                             Spacer(Modifier.height(6.dp))
                             prompts.forEachIndexed { index, spec ->
                                 if (index > 0) Spacer(Modifier.height(10.dp))
-                                GlassTextField(
+                                PromptInputRow(
                                     value = values[spec.key]?.toString().orEmpty(),
                                     onValueChange = { values[spec.key] = it },
                                     label = spec.label,
                                     placeholder = "描述你想要的画面…",
                                     minLines = if (spec.multiline) 4 else 2,
                                     maxLines = 8,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    onOpenPicker = { picker = spec },
                                 )
                             }
                             // 反向提示词紧跟在正向后面，普通模式也一直显示（不再塞进「专业参数」里）
                             negatives.forEachIndexed { index, spec ->
                                 if (prompts.isNotEmpty() || index > 0) Spacer(Modifier.height(10.dp))
-                                GlassTextField(
+                                PromptInputRow(
                                     value = values[spec.key]?.toString().orEmpty(),
                                     onValueChange = { values[spec.key] = it },
                                     label = spec.label.ifBlank { "反向提示词" },
                                     placeholder = "不想出现的画面…",
                                     minLines = 2,
                                     maxLines = 6,
-                                    modifier = Modifier.fillMaxWidth(),
+                                    onOpenPicker = { picker = spec },
                                 )
-                            }
-                            val primary = prompts.firstOrNull()
-                            if (primary != null) {
-                                Spacer(Modifier.height(12.dp))
-                                val firstKey = primary.key
-                                val current = values[firstKey]?.toString().orEmpty()
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "提示词库",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GlassColors.InkSoft,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (current.isNotBlank()) {
-                                        GlassChip(
-                                            label = "＋ 存起来",
-                                            selected = false,
-                                            onClick = {
-                                                scope.launch {
-                                                    runCatching {
-                                                        api.savePrompt(current, current.replace("\n", " ").take(12), template.name)
-                                                    }
-                                                    library = runCatching { api.prompts() }.getOrDefault(library)
-                                                    WorkbenchStore.savePrompts(library)
-                                                }
-                                            },
-                                        )
-                                    }
-                                }
-                                Spacer(Modifier.height(6.dp))
-                                val mine = library.filter { it.template.isBlank() || it.template == template.name }
-                                if (mine.isEmpty()) {
-                                    Text(
-                                        "这个工作流还没有收藏的提示词（输了字点「存起来」）",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GlassColors.InkSoft,
-                                    )
-                                } else {
-                                    var showAll by remember { mutableStateOf(false) }
-                                    ChipRow(
-                                        options = mine.take(6).map { it.title },
-                                        selected = null,
-                                        onSelect = { title ->
-                                            mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
-                                        },
-                                    )
-                                    if (mine.size > 6) {
-                                        Spacer(Modifier.height(8.dp))
-                                        GlassChip("全部 ${mine.size} 条", false, onClick = { showAll = true })
-                                    }
-                                    if (showAll) {
-                                        OptionSheet(
-                                            title = "提示词库",
-                                            options = mine.map { it.title },
-                                            selected = null,
-                                            onSelect = { title ->
-                                                mine.firstOrNull { it.title == title }?.let { values[firstKey] = it.text }
-                                            },
-                                            onDismiss = { showAll = false },
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
@@ -1652,6 +1595,23 @@ private fun TemplateFormScreen(api: WorkbenchApi, template: TemplateDetail, isAd
                 )
             }
         }
+    }
+
+    // 词库选择面板：默认按当前字段自动选正向 / 反向，点一条直接填进对应输入框
+    picker?.let { spec ->
+        val negative = isNegative(spec)
+        PromptPickerSheet(
+            api = api,
+            kind = if (negative) "negative" else "positive",
+            fieldLabel = spec.label.ifBlank { if (negative) "反向提示词" else "正向提示词" },
+            currentText = values[spec.key]?.toString().orEmpty(),
+            templateName = template.name,
+            onPick = { text ->
+                values[spec.key] = text
+                picker = null
+            },
+            onDismiss = { picker = null },
+        )
     }
 }
 
