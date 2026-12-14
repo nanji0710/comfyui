@@ -2600,9 +2600,13 @@ async def api_account_update(request: web.Request) -> web.Response:
         updates.append("role=?")
         params.append(role)
     if "templates" in data:
-        templates = _parse_device_templates(json.dumps(data.get("templates") or []))
+        templates = data.get("templates")
+        if templates is not None and not isinstance(templates, list):
+            return _json_error("templates 必须是数组或 null")
         updates.append("templates=?")
-        params.append(None if templates is None else json.dumps(sorted(templates)))
+        params.append(
+            None if templates is None else json.dumps(sorted({str(item) for item in templates}))
+        )
     if "disabled" in data:
         disabled = bool(data.get("disabled"))
         if disabled and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
@@ -2642,6 +2646,10 @@ async def api_account_delete(request: web.Request) -> web.Response:
 @routes.get("/workbench/api/me")
 async def api_me(request: web.Request) -> web.Response:
     """手机端用来显示额度/到期提醒：只回自己的情况。"""
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if cookie and _session_account(cookie) is None:
+        # 带着过期/被清的会话：明确告诉客户端该重新登录了
+        return _json_error("会话已失效，请重新登录", 401)
     access = _request_access(request)
     limit = None
     if not access["admin"]:
