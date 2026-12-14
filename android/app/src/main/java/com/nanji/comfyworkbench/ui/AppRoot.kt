@@ -156,6 +156,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var routeBase by remember { mutableStateOf(Endpoints.activeBase(settings)) }
     // 局域网为什么没走成：待批准 / 口令不对（不静默回退，给一句可操作的话）
     var lanHint by remember { mutableStateOf<String?>(lanHintNow()) }
+    // 当前是不是走公网兜底（手动切换按钮显示用）
+    var routeFallback by remember { mutableStateOf(Endpoints.activeIsFallback) }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -166,6 +168,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         runCatching { Endpoints.resolve(context, settings) }
         routeBase = Endpoints.activeBase(settings)
         lanHint = lanHintNow()
+        routeFallback = Endpoints.activeIsFallback
         // 只有「实际走的线路」还是 Tailscale 固定地址时才需要拉起 VPN；
         // 已经切到局域网时不要打开 Tailscale（否则同一 Wi-Fi 下也会被拽进 VPN）。
         if (Tailscale.isTailscaleAddress(routeBase) && !Tailscale.isVpnActive(context)) {
@@ -236,6 +239,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     runCatching { Endpoints.resolve(context, settings) }
                     routeBase = Endpoints.activeBase(settings)
                     lanHint = lanHintNow()
+                    routeFallback = Endpoints.activeIsFallback
                 }
             }
         }
@@ -333,6 +337,18 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         serverLabel = routeBase,
                         isAdmin = isAdmin,
                         lanHint = lanHint,
+                        routeFallback = routeFallback,
+                        onToggleRoute = {
+                            val goFallback = !routeFallback
+                            settings.routeMode = if (goFallback) "fallback" else "auto"
+                            scope.launch {
+                                Endpoints.fallback()
+                                Endpoints.resolve(context, settings)
+                                routeBase = Endpoints.activeBase(settings)
+                                routeFallback = Endpoints.activeIsFallback
+                                lanHint = lanHintNow()
+                            }
+                        },
                         onOpen = openTemplate,
                         onNeedPair = { pairGate = true },
                     )
@@ -745,6 +761,8 @@ private fun TemplatesScreen(
     serverLabel: String,
     isAdmin: Boolean,
     lanHint: String?,
+    routeFallback: Boolean,
+    onToggleRoute: () -> Unit,
     onOpen: (String) -> Unit,
     onNeedPair: () -> Unit,
 ) {
@@ -837,6 +855,8 @@ private fun TemplatesScreen(
                     loading = loading,
                     updatedAt = updatedAt,
                     lanHint = lanHint,
+                    routeFallback = routeFallback,
+                    onToggleRoute = onToggleRoute,
                     onRefresh = { if (!loading) reload += 1 },
                 )
             }
@@ -858,6 +878,8 @@ private fun StatusStrip(
     loading: Boolean,
     updatedAt: Long,
     lanHint: String?,
+    routeFallback: Boolean,
+    onToggleRoute: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -891,6 +913,12 @@ private fun StatusStrip(
                 )
             }
         }
+        GlassChip(
+            label = if (routeFallback) "公网" else "Tailscale",
+            selected = routeFallback,
+            onClick = onToggleRoute,
+        )
+        Spacer(Modifier.width(8.dp))
         RefreshChip(loading, onRefresh)
     }
 }

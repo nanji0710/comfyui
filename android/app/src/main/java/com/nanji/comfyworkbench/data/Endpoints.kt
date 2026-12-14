@@ -77,6 +77,25 @@ object Endpoints {
 
     fun activeBase(settings: Settings): String = active ?: settings.baseUrl
 
+    /** 立刻切到公网兜底线路（主线路超时/太慢时用）。返回是否切成功。 */
+    fun useFallback(settings: Settings): Boolean {
+        val fallback = settings.fallbackUrl.trim().trimEnd('/')
+        if (fallback.isBlank() || active == fallback) return active == fallback
+        active = fallback
+        activeIsFallback = true
+        activeLatencyMs = -1
+        lastResolvedAt = System.currentTimeMillis()
+        return true
+    }
+
+    /** 切回自动选路（下次 resolve 重新判断）。 */
+    fun useAuto(settings: Settings) {
+        active = null
+        activeIsFallback = false
+        activeLatencyMs = -1
+        settings.routeMode = "auto"
+    }
+
     /** GET 失败时依次尝试的线路：主地址 → 备用公网地址（排除当前正在用的那条）。 */
     fun retryBases(settings: Settings): List<String> {
         val current = activeBase(settings).trimEnd('/')
@@ -155,9 +174,9 @@ object Endpoints {
                 }
             }
 
-            // 先只探主地址 + 局域网；公网兜底很慢（要过 ingress），只在主线路不通时才探，
-            // 否则每次选路都要白等好几秒。
-            var results = probeAll(includeFallback = false)
+            // 先只探主地址 + 局域网；公网兜底要过 ingress，比较慢，
+            // 只有「主线路不通 / 明显很慢 / 用户强制走公网」时才探，避免每次选路都白等。
+            var results = probeAll(includeFallback = settings.routeMode == "fallback")
             var lanResult = results.firstOrNull { it.url == settings.lanUrl }
             // 存下来的局域网地址可能已经过期（换了 Wi-Fi / 路由器重新分配 IP）：
             // 清掉重新问一次，否则会一直以为「局域网不通」而永远回退 Tailscale
@@ -170,9 +189,14 @@ object Endpoints {
                 }
             }
 
-            // 主线路和局域网都不通，才探测公网兜底线路
-            val primaryDown = results.firstOrNull { it.url == settings.baseUrl }?.probe == null
-            if (primaryDown && lanResult?.probe == null && fallback.isNotBlank()) {
+            // 主线路不通、或者慢到影响使用，才去探公网兜底（探一次要过 ingress，别每次都探）
+            val primaryProbeNow = results.firstOrNull { it.url == settings.baseUrl }?.probe
+            val primaryDown = primaryProbeNow == null
+            val primarySlow = primaryProbeNow != null && primaryProbeNow.latency > SLOW_PRIMARY_MS
+            val needFallback = settings.routeMode == "fallback" || primaryDown || primarySlow
+            if (needFallback && lanResult?.probe == null && fallback.isNotBlank() &&
+                results.none { it.url == fallback }
+            ) {
                 results = results + probe(fallback, settings, FALLBACK_TIMEOUT_MS)
             }
 
@@ -197,12 +221,14 @@ object Endpoints {
             val primary = results.firstOrNull { it.url == settings.baseUrl }
             val fb = results.firstOrNull { it.url == fallback && fallback.isNotBlank() }
             val chosen: ProbeResult? = when {
+                // 用户手动选了「公网」：能用就用，不能用再退回自动
+                settings.routeMode == "fallback" && fb?.probe != null -> fb
                 primary?.probe != null -> {
                     val verySlow = primary.probe.latency > SLOW_PRIMARY_MS
                     when {
-                        // 主线路能通但慢得离谱，而公网兜底明显更快：切兜底
+                        // 主线路能通但很慢，而公网兜底明显更快：切兜底
                         verySlow && fb?.probe != null && fb.probe.latency * 2 < primary.probe.latency -> fb
-                        // 局域网更快且身份一致才切，避免管理页突然消失
+                        // 局域网更快且身份一致才切，避免身份变化
                         lanResult?.probe != null &&
                             lanResult.probe.admin == primary.probe.admin &&
                             lanResult.probe.latency <= primary.probe.latency -> lanResult
