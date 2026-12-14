@@ -1,4 +1,4 @@
-package com.nanji.comfyworkbench
+﻿package com.nanji.comfyworkbench
 
 import android.app.Application
 import coil.ImageLoader
@@ -17,13 +17,14 @@ class WorkbenchApp : Application(), ImageLoaderFactory {
         ImageLoader.Builder(this)
             .okHttpClient {
                 OkHttpClient.Builder()
-                    .connectTimeout(15, TimeUnit.SECONDS)
-                    .readTimeout(60, TimeUnit.SECONDS)
+                    .connectTimeout(30, TimeUnit.SECONDS)
+                    .readTimeout(120, TimeUnit.SECONDS)
                     .writeTimeout(30, TimeUnit.SECONDS)
-                    .callTimeout(120, TimeUnit.SECONDS)
+                    .callTimeout(180, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
                     .build()
             }
             .crossfade(true)
             .build()
 }
+
