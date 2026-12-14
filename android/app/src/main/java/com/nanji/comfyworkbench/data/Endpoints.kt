@@ -77,6 +77,15 @@ object Endpoints {
 
     fun activeBase(settings: Settings): String = active ?: settings.baseUrl
 
+    /** 登录时逐条试线路用：临时把 active 指到某个地址（main 用 null 表示）。 */
+    fun forceBase(base: String, settings: Settings) {
+        val trimmed = base.trim().trimEnd('/')
+        active = if (trimmed.isBlank() || trimmed == settings.baseUrl.trimEnd('/')) null else trimmed
+        activeIsFallback = trimmed.isNotBlank() && trimmed == settings.fallbackUrl.trimEnd('/')
+        activeLatencyMs = -1
+        lastResolvedAt = System.currentTimeMillis()
+    }
+
     /** 立刻切到公网兜底线路（主线路超时/太慢时用）。返回是否切成功。 */
     fun useFallback(settings: Settings): Boolean {
         val fallback = settings.fallbackUrl.trim().trimEnd('/')
@@ -257,7 +266,11 @@ object Endpoints {
 
     /** 通过主地址读 `/api/info`，把电脑的局域网地址记下来（管理员设备才有权限，失败就算了）。 */
     private fun discoverLan(settings: Settings) {
-        val info = runCatching { fetchInfo(settings.baseUrl, settings) }.getOrNull() ?: return
+        // 先问当前在用的线路（可能已经是局域网/兜底），主地址不通时也能拿到 lan_ip
+        val current = activeBase(settings)
+        val info = runCatching { fetchInfo(current, settings) }.getOrNull()
+            ?: runCatching { fetchInfo(settings.baseUrl, settings) }.getOrNull()
+            ?: return
         val ip = info.optString("lan_ip")
         val port = info.optInt("lan_port", 0)
         if (ip.isBlank() || port <= 0) return

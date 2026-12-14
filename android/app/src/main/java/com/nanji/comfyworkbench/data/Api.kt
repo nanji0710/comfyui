@@ -666,7 +666,7 @@ class WorkbenchApi(private val settings: Settings) {
         conn.connectTimeout = 8000
         conn.readTimeout = 60000
         if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
-        if (settings.deviceCookie.isNotBlank()) conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         if (conn.responseCode !in 200..299) throw ApiException("下载失败（HTTP ${conn.responseCode}）")
         conn.inputStream.use { it.readBytes() }
     }

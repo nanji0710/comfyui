@@ -91,6 +91,7 @@ import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
+import org.json.JSONObject
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.Endpoints
@@ -511,6 +512,7 @@ private fun LoginScreen(
     onDone: () -> Unit,
 ) {
     var url by remember { mutableStateOf(settings.baseUrl) }
+    var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var fallback by remember { mutableStateOf(settings.fallbackUrl) }
     var username by remember { mutableStateOf(settings.savedUsername) }
     var password by remember { mutableStateOf(settings.savedPassword) }
@@ -546,19 +548,41 @@ private fun LoginScreen(
         scope.launch {
             try {
                 settings.baseUrl = normalizeUrl(url)
+                settings.lanUrl = normalizeUrl(lanUrl)
                 settings.fallbackUrl = normalizeUrl(fallback)
-                Endpoints.fallback()
-                Endpoints.resolve(context, settings)
-                val account = api.login(username.trim(), password)
+                // 依次试：主地址（Tailscale）→ 局域网 → 公网兜底。
+                // 同一 Wi-Fi 下 Tailscale 没连时，直接就能用局域网进去。
+                val candidates = listOf(settings.baseUrl, settings.lanUrl, settings.fallbackUrl)
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                var lastError: Exception? = null
+                var account: JSONObject? = null
+                for (base in candidates) {
+                    try {
+                        Endpoints.forceBase(base, settings)
+                        account = api.login(username.trim(), password)
+                        break
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+                if (account == null) {
+                    status = (lastError?.message ?: "登录失败") +
+                        "\n试过：" + candidates.joinToString("、") { it.removePrefix("http://").removePrefix("https://") }
+                    return@launch
+                }
                 // 记住这次登录用的账号密码，下次打开直接预填；同时记进「已登录账号」列表
                 settings.savedUsername = username.trim()
                 settings.savedPassword = password
                 settings.rememberAccount(
                     username.trim(),
                     settings.sessionToken,
-                    account?.optString("role") ?: "user",
+                    account.optString("role") ?: "user",
                 )
                 WorkbenchStore.clear()
+                // 登录成功后再选一次线路：这时有账号，能通过 /api/info 发现局域网地址
+                Endpoints.fallback()
+                Endpoints.resolve(context, settings)
                 status = null
                 onDone()
             } catch (e: Exception) {
@@ -612,6 +636,15 @@ private fun LoginScreen(
                 onValueChange = { url = it },
                 label = "服务器地址",
                 placeholder = Settings.DEFAULT_BASE,
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = lanUrl,
+                onValueChange = { lanUrl = it },
+                label = "局域网地址（同一 Wi-Fi 时更快，可留空）",
+                placeholder = "http://192.168.x.x:8189",
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
