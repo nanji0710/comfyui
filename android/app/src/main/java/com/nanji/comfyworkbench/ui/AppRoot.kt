@@ -150,7 +150,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var showSettings by remember { mutableStateOf(false) }
     var baseUrl by remember { mutableStateOf(settings.baseUrl) }
     var error by remember { mutableStateOf<String?>(null) }
-    var pairGate by remember { mutableStateOf(false) }
+    // 每次打开 App 都先停在登录页（账号密码会预填），点登录才进工作台
+    var pairGate by remember { mutableStateOf(true) }
     var autoTailscale by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
     var routeBase by remember { mutableStateOf(Endpoints.activeBase(settings)) }
@@ -438,13 +439,22 @@ private fun LoginScreen(
 ) {
     var url by remember { mutableStateOf(settings.baseUrl) }
     var fallback by remember { mutableStateOf(settings.fallbackUrl) }
-    var username by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
+    var username by remember { mutableStateOf(settings.savedUsername) }
+    var password by remember { mutableStateOf(settings.savedPassword) }
     var status by remember { mutableStateOf(initialStatus) }
     var busy by remember { mutableStateOf(false) }
+    var vpnOn by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
+
+    // 停在登录页时每 2 秒看一眼 VPN 状态：连上后按钮就变成「Tailscale 已连接」
+    LaunchedEffect(Unit) {
+        while (true) {
+            vpnOn = Tailscale.isVpnActive(context)
+            delay(2000)
+        }
+    }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -467,6 +477,9 @@ private fun LoginScreen(
                 Endpoints.fallback()
                 Endpoints.resolve(context, settings)
                 api.login(username.trim(), password)
+                // 记住这次登录用的账号密码，下次打开直接预填
+                settings.savedUsername = username.trim()
+                settings.savedPassword = password
                 WorkbenchStore.clear()
                 status = null
                 onDone()
@@ -568,12 +581,22 @@ private fun LoginScreen(
             if (tailscaleInstalled) {
                 Spacer(Modifier.height(10.dp))
                 GlassButton(
-                    onClick = { Tailscale.open(context) },
+                    onClick = { if (!vpnOn) Tailscale.open(context) },
+                    enabled = !vpnOn,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
+                    if (vpnOn) {
+                        Box(
+                            Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(GlassColors.MintDeep),
+                        )
+                        Spacer(Modifier.width(7.dp))
+                    }
                     Text(
-                        "打开 Tailscale",
-                        color = GlassColors.InkSoft,
+                        if (vpnOn) "Tailscale 已连接" else "打开 Tailscale",
+                        color = if (vpnOn) GlassColors.MintDeep else GlassColors.InkSoft,
                         style = MaterialTheme.typography.bodySmall,
                     )
                 }
