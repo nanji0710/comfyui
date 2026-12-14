@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import atexit
+import base64
 import copy
 import hashlib
 import hmac
@@ -85,6 +86,142 @@ def _query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
         return conn.execute(sql, params).fetchall()
 
 
+
+# --------------------------------------------------------------------------
+# 账户与会话（2026-12-14：从「设备身份」升级为「账户身份」，旧设备身份保留兼容）
+# --------------------------------------------------------------------------
+
+SESSION_COOKIE = "wb_session"
+SESSION_DAYS = 30
+PBKDF2_ROUNDS = 120_000
+
+
+def _hash_password(password: str) -> str:
+    salt = os.urandom(16)
+    digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, PBKDF2_ROUNDS)
+    return "pbkdf2_sha256${}${}${}".format(
+        PBKDF2_ROUNDS,
+        base64.b64encode(salt).decode("ascii"),
+        base64.b64encode(digest).decode("ascii"),
+    )
+
+
+def _verify_password(password: str, stored: str) -> bool:
+    try:
+        algo, rounds, salt_b64, hash_b64 = stored.split("$")
+        if algo != "pbkdf2_sha256":
+            return False
+        salt = base64.b64decode(salt_b64)
+        expected = base64.b64decode(hash_b64)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(rounds))
+        return hmac.compare_digest(digest, expected)
+    except (ValueError, TypeError):
+        return False
+
+
+def _account_public(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "disabled": bool(row["disabled"]),
+    }
+
+
+def _account_templates(row: sqlite3.Row) -> set[str] | None:
+    if row["role"] == "admin":
+        return None
+    return _parse_device_templates(row["templates"])
+
+
+def _access_from_account(row: sqlite3.Row) -> dict:
+    return {
+        "admin": row["role"] == "admin",
+        "templates": _account_templates(row),
+        "account": _account_public(row),
+    }
+
+
+def _session_account(token: str) -> sqlite3.Row | None:
+    token = (token or "").strip()
+    if not token:
+        return None
+    now = time.time()
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT a.*, s.expires_at, s.last_seen AS session_seen"
+            " FROM sessions s JOIN accounts a ON a.id = s.account_id WHERE s.token=?",
+            (token,),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["expires_at"] < now or row["disabled"]:
+            conn.execute("DELETE FROM sessions WHERE token=?", (token,))
+            conn.commit()
+            return None
+        if now - (row["session_seen"] or 0) > 60:
+            conn.execute("UPDATE sessions SET last_seen=? WHERE token=?", (now, token))
+            conn.commit()
+    return row
+
+
+def _session_create(account_id: str) -> str:
+    token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
+    now = time.time()
+    with closing(_connect()) as conn:
+        conn.execute(
+            "INSERT INTO sessions(token, account_id, created_at, last_seen, expires_at)"
+            " VALUES(?,?,?,?,?)",
+            (token, account_id, now, now, now + SESSION_DAYS * 86400),
+        )
+        conn.execute("UPDATE accounts SET last_login=? WHERE id=?", (now, account_id))
+        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+        conn.commit()
+    return token
+
+
+def _session_destroy(token: str) -> None:
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM sessions WHERE token=?", ((token or "").strip(),))
+        conn.commit()
+
+
+def _find_account(username: str) -> sqlite3.Row | None:
+    with closing(_connect()) as conn:
+        return conn.execute(
+            "SELECT * FROM accounts WHERE username=? COLLATE NOCASE", ((username or "").strip(),)
+        ).fetchone()
+
+
+def _login_account(username: str, password: str) -> sqlite3.Row | None:
+    row = _find_account(username)
+    if row is None or row["disabled"]:
+        return None
+    if not _verify_password(password or "", row["password_hash"]):
+        return None
+    return row
+
+
+def _seed_admin_account(conn: sqlite3.Connection) -> None:
+    count = conn.execute("SELECT COUNT(*) AS n FROM accounts").fetchone()["n"]
+    if count:
+        return
+    try:
+        with open(os.path.join(_DATA_DIR, "config.json"), encoding="utf-8-sig") as handle:
+            initial = str((json.load(handle) or {}).get("token") or "").strip()
+    except (OSError, ValueError):
+        initial = ""
+    if not initial:
+        initial = uuid.uuid4().hex[:12]
+        LOGGER.warning("workbench: 初始管理员密码（随机生成，请尽快修改）: %s", initial)
+    conn.execute(
+        "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled)"
+        " VALUES(?,?,?,?,NULL,?,0)",
+        (uuid.uuid4().hex[:12], "admin", _hash_password(initial), "admin", time.time()),
+    )
+    LOGGER.info("workbench: 已创建默认管理员账户 admin（初始密码 = 访问口令）")
+
+
 def _init_db() -> None:
     with closing(_connect()) as conn:
         conn.executescript(
@@ -131,6 +268,23 @@ def _init_db() -> None:
                 key TEXT PRIMARY KEY,
                 owner TEXT NOT NULL,
                 created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS accounts (
+                id TEXT PRIMARY KEY,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'user',
+                templates TEXT,
+                created_at REAL NOT NULL,
+                last_login REAL,
+                disabled INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                account_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                last_seen REAL NOT NULL,
+                expires_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS access_tokens (
                 id TEXT PRIMARY KEY,
@@ -201,6 +355,7 @@ def _init_db() -> None:
                 " SELECT id FROM access_tokens WHERE access_tokens.device_id = devices.id"
                 ") WHERE invite_token IS NULL"
             )
+        _seed_admin_account(conn)
         conn.commit()
         # WAL 是库级设置，写一次就持久生效；必须在事务外执行，否则 SQLite 会拒绝
         conn.execute("PRAGMA journal_mode=WAL")
@@ -704,12 +859,23 @@ def _is_public_entry(request: web.Request) -> bool:
 
 
 def _request_access(request: web.Request) -> dict:
+    cached = request.get("_wb_access")
+    if cached is not None:
+        return cached
     if _is_local_admin(request):
-        return {"admin": True, "templates": None}
-    access = _device_access(_device_key(request))
+        # 只有电脑本机（127.0.0.1，且不是代理转发）才是超级管理员：这是防锁死的兜底入口
+        access = {"admin": True, "templates": None, "account": None}
+    else:
+        account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
+        if account is not None:
+            access = _access_from_account(account)
+        else:
+            # 没有登录 = 没有任何权限（设备/IP 不再授予权限）
+            access = {"admin": False, "templates": set(), "account": None}
     if access["admin"] and _is_public_entry(request):
-        # 公网入口只给访客用：设备就算被标成管理员，也不在公网授予管理权限
-        return {"admin": False, "templates": access["templates"]}
+        # 公网入口只给访客用：就算是管理员账户，也不在公网授予管理权限
+        access = {"admin": False, "templates": access["templates"], "account": access.get("account")}
+    request["_wb_access"] = access
     return access
 
 
@@ -720,10 +886,17 @@ def _require_admin(request: web.Request) -> web.Response | None:
 
 
 def _request_owner(request: web.Request) -> str:
-    """本机存的归本机（空字符串），设备存的归该设备。"""
+    """数据归属：本机空串、账户 `acct:<id>`、旧设备用设备 id。"""
+    cached = request.get("_wb_owner")
+    if cached is not None:
+        return cached
     if _is_local_admin(request):
-        return ""
-    return _device_key(request)
+        owner = ""
+    else:
+        account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
+        owner = f"acct:{account['id']}" if account is not None else _device_key(request)
+    request["_wb_owner"] = owner
+    return owner
 
 
 def _request_addr(request: web.Request) -> str:
@@ -2111,6 +2284,201 @@ async def api_prompt_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+@routes.post("/workbench/api/login")
+async def api_login(request: web.Request) -> web.Response:
+    """App / 网页用账号密码登录，成功后下发 wb_session Cookie。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    source = _auth_source(request)
+    if _auth_blocked(source):
+        return _too_many_attempts(False)
+    row = _login_account(username, password) if username else None
+    if row is None:
+        _note_auth_failure(source)
+        return _json_error("用户名或密码不对", 401)
+    _clear_auth_failures(source)
+    session = _session_create(row["id"])
+    response = web.json_response({"ok": True, "account": _account_public(row)})
+    response.set_cookie(
+        SESSION_COOKIE, session, max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax"
+    )
+    LOGGER.info("workbench: 账号登录成功（API）user=%s", row["username"])
+    return response
+
+
+@routes.post("/workbench/api/logout")
+async def api_logout(request: web.Request) -> web.Response:
+    _session_destroy(request.cookies.get(SESSION_COOKIE, ""))
+    response = web.json_response({"ok": True})
+    response.del_cookie(SESSION_COOKIE)
+    return response
+
+
+def _account_row_by_id(account_id: str) -> sqlite3.Row | None:
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+
+
+def _admin_accounts(exclude: str | None = None) -> int:
+    sql = "SELECT COUNT(*) AS n FROM accounts WHERE role='admin' AND disabled=0"
+    params: tuple = ()
+    if exclude:
+        sql += " AND id<>?"
+        params = (exclude,)
+    with closing(_connect()) as conn:
+        return int(conn.execute(sql, params).fetchone()["n"])
+
+
+_ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-\u4e00-\u9fa5]{2,32}$")
+
+
+def _account_payload(row: sqlite3.Row) -> dict:
+    templates = _parse_device_templates(row["templates"])
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "role": row["role"],
+        "templates": None if templates is None else sorted(templates),
+        "created_at": row["created_at"],
+        "last_login": row["last_login"],
+        "disabled": bool(row["disabled"]),
+    }
+
+
+@routes.get("/workbench/api/accounts")
+async def api_accounts(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT * FROM accounts ORDER BY CASE role WHEN 'admin' THEN 0 ELSE 1 END, username"
+        ).fetchall()
+        counts = {
+            row["account_id"]: row["n"]
+            for row in conn.execute(
+                "SELECT account_id, COUNT(*) AS n FROM sessions WHERE expires_at > ? GROUP BY account_id",
+                (time.time(),),
+            )
+        }
+    accounts = []
+    for row in rows:
+        item = _account_payload(row)
+        item["sessions"] = int(counts.get(row["id"], 0))
+        accounts.append(item)
+    return web.json_response({"ok": True, "accounts": accounts})
+
+
+@routes.post("/workbench/api/accounts")
+async def api_account_create(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    username = str(data.get("username") or "").strip()
+    password = str(data.get("password") or "")
+    role = "admin" if str(data.get("role") or "") == "admin" else "user"
+    if not _ACCOUNT_NAME_RE.match(username):
+        return _json_error("用户名 2~32 位，只能用中英文、数字、下划线、点和横线")
+    if len(password) < 4:
+        return _json_error("密码至少 4 位")
+    if _find_account(username) is not None:
+        return _json_error("这个用户名已经有了")
+    templates = None if role == "admin" else _parse_device_templates(json.dumps(data.get("templates") or []))
+    account_id = uuid.uuid4().hex[:12]
+    with closing(_connect()) as conn:
+        conn.execute(
+            "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled)"
+            " VALUES(?,?,?,?,?,?,0)",
+            (
+                account_id,
+                username,
+                _hash_password(password),
+                role,
+                None if templates is None else json.dumps(sorted(templates)),
+                time.time(),
+            ),
+        )
+        conn.commit()
+    LOGGER.info("workbench: 新建账户 %s (%s)", username, role)
+    return web.json_response({"ok": True, "account": _account_payload(_account_row_by_id(account_id))})
+
+
+@routes.patch("/workbench/api/accounts/{aid}")
+async def api_account_update(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    account_id = request.match_info["aid"]
+    row = _account_row_by_id(account_id)
+    if row is None:
+        return _json_error("账户不存在", 404)
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+
+    updates: list[str] = []
+    params: list = []
+    if "password" in data:
+        password = str(data.get("password") or "")
+        if len(password) < 4:
+            return _json_error("密码至少 4 位")
+        updates.append("password_hash=?")
+        params.append(_hash_password(password))
+    if "role" in data:
+        role = "admin" if str(data.get("role")) == "admin" else "user"
+        if role != "admin" and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
+            return _json_error("至少要留一个管理员账户")
+        updates.append("role=?")
+        params.append(role)
+    if "templates" in data:
+        templates = _parse_device_templates(json.dumps(data.get("templates") or []))
+        updates.append("templates=?")
+        params.append(None if templates is None else json.dumps(sorted(templates)))
+    if "disabled" in data:
+        disabled = bool(data.get("disabled"))
+        if disabled and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
+            return _json_error("至少要留一个管理员账户")
+        updates.append("disabled=?")
+        params.append(1 if disabled else 0)
+    if not updates:
+        return _json_error("没有要改的字段")
+    params.append(account_id)
+    with closing(_connect()) as conn:
+        conn.execute(f"UPDATE accounts SET {', '.join(updates)} WHERE id=?", tuple(params))
+        if "password" in data or data.get("disabled"):
+            conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        conn.commit()
+    return web.json_response({"ok": True, "account": _account_payload(_account_row_by_id(account_id))})
+
+
+@routes.delete("/workbench/api/accounts/{aid}")
+async def api_account_delete(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    account_id = request.match_info["aid"]
+    row = _account_row_by_id(account_id)
+    if row is None:
+        return _json_error("账户不存在", 404)
+    if row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
+        return _json_error("至少要留一个管理员账户")
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+        conn.commit()
+    LOGGER.info("workbench: 删除账户 %s", row["username"])
+    return web.json_response({"ok": True})
+
+
 @routes.get("/workbench/api/me")
 async def api_me(request: web.Request) -> web.Response:
     """手机端用来显示额度/到期提醒：只回自己的情况。"""
@@ -2128,7 +2496,12 @@ async def api_me(request: web.Request) -> web.Response:
                 "expired": info["expired"],
                 "exhausted": info["exhausted"],
             }
-    return web.json_response({"ok": True, "admin": access["admin"], "limit": limit})
+    return web.json_response({
+        "ok": True,
+        "admin": access["admin"],
+        "account": access.get("account"),
+        "limit": limit,
+    })
 
 
 @routes.get("/workbench/api/templates")
@@ -3984,24 +4357,61 @@ def _public_port() -> int:
     return port if 1 <= port <= 65535 else 8186
 
 
-_LOGIN_PAGE = """<!doctype html>
+_LOGIN_PAGE_HEAD = """<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>工作台 · 访问口令</title>
+<title>工作台 · 登录</title>
 <style>
 body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#111114;color:#ececf1;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
 form{width:min(86vw,320px);background:#1d1d22;border:1px solid #2b2b33;border-radius:14px;padding:22px}
-h1{font-size:16px;margin:0 0 14px}
+h1{font-size:16px;margin:0 0 4px}
+.sub{color:#8a8a96;font-size:12px;margin:0 0 14px}
+label{display:block;color:#9a9aa6;font-size:12px;margin:10px 0 4px}
 input{width:100%;box-sizing:border-box;padding:11px 12px;border:1px solid #2b2b33;border-radius:10px;background:#17171b;color:#ececf1;font:inherit}
-button{width:100%;margin-top:12px;padding:11px;border:none;border-radius:10px;background:#5b8cff;color:#fff;font:inherit;font-weight:600}
-p{color:#9a9aa6;font-size:12px;margin:10px 0 0}
-</style></head>
-<body><form method="post" action="/workbench/_auth">
+button{width:100%;margin-top:14px;padding:11px;border:none;border-radius:10px;background:#5b8cff;color:#fff;font:inherit;font-weight:600}
+p.err{color:#ff9d9d;font-size:12px;margin:10px 0 0}
+p.tip{color:#9a9aa6;font-size:12px;margin:12px 0 0}
+</style></head><body>
+<form method="post" action="/workbench/_auth">
 <h1>工作台</h1>
-<input type="password" name="token" placeholder="请输入访问口令" autofocus />
-<button type="submit">进入</button>
-<p>口令在电脑的 ComfyUI/user/workbench/config.json 里</p>
+<p class="sub">用账号登录；没有账号请找管理员开一个</p>
+<label>用户名</label>
+<input name="username" autocomplete="username" autocapitalize="off" spellcheck="false" autofocus />
+<label>密码</label>
+<input name="password" type="password" autocomplete="current-password" />
+<button type="submit">登录</button>
+{error}
+<p class="tip">管理员在电脑上：/workbench/admin →「账户」里新建账号、分配工作流</p>
 </form></body></html>"""
+
+
+def _login_page(message: str = "") -> str:
+    error = f'<p class="err">{message}</p>' if message else ""
+    return _LOGIN_PAGE_HEAD.replace("{error}", error)
+
+
+async def _handle_login_form(request: web.Request) -> web.Response:
+    source = _auth_source(request)
+    if _auth_blocked(source):
+        return _too_many_attempts(True)
+    try:
+        form = await request.post()
+    except Exception:  # noqa: BLE001
+        return web.Response(status=400, text=_login_page("表单格式不对"), content_type="text/html")
+    username = str(form.get("username") or "").strip()
+    password = str(form.get("password") or "")
+    row = _login_account(username, password) if username else None
+    if row is None:
+        _note_auth_failure(source)
+        return web.Response(status=401, text=_login_page("用户名或密码不对"), content_type="text/html")
+    _clear_auth_failures(source)
+    session = _session_create(row["id"])
+    response = _redirect("/workbench")
+    response.set_cookie(
+        SESSION_COOKIE, session, max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax"
+    )
+    LOGGER.info("workbench: 账号登录成功 user=%s", row["username"])
+    return response
 
 
 _ADMIN_DENIED_PAGE = """<!doctype html>
@@ -4106,14 +4516,13 @@ async def _workbench_gate(
     if trust_loopback and loopback:
         return None
 
-    token = _workbench_token()
-    device_id = _device_key(request, public=public)
-    device_ok = _device_approved(device_id)
-    if device_id and not loopback:
-        addr = _public_client_addr(request) if public else (request.remote or "").strip()
-        _remember_device_addr(device_id, addr)
-    # 令牌到期 / 张数用完 = 这台设备整体失效：不给看页面、也不给调接口（管理员续期后自动恢复）
-    limit_reason = _device_limit_reason(device_id) if device_ok else ""
+    # 账户登录表单：不管有没有配访问口令，都要能走这条路
+    if request.path == "/workbench/_auth" and request.method == "POST":
+        return await _handle_login_form(request)
+
+    account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
+    device_ok = account is not None
+    limit_reason = ""
     if limit_reason:
         device_ok = False
     is_api = request.path.startswith("/workbench/api/")
@@ -4122,37 +4531,9 @@ async def _workbench_gate(
 
     # 公网入口凭「邀请令牌 + 电脑点允许」两道门，不再要访问口令；
     # 但如果把设备授权关了（config.json 的 pair=false），就退回要求口令，免得公网完全裸奔。
-    need_password = (
-        token and not device_ok and not is_static and (not public or not _pairing_enabled())
-    )
-    if need_password:
-        supplied = (
-            request.query.get("token")
-            or request.headers.get("X-Workbench-Token")
-            or request.cookies.get("wb_token")
-        )
-        source = _auth_source(request)
-        if _auth_blocked(source):
-            return _too_many_attempts(is_page)
-        if not _secret_matches(str(supplied or ""), token):
-            if request.path == "/workbench/_auth" and request.method == "POST":
-                form = await request.post()
-                if _secret_matches(str(form.get("token") or ""), token):
-                    _clear_auth_failures(source)
-                    return _redirect("/workbench", token)
-            _note_auth_failure(source)
-            if is_page:
-                return web.Response(status=401, text=_LOGIN_PAGE, content_type="text/html")
-            return web.json_response({"ok": False, "error": "需要访问口令"}, status=401)
-        _clear_auth_failures(source)
-
-        # 用 ?token= 打开页面时，换成 Cookie 并去掉 URL 里的口令
-        if is_page and request.query.get("token") == token and request.cookies.get("wb_token") != token:
-            clean_url = request.rel_url.with_query(
-                {key: value for key, value in request.rel_url.query.items() if key != "token"}
-            )
-            return _redirect(str(clean_url), token)
-
+    is_login_api = request.path in ("/workbench/api/login", "/workbench/api/logout")
+    # 账户是唯一的远程通行证：没有有效会话就只给登录页 / 登录接口。
+    # （8188 本机回环仍是超级管理员，作为防锁死的兜底入口。）
     if not request.path.startswith("/workbench") or device_ok:
         return None
 
@@ -4161,16 +4542,13 @@ async def _workbench_gate(
         or request.path == "/workbench/_pair"
         or request.path.startswith("/workbench/api/pair")
         or request.path.startswith("/workbench/api/me")
+        or is_login_api
     )
-    if _pairing_enabled() and not allow_unpaired and not loopback:
-        # 试用到期 / 张数用完：只放行图库（看自己的图、下载保存），其它一律拦掉
-        if limit_reason and _gallery_only_path(request.path):
-            return None
-        if is_page:
-            return _redirect("/workbench" if limit_reason else "/workbench/_pair")
-        return web.json_response(
-            {"ok": False, "error": limit_reason or "设备未授权，请先在电脑上确认"}, status=403
-        )
+    if allow_unpaired or loopback:
+        return None
+    if is_page:
+        return web.Response(status=401, text=_login_page("请先登录"), content_type="text/html")
+    return web.json_response({"ok": False, "error": "请先登录（没有有效会话）"}, status=401)
     return None
 
 

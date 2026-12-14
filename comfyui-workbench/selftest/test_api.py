@@ -16,6 +16,20 @@ BASE = f"http://127.0.0.1:{PORT}"
 LAN = "http://127.0.0.1:8190"
 PUB = "http://127.0.0.1:8191"
 
+
+def _lan_ip():
+    import socket
+
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.connect(("8.8.8.8", 80))
+        return sock.getsockname()[0]
+    finally:
+        sock.close()
+
+
+EXT = f"http://{_lan_ip()}:8190"
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("WB_TEST_HOME") or os.path.join(HERE, ".sandbox")
 DB = os.path.join(HOME, "user", "workbench", "workbench.db")
@@ -52,6 +66,27 @@ def jcall(*args, **kwargs):
         return status, json.loads(raw or b"{}")
     except ValueError:
         return status, {"raw": raw[:200]}
+
+
+def call_full(url, method="GET", body=None, headers=None):
+    hdrs = dict(headers or {})
+    payload = None
+    if body is not None:
+        payload = json.dumps(body).encode()
+        hdrs["Content-Type"] = "application/json"
+    request = urllib.request.Request(url, data=payload, headers=hdrs, method=method)
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return response.status, response.read(), dict(response.headers)
+    except urllib.error.HTTPError as exc:
+        return exc.code, exc.read(), dict(exc.headers)
+
+
+def session_of(headers):
+    for key, value in headers.items():
+        if key.lower() == "set-cookie" and "wb_session=" in value:
+            return value.split("wb_session=", 1)[1].split(";", 1)[0]
+    return ""
 
 
 def seed():
@@ -282,22 +317,117 @@ def main():
     seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
     check("fixed: 显式种子保持不变", seeds == [777], str(seeds))
 
-    status, _ = call(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": TOKEN})
-    check("lan: 正确口令 200", status == 200, str(status))
+    # ---- 账户体系（走 8190 门口，才会真正过闸门） ----
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN}
+    )
+    admin_session = session_of(headers)
+    check("account: 管理员登录", status == 200 and bool(admin_session), f"{status} {raw[:80]}")
+    admin_h = {"Cookie": f"wb_session={admin_session}"}
+
+    status, data = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
+    check(
+        "account: me 返回账户",
+        status == 200
+        and (data.get("account") or {}).get("username") == "admin"
+        and data.get("admin") is True,
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
+    check("account: 管理员能列账户", status == 200 and len(data.get("accounts") or []) >= 1)
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "alice", "password": "alice123", "role": "user", "templates": ["tpl1"]},
+        headers=admin_h,
+    )
+    alice_id = (data.get("account") or {}).get("id") or ""
+    check("account: 新建普通账户", status == 200 and bool(alice_id), str(data)[:100])
+
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "alice", "password": "alice123"}
+    )
+    alice_session = session_of(headers)
+    alice_h = {"Cookie": f"wb_session={alice_session}"}
+    check("account: 普通账户登录", status == 200 and bool(alice_session))
+    status, data = jcall(f"{EXT}/workbench/api/me", headers=alice_h)
+    check(
+        "account: 普通账户不是管理员",
+        status == 200
+        and data.get("admin") is False
+        and (data.get("account") or {}).get("username") == "alice",
+    )
+    status, data = jcall(f"{EXT}/workbench/api/accounts", headers=alice_h)
+    check("account: 普通账户进不了账户接口", status == 403, str(status))
+    status, data = jcall(f"{EXT}/workbench/api/templates", headers=alice_h)
+    check("account: 模板按账户授权过滤", status == 200 and len(data.get("templates") or []) == 1, str(len(data.get("templates") or [])))
+
+    status, _ = jcall(f"{EXT}/workbench/api/login", "POST", {"username": "alice", "password": "wrong"})
+    check("account: 密码错误 401", status == 401, str(status))
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.steps": 8}, "batch": 1},
+        headers=alice_h,
+    )
+    alice_run = data.get("run_id") or ""
+    detail = {}
+    for _ in range(40):
+        status, detail = jcall(f"{EXT}/workbench/api/runs/{alice_run}", headers=alice_h)
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    check("account: 普通账户能给自己生成", status == 200 and (detail.get("run") or {}).get("status") == "done", str(status))
+    with sqlite3.connect(DB) as conn:
+        owner = conn.execute("SELECT owner FROM runs WHERE id=?", (alice_run,)).fetchone()[0]
+    check("account: 出图归属 acct:id", owner == f"acct:{alice_id}", str(owner))
+
+    status, data = jcall(f"{EXT}/workbench/api/gallery?limit=20", headers=admin_h)
+    check("account: 管理员能看到所有图", any(row.get("id") == alice_run for row in data.get("runs") or []))
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "bob", "password": "bob1234", "role": "user", "templates": []},
+        headers=admin_h,
+    )
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "bob", "password": "bob1234"})
+    bob_h = {"Cookie": f"wb_session={session_of(headers)}"}
+    status, data = jcall(f"{EXT}/workbench/api/gallery?limit=20", headers=bob_h)
+    check("account: 别的账户看不到 alice 的图", all(row.get("id") != alice_run for row in data.get("runs") or []))
+    status, data = jcall(f"{EXT}/workbench/api/runs/{alice_run}", headers=bob_h)
+    check("account: 越权读别人的 run 403", status == 403, str(status))
+
+    status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
+    check("account: 管理员能删账户", status == 200, str(status))
+
+    # 收尾：清掉失败计数，后面的口令限流用例才有干净状态
+    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+
+    # 未登录的远程客户端：页面给登录页、接口给 401
+    status, raw, _ = call_full(f"{EXT}/workbench/api/templates")
+    check("gate: 未登录访问接口 401", status == 401, str(status))
+    status, raw, _ = call_full(f"{EXT}/workbench")
+    check("gate: 未登录打开页面给登录表单", status == 401 and b"username" in raw, str(status))
+
+    # 跨站 POST 仍然拦（登录接口除外）
     status, _ = jcall(
-        f"{LAN}/workbench/api/publish",
+        f"{EXT}/workbench/api/publish",
         "POST",
         {"name": "x", "prompt": {}, "manifest": {}},
-        headers={"X-Workbench-Token": TOKEN},
+        headers={"Cookie": f"wb_session={admin_session}"},
         origin="https://evil.example",
     )
-    check("lan: 跨站 POST 被拒", status == 403, str(status))
-    status, _ = jcall(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": TOKEN}, origin="http://127.0.0.1:8190")
-    check("lan: 同源放行", status == 200, str(status))
+    check("gate: 跨站 POST 被拒", status == 403, str(status))
+
     for _ in range(5):
-        call(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": "wrong"})
-    status, _ = call(f"{LAN}/workbench/api/me", headers={"X-Workbench-Token": "wrong"})
-    check("lan: 第 6 次错误口令 429", status == 429, str(status))
+        jcall(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": "wrong"})
+    status, _ = jcall(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": "wrong"})
+    check("gate: 连续错密码 429", status == 429, str(status))
+    # 清掉失败计数
+    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
 
     status, data = jcall(f"{PUB}/workbench/api/me")
     check("public: admin=false", status == 200 and data.get("admin") is False, str(data)[:120])

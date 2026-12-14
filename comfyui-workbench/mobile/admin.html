@@ -460,6 +460,34 @@
 
         <section class="card">
           <div class="card-head">
+            <h2>账号 <span class="badge" id="acc-count">0</span></h2>
+            <div class="card-meta"><span class="card-updated" id="acc-updated"></span></div>
+          </div>
+          <p class="note">权限完全由账号决定：管理员看全部并能改权限；普通账号只看勾选的工作流和自己出的图。<br />
+            设备/IP 不再授予权限，手机打开工作台会先要求登录。</p>
+          <div class="row">
+            <span class="label">新建</span>
+            <input id="acc-name" class="input" maxlength="32" placeholder="用户名（中英文/数字/_-.）" autocomplete="off" spellcheck="false" />
+            <input id="acc-pass" class="input" maxlength="64" type="password" placeholder="初始密码（至少 4 位）" autocomplete="new-password" />
+            <select id="acc-role" class="input" style="flex:0 0 120px">
+              <option value="user">普通账号</option>
+              <option value="admin">管理员</option>
+            </select>
+            <button class="primary" id="acc-add">创建</button>
+          </div>
+          <div class="err" id="acc-err"></div>
+          <table>
+            <thead>
+              <tr><th>账号</th><th style="width:110px">角色</th><th style="width:210px">可见工作流</th><th style="width:130px">最近登录</th><th style="width:330px"></th></tr>
+            </thead>
+            <tbody id="acc-body"></tbody>
+          </table>
+          <div class="empty" id="acc-empty" hidden>还没有账号</div>
+          <p class="note">「改密码」会让这个账号已登录的设备立刻掉线；禁用同理。删除不可恢复。</p>
+        </section>
+
+        <section class="card" style="display:none">
+          <div class="card-head">
             <h2>设备授权 <span class="badge" id="dev-count">0</span></h2>
             <div class="card-meta">
               <span class="card-err" data-err="devices" hidden>⚠ 读取失败</span>
