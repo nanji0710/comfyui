@@ -63,6 +63,13 @@ class Settings(context: Context) {
             prefs.edit().putString("fallback_url", value.trim().trimEnd('/')).apply()
         }
 
+    /** 线路选择：auto = 优先 Tailscale、慢/不通时自动切公网；fallback = 手动强制走公网兜底 */
+    var routeMode: String
+        get() = prefs.getString("route_mode", "auto").orEmpty()
+        set(value) {
+            prefs.edit().putString("route_mode", if (value == "fallback") "fallback" else "auto").apply()
+        }
+
     companion object {
         const val DEFAULT_BASE = "http://100.x.y.z:8189"
         const val DEFAULT_FALLBACK = "https://comfyui-host.tailxxxx.ts.net"

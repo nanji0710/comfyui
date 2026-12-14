@@ -216,6 +216,8 @@ class WorkbenchApi(private val settings: Settings) {
                     // 这条也不通，试下一条
                 }
             }
+            // 都失败：如果配了公网兜底，直接把当前线路切过去，后续请求不用再等超时
+            Endpoints.useFallback(settings)
             throw e
         }
     }
