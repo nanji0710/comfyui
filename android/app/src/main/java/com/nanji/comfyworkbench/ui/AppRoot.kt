@@ -711,6 +711,14 @@ private fun ViewerImage(
         loading = {},
         error = { state ->
             val reason = state.result.throwable?.message?.take(80) ?: "网络中断或解码失败"
+            // 慢链路上第一次失败很常见：自动重试一次（换回主线路），用户不用手点
+            LaunchedEffect(state.result.throwable, attempt) {
+                if (attempt == 0) {
+                    delay(1200)
+                    Endpoints.fallback()
+                    attempt = 1
+                }
+            }
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
                 Column(
                     Modifier.padding(bottom = 18.dp, start = 24.dp, end = 24.dp),
@@ -733,8 +741,7 @@ private fun ViewerImage(
                             color = GlassColors.Ink,
                             style = MaterialTheme.typography.labelLarge,
                         )
-                    }
-                }
+                    }                }
             }
         },
     )
@@ -2179,7 +2186,7 @@ private fun GalleryViewer(
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { settled ->
             listOfNotNull(items.getOrNull(settled - 2), items.getOrNull(settled + 2)).forEach { target ->
-                val url = api.imageUrl(target.image, 1280)
+                val url = api.imageUrl(target.image, 360)
                 if (!prefetched.add(url)) return@forEach
                 imageLoader.enqueue(
                     coil.request.ImageRequest.Builder(context)
@@ -2525,7 +2532,7 @@ private fun ZoomableImage(
             AuthedImage(
                 api = api,
                 image = image,
-                width = 480,
+                width = 360,
                 contentScale = ContentScale.Fit,
                 contentDescription = contentDescription,
                 modifier = Modifier.fillMaxSize(),
@@ -2824,5 +2831,6 @@ private fun favKey(image: ImageRef): String =
     // 服务端会把 Windows 的 image\2026-12-11 归一成 image/2026-12-11，
     // 这里必须同样归一，否则收藏状态永远对不上
     "${image.type.ifBlank { "output" }}/${image.subfolder.replace("\\", "/")}/${image.filename}"
+
 
 
