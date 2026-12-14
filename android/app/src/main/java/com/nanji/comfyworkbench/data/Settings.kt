@@ -38,6 +38,13 @@ class Settings(context: Context) {
             prefs.edit().putString("access_token", value.trim()).apply()
         }
 
+    /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定） */
+    var sessionToken: String
+        get() = prefs.getString("session_token", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("session_token", value).apply()
+        }
+
     /** 配对后服务端下发的设备 cookie（局域网身份） */
     var deviceCookie: String
         get() = prefs.getString("device_cookie", "").orEmpty()
@@ -45,7 +52,19 @@ class Settings(context: Context) {
             prefs.edit().putString("device_cookie", value).apply()
         }
 
+    /**
+     * 备用线路：主地址（Tailscale）连不上时自动切过去，通常是 Tailscale Funnel 的固定公网地址。
+     * 公网入口没有管理权限，只能生成/看图，用来兜底保证能继续用。
+     * 留空 = 关闭兜底。
+     */
+    var fallbackUrl: String
+        get() = prefs.getString("fallback_url", DEFAULT_FALLBACK).orEmpty()
+        set(value) {
+            prefs.edit().putString("fallback_url", value.trim().trimEnd('/')).apply()
+        }
+
     companion object {
         const val DEFAULT_BASE = "http://100.x.y.z:8189"
+        const val DEFAULT_FALLBACK = "https://comfyui-host.tailxxxx.ts.net"
     }
 }
