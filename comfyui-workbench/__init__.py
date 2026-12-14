@@ -3733,7 +3733,7 @@ def _thumbnail_path(query: dict, width: int) -> str:
     # v 是源图版本号（mtime）：同名文件被重写时必须算成另一份缓存
     key = (
         f"{query.get('type', 'output')}/{query.get('subfolder', '')}/"
-        f"{query['filename']}@{width}@{query.get('v', '')}"
+        f"{query['filename']}@{width}@{query.get('v', '')}@q80"
     )
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
     return os.path.join(_THUMB_DIR, f"{digest}.jpg")
@@ -3753,7 +3753,8 @@ def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
             height = max(1, int(round(image.height * ratio)))
             image = image.resize((width, height), Image.LANCZOS)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            image.save(path, "JPEG", quality=90 if width >= 1024 else 82, optimize=True)
+            # 手机预览不需要 90 的质量：80 的体积约为前者 60%，大图上慢链路的差别很明显
+            image.save(path, "JPEG", quality=80 if width >= 1024 else 78, optimize=True)
         return True
     except Exception:  # noqa: BLE001 - 缩略图失败就回退原图
         LOGGER.exception("workbench: thumbnail failed")
@@ -4147,9 +4148,13 @@ async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
             if upstream.content_length:
                 stream.content_length = upstream.content_length
             await stream.prepare(request)
-            async for chunk in upstream.content.iter_chunked(65536):
-                await stream.write(chunk)
-            await stream.write_eof()
+            try:
+                async for chunk in upstream.content.iter_chunked(65536):
+                    await stream.write(chunk)
+                await stream.write_eof()
+            except ConnectionError:
+                # 手机弱网 / 用户退出看图时很常见：客户端先断开，不是服务端错误，别刷 traceback
+                LOGGER.debug("workbench: client left while streaming %s", request.path)
             return stream
 
 
