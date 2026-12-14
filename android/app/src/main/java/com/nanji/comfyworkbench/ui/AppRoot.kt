@@ -338,6 +338,12 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (liveLatency >= 800) GlassColors.Warn else GlassColors.InkFaint,
                             )
+                            Spacer(Modifier.width(4.dp))
+                            GlassIconButton(
+                                icon = GlassIcon.Gear,
+                                onClick = { showSettings = true },
+                                contentDescription = "设置（账号 / 线路 / 退出登录）",
+                            )
                         }
                     }
                 },
@@ -371,6 +377,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         },
                         onLogout = {
                             settings.sessionToken = ""
+                            settings.savedPassword = ""
                             WorkbenchStore.clear()
                             showSettings = false
                             pairGate = true
@@ -590,6 +597,16 @@ private fun LoginScreen(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
+            if (settings.savedUsername.isNotBlank()) {
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassChip("换个账号", false, onClick = {
+                        username = ""
+                        password = ""
+                        status = "输入另一个账号的用户名和密码"
+                    })
+                }
+            }
             Spacer(Modifier.height(18.dp))
             GlassButton(onClick = { submit() }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
                 if (busy) {
