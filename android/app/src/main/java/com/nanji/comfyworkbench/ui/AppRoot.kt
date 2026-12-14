@@ -158,8 +158,21 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var lanHint by remember { mutableStateOf<String?>(lanHintNow()) }
     // 当前是不是走公网兜底（手动切换按钮显示用）
     var routeFallback by remember { mutableStateOf(Endpoints.activeIsFallback) }
+
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 顶部胶囊：在 Tailscale / 公网兜底之间手动切换（普通账号也能用，不依赖管理页）
+    fun toggleRoute() {
+        val goFallback = !Endpoints.activeIsFallback
+        settings.routeMode = if (goFallback) "fallback" else "auto"
+        scope.launch {
+            Endpoints.fallback()
+            Endpoints.resolve(context, settings)
+            routeBase = Endpoints.activeBase(settings)
+            routeFallback = Endpoints.activeIsFallback
+            lanHint = lanHintNow()
+        }
+    }
 
     LaunchedEffect(Unit) {
         // 先用进程内缓存点亮界面（切页签/重进 App 都不再白屏转圈），再决定要不要刷
@@ -297,6 +310,15 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 },
                 showBack = detail != null || showSettings,
                 onBack = { if (detail != null) detail = null else showSettings = false },
+                trailing = {
+                    if (detail == null && !showSettings) {
+                        GlassChip(
+                            label = if (routeFallback) "公网" else "Tailscale",
+                            selected = routeFallback,
+                            onClick = { toggleRoute() },
+                        )
+                    }
+                },
             )
             // 内容到玻璃底栏上方为止（底栏 64dp + 上下留白 20dp + 8dp 间隔 = 92dp）：
             // 内容不会钻到底栏下面，从根上杜绝“内容从玻璃里透出来”；各列表自己再留 128dp 底部内边距
@@ -337,18 +359,6 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         serverLabel = routeBase,
                         isAdmin = isAdmin,
                         lanHint = lanHint,
-                        routeFallback = routeFallback,
-                        onToggleRoute = {
-                            val goFallback = !routeFallback
-                            settings.routeMode = if (goFallback) "fallback" else "auto"
-                            scope.launch {
-                                Endpoints.fallback()
-                                Endpoints.resolve(context, settings)
-                                routeBase = Endpoints.activeBase(settings)
-                                routeFallback = Endpoints.activeIsFallback
-                                lanHint = lanHintNow()
-                            }
-                        },
                         onOpen = openTemplate,
                         onNeedPair = { pairGate = true },
                     )
@@ -584,7 +594,12 @@ private fun LoginScreen(
 }
 
 @Composable
-private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {
+private fun Header(
+    title: String,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    trailing: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -602,6 +617,7 @@ private fun Header(title: String, showBack: Boolean, onBack: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
+        trailing?.invoke()
     }
 }
 
@@ -761,8 +777,6 @@ private fun TemplatesScreen(
     serverLabel: String,
     isAdmin: Boolean,
     lanHint: String?,
-    routeFallback: Boolean,
-    onToggleRoute: () -> Unit,
     onOpen: (String) -> Unit,
     onNeedPair: () -> Unit,
 ) {
@@ -855,8 +869,6 @@ private fun TemplatesScreen(
                     loading = loading,
                     updatedAt = updatedAt,
                     lanHint = lanHint,
-                    routeFallback = routeFallback,
-                    onToggleRoute = onToggleRoute,
                     onRefresh = { if (!loading) reload += 1 },
                 )
             }
@@ -878,8 +890,6 @@ private fun StatusStrip(
     loading: Boolean,
     updatedAt: Long,
     lanHint: String?,
-    routeFallback: Boolean,
-    onToggleRoute: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -913,12 +923,6 @@ private fun StatusStrip(
                 )
             }
         }
-        GlassChip(
-            label = if (routeFallback) "公网" else "Tailscale",
-            selected = routeFallback,
-            onClick = onToggleRoute,
-        )
-        Spacer(Modifier.width(8.dp))
         RefreshChip(loading, onRefresh)
     }
 }
