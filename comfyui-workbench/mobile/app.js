@@ -1755,9 +1755,16 @@ function closePromptLibrary() {
   if (modal) modal.remove();
 }
 
-async function fetchPrompts() {
+/* 提示词库分正向 / 反向：按字段标签或连接名判断，认不出来的按正向处理 */
+function promptKindOf(param) {
+  const text = `${param?.label || ""} ${param?.input || ""} ${param?.key || ""}`.toLowerCase();
+  return /反向|negative|反相/.test(text) ? "negative" : "positive";
+}
+
+async function fetchPrompts(kind) {
   try {
-    const data = await request("/workbench/api/prompts");
+    const query = kind && kind !== "all" ? `?kind=${encodeURIComponent(kind)}` : "";
+    const data = await request(`/workbench/api/prompts${query}`);
     return data.prompts || [];
   } catch {
     return [];
@@ -1766,6 +1773,9 @@ async function fetchPrompts() {
 
 async function openPromptLibrary(param, textarea) {
   closePromptLibrary();
+
+  const fieldKind = promptKindOf(param);
+  let kindFilter = fieldKind;
 
   const modal = document.createElement("div");
   modal.id = "lib-modal";
@@ -1776,11 +1786,20 @@ async function openPromptLibrary(param, textarea) {
         <h2>提示词库</h2>
         <button class="mini-btn" data-lib-close>✕</button>
       </div>
+      <div class="lib-filter-row">
+        <button class="lib-seg${fieldKind === "positive" ? " on" : ""}" type="button" data-lib-kind="positive">正向</button>
+        <button class="lib-seg${fieldKind === "negative" ? " on" : ""}" type="button" data-lib-kind="negative">反向</button>
+        <button class="lib-seg" type="button" data-lib-kind="all">全部</button>
+      </div>
       <div class="lib-search-row">
         <input id="lib-search" type="search" placeholder="搜索名字或内容…" autocomplete="off" />
       </div>
       <div class="lib-list" id="lib-list"><div class="lib-empty">加载中…</div></div>
       <div class="lib-actions">
+        <select id="lib-mode" class="lib-mode" aria-label="插入方式">
+          <option value="replace">替换</option>
+          <option value="append">追加</option>
+        </select>
         <button id="lib-save">保存当前内容</button>
         <button class="primary" id="lib-cancel">关闭</button>
       </div>
@@ -1800,9 +1819,12 @@ async function openPromptLibrary(param, textarea) {
       : cache;
 
     if (!prompts.length) {
-      list.innerHTML = cache.length
-        ? '<div class="lib-empty">没有匹配的提示词</div>'
-        : '<div class="lib-empty">还没有保存的提示词<br />写一段内容后点「保存当前内容」</div>';
+      const placeholder = cache.length
+        ? "没有匹配的提示词"
+        : kindFilter === "all"
+          ? "还没有保存的提示词<br />写一段内容后点「保存当前内容」"
+          : "这个类型还没有提示词<br />写一段内容后点「保存当前内容」";
+      list.innerHTML = `<div class="lib-empty">${placeholder}</div>`;
       return;
     }
 
@@ -1816,18 +1838,25 @@ async function openPromptLibrary(param, textarea) {
     let html = "";
     for (const [group, items] of groups) {
       html += `<div class="lib-group">${escapeHtml(group)}</div>`;
-      html += items.map((prompt) => `
+      html += items.map((prompt) => {
+        const kind = prompt.kind === "negative" ? "negative" : "positive";
+        return `
       <div class="lib-item" data-pick="${escapeHtml(prompt.id)}">
         <button class="lib-del" data-del="${escapeHtml(prompt.id)}" title="删除">✕</button>
-        <div class="t">${escapeHtml(prompt.label || "未命名")}</div>
+        <div class="t">
+          <span class="lib-kind ${kind}">${kind === "negative" ? "反向" : "正向"}</span>
+          <span class="lib-label">${escapeHtml(prompt.label || "未命名")}</span>
+          ${prompt.shared ? '<span class="lib-shared">共享</span>' : ""}
+        </div>
         <div class="x">${escapeHtml(prompt.text)}</div>
-      </div>`).join("");
+      </div>`;
+      }).join("");
     }
     list.innerHTML = html;
   };
 
   const reload = async () => {
-    cache = await fetchPrompts();
+    cache = await fetchPrompts(kindFilter);
     render();
   };
 
@@ -1844,6 +1873,19 @@ async function openPromptLibrary(param, textarea) {
       return;
     }
 
+    const seg = event.target.closest("[data-lib-kind]");
+    if (seg) {
+      const next = seg.dataset.libKind || "all";
+      if (next !== kindFilter) {
+        kindFilter = next;
+        modal.querySelectorAll("[data-lib-kind]").forEach((node) => {
+          node.classList.toggle("on", node === seg);
+        });
+        await reload();
+      }
+      return;
+    }
+
     const del = event.target.closest("[data-del]");
     if (del) {
       await request(`/workbench/api/prompts/${del.dataset.del}`, { method: "DELETE" }).catch(() => {});
@@ -1855,11 +1897,20 @@ async function openPromptLibrary(param, textarea) {
     if (pick) {
       const found = cache.find((item) => item.id === pick.dataset.pick);
       if (found) {
-        textarea.value = found.text;
-        state.values[param.key] = found.text;
+        const modeEl = modal.querySelector("#lib-mode");
+        const mode = modeEl ? modeEl.value : "replace";
+        const current = textarea.value || "";
+        if (mode === "append" && current.trim()) {
+          const joiner = current.endsWith("\n") ? "" : "\n";
+          textarea.value = `${current}${joiner}${found.text}`;
+        } else {
+          textarea.value = found.text;
+        }
+        state.values[param.key] = textarea.value;
+        textarea.dispatchEvent(new Event("input", { bubbles: true }));
         autoGrow(textarea);
         closePromptLibrary();
-        toast(`已插入「${found.label || "未命名"}」`);
+        toast(`${mode === "append" ? "已追加" : "已插入"}「${found.label || "未命名"}」`);
       }
     }
   });
@@ -1880,11 +1931,12 @@ async function openPromptLibrary(param, textarea) {
         body: JSON.stringify({
           text,
           label,
+          kind: fieldKind,
           template: state.template?.name || "",
         }),
       });
       await reload();
-      toast("已保存到提示词库");
+      toast(`已保存到提示词库（${fieldKind === "negative" ? "反向" : "正向"}）`);
     } catch (error) {
       toast(`保存失败：${error.message}`, true);
     }

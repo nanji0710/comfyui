@@ -322,6 +322,15 @@ def _init_db() -> None:
                 "UPDATE prompts SET owner=(SELECT id FROM devices"
                 " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
             )
+        if "kind" not in prompt_columns:
+            # 提示词库分正向 / 反向；老数据没有这个概念，一律按正向
+            conn.execute("ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'positive'")
+        if "shared" not in prompt_columns:
+            # 共享 = 所有账号、所有工作流都能取用（统一管理）；默认共享，老提示词升级后所有人可见
+            conn.execute("ALTER TABLE prompts ADD COLUMN shared INTEGER NOT NULL DEFAULT 1")
+        if "updated_at" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN updated_at REAL")
+            conn.execute("UPDATE prompts SET updated_at=created_at WHERE updated_at IS NULL")
         device_columns = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
         if "last_addr" not in device_columns:
             conn.execute("ALTER TABLE devices ADD COLUMN last_addr TEXT")
@@ -1236,45 +1245,116 @@ def _note_pair_failure(key: str) -> None:
 # 提示词库
 # --------------------------------------------------------------------------
 
-def _list_prompts(owner: str | None = None) -> list[dict]:
-    """owner=None 表示全部（管理员）；否则只给这台设备自己存的。"""
-    sql = "SELECT id, text, label, template, created_at, owner FROM prompts"
-    params: tuple = ()
+PROMPT_KINDS = ("positive", "negative")
+
+
+def _prompt_kind(value: Any) -> str:
+    """kind 只认 positive / negative；旧客户端不带或瞎填的一律按正向。"""
+    kind = str(value or "").strip().lower()
+    return "negative" if kind == "negative" else "positive"
+
+
+def _as_flag(value: Any) -> bool:
+    """前端可能传 true / 1 / "1" / "true"；其余按 false。"""
+    if isinstance(value, str):
+        return value.strip().lower() in ("1", "true", "yes", "on")
+    return bool(value)
+
+
+def _prompt_public(row: Any) -> dict:
+    return {
+        "id": row["id"],
+        "text": row["text"],
+        "label": row["label"],
+        "kind": _prompt_kind(row["kind"]),
+        "template": row["template"],
+        "owner": row["owner"],
+        "shared": bool(row["shared"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"] or row["created_at"],
+    }
+
+
+_PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, created_at, updated_at"
+
+
+def _get_prompt(pid: str) -> dict | None:
+    with closing(_connect()) as conn:
+        row = conn.execute(f"SELECT {_PROMPT_COLUMNS} FROM prompts WHERE id=?", (pid,)).fetchone()
+    return _prompt_public(row) if row is not None else None
+
+
+def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dict]:
+    """提示词库统一管理：owner=None 是管理员（全部），否则给「所有共享的 + 自己存的」。"""
+    sql = f"SELECT {_PROMPT_COLUMNS} FROM prompts"
+    where: list[str] = []
+    params: list = []
     if owner is not None:
-        sql += " WHERE owner=?"
-        params = (owner,)
+        where.append("(shared=1 OR owner=?)")
+        params.append(owner)
+    normalized = str(kind or "").strip().lower()
+    if normalized in PROMPT_KINDS:
+        where.append("kind=?")
+        params.append(normalized)
+    if where:
+        sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC"
     with closing(_connect()) as conn:
-        rows = conn.execute(sql, params).fetchall()
-    return [
-        {
-            "id": row["id"],
-            "text": row["text"],
-            "label": row["label"],
-            "template": row["template"],
-            "created_at": row["created_at"],
-            "owner": row["owner"],
-        }
-        for row in rows
-    ]
+        rows = conn.execute(sql, tuple(params)).fetchall()
+    return [_prompt_public(row) for row in rows]
 
 
-def _save_prompt(text: str, label: str | None, template: str | None = None, owner: str = "") -> str:
+def _save_prompt(
+    text: str,
+    label: str | None,
+    template: str | None = None,
+    owner: str = "",
+    kind: str = "positive",
+    shared: bool = False,
+) -> str:
     pid = uuid.uuid4().hex[:12]
+    now = time.time()
     with closing(_connect()) as conn:
         conn.execute(
-            "INSERT INTO prompts(id, text, label, template, owner, created_at) VALUES(?,?,?,?,?,?)",
+            "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 text[:8000],
                 (label or "")[:60] or None,
+                _prompt_kind(kind),
                 (template or "")[:60] or None,
                 owner or None,
-                time.time(),
+                1 if shared else 0,
+                now,
+                now,
             ),
         )
         conn.commit()
     return pid
+
+
+def _update_prompt(pid: str, fields: dict) -> dict | None:
+    """只改白名单里的字段；返回改完的提示词（不存在返回 None）。"""
+    allowed = ("text", "label", "kind", "shared")
+    sets: list[str] = []
+    params: list = []
+    for key in allowed:
+        if key not in fields:
+            continue
+        sets.append(f"{key}=?")
+        params.append(fields[key])
+    if not sets:
+        return _get_prompt(pid)
+    sets.append("updated_at=?")
+    params.append(time.time())
+    params.append(pid)
+    with closing(_connect()) as conn:
+        cur = conn.execute(f"UPDATE prompts SET {', '.join(sets)} WHERE id=?", tuple(params))
+        conn.commit()
+        if cur.rowcount <= 0:
+            return None
+    return _get_prompt(pid)
 
 
 def _delete_prompt(pid: str, owner: str | None = None) -> bool:
@@ -2268,11 +2348,16 @@ async def api_device_delete(request: web.Request) -> web.Response:
 
 @routes.get("/workbench/api/prompts")
 async def api_prompts(request: web.Request) -> web.Response:
+    """提示词库：管理员看全部；普通账号看「所有共享的 + 自己的」。
+
+    `?kind=positive|negative|all`（缺省 all）按正/反向过滤；老客户端不带 kind 也能用。
+    """
     access = _request_access(request)
-    prompts = _list_prompts(None if access["admin"] else _request_owner(request))
-    if access["templates"] is not None:
-        names = _template_names(access["templates"])
-        prompts = [item for item in prompts if not item["template"] or item["template"] in names]
+    kind = str(request.query.get("kind") or "").strip().lower()
+    prompts = _list_prompts(
+        None if access["admin"] else _request_owner(request),
+        kind if kind in PROMPT_KINDS else None,
+    )
     return web.json_response({"ok": True, "prompts": prompts, "admin": access["admin"]})
 
 
@@ -2287,22 +2372,65 @@ async def api_prompt_save(request: web.Request) -> web.Response:
     text = str(data.get("text") or "").strip()
     if not text:
         return _json_error("提示词不能为空")
+    access = _request_access(request)
     template = str(data.get("template") or "").strip()
     if template:
-        access = _request_access(request)
         if access["templates"] is not None:
             allowed_names = {
                 item["name"] for item in _list_templates() if item["id"] in access["templates"]
             }
             if template not in allowed_names:
                 return _json_error("没有这个工作流的权限", 403)
+    # 共享只有管理员能开：普通账号存的一律只归自己
+    shared = _as_flag(data.get("shared", True)) if access["admin"] else False
     pid = _save_prompt(
         text,
         str(data.get("label") or "").strip() or None,
         template or None,
         _request_owner(request),
+        _prompt_kind(data.get("kind")),
+        shared,
     )
-    return web.json_response({"ok": True, "id": pid})
+    return web.json_response({"ok": True, "id": pid, "prompt": _get_prompt(pid)}, status=201)
+
+
+@routes.patch("/workbench/api/prompts/{pid}")
+async def api_prompt_update(request: web.Request) -> web.Response:
+    """改提示词：只有 owner 或管理员能改；普通账号不能把 shared 改成 true。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    access = _request_access(request)
+    pid = request.match_info["pid"]
+    row = _get_prompt(pid)
+    if row is None:
+        return _json_error("提示词不存在", 404)
+    owner = None if access["admin"] else _request_owner(request)
+    if owner is not None and (row.get("owner") or "") != owner:
+        return _json_error("只能改自己的提示词", 403)
+
+    fields: dict = {}
+    if "text" in data:
+        text = str(data.get("text") or "").strip()
+        if not text:
+            return _json_error("提示词不能为空")
+        fields["text"] = text[:8000]
+    if "label" in data:
+        fields["label"] = (str(data.get("label") or "").strip())[:60] or None
+    if "kind" in data:
+        fields["kind"] = _prompt_kind(data.get("kind"))
+    if "shared" in data:
+        shared = _as_flag(data.get("shared"))
+        if shared and not access["admin"]:
+            return _json_error("只有管理员能共享提示词", 403)
+        fields["shared"] = 1 if shared else 0
+    updated = _update_prompt(pid, fields)
+    if updated is None:
+        return _json_error("提示词不存在", 404)
+    return web.json_response({"ok": True, "prompt": updated})
 
 
 @routes.delete("/workbench/api/prompts/{pid}")
@@ -3103,15 +3231,19 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                 skipped += 1
                 continue
             conn.execute(
-                "INSERT OR IGNORE INTO prompts(id, text, label, template, owner, created_at)"
-                " VALUES(?,?,?,?,?,?)",
+                "INSERT OR IGNORE INTO prompts"
+                "(id, text, label, kind, template, owner, shared, created_at, updated_at)"
+                " VALUES(?,?,?,?,?,?,?,?,?)",
                 (
                     str(prompt.get("id") or uuid.uuid4().hex[:12]),
                     text[:8000],
                     (prompt.get("label") or "")[:60] or None,
+                    _prompt_kind(prompt.get("kind")),
                     (prompt.get("template") or "")[:60] or None,
                     prompt.get("owner") or None,
+                    1 if _as_flag(prompt.get("shared", True)) else 0,
                     prompt.get("created_at") or now,
+                    prompt.get("updated_at") or prompt.get("created_at") or now,
                 ),
             )
             restored += 1

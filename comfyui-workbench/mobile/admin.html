@@ -95,6 +95,16 @@
     .filters select.input { flex: 0 1 160px; }
     .tok { font-family: ui-monospace, Consolas, monospace; color:#7fb0ff; word-break: break-all; }
 
+    /* ---------------- 提示词库 ---------------- */
+    .lib-editor { margin: 4px 0 14px; padding: 12px 12px 2px; border:1px solid var(--line); border-radius:10px; background:#121218; }
+    .lib-editor textarea.input { width: 100%; min-height: 84px; resize: vertical; line-height: 1.55; font-family: inherit; }
+    .lib-radio { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:13px; }
+    .lib-radio input { accent-color: var(--accent); }
+    .lib-table { min-width: 760px; }
+    .lib-title { display:block; font-size:12.5px; color:var(--text); }
+    .lib-text { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; font-size:12.5px; color:var(--muted); word-break:break-word; }
+    .lib-src { font-size:12px; color:var(--muted); }
+
     /* ---------------- 运行状态：进度条 ---------------- */
     .status-body { min-width:0; }
     .metric { margin-bottom:10px; }
@@ -186,7 +196,7 @@
       .wb-modal-body { font-size: 13px; }
       .filters { gap: 6px; }
       .filters .input, .filters select.input { flex: 1 1 100%; }
-      .runs-table, .dev-table, .tok-table { min-width: 0; }
+      .runs-table, .dev-table, .tok-table, .lib-table { min-width: 0; }
       .runs-table { table-layout: auto; }
       .bar { height: 7px; }
       .run-err { max-width: 100%; }
@@ -573,6 +583,58 @@
           </table>
           <div class="empty" id="tpl-empty" hidden>还没有发布任何模板</div>
           <p class="note">要新增或修改模板：回到 ComfyUI，打开工作流 → 点「📱 发布到工作台」。</p>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2>提示词库 <span class="badge" id="lib-count">0</span></h2>
+            <div class="card-meta">
+              <span class="card-err" data-err="prompts" hidden>⚠ 读取失败</span>
+              <span class="upd" data-upd="prompts">更新于 --:--:--</span>
+            </div>
+          </div>
+          <p class="note">正向 / 反向提示词统一放在这里，<b>所有工作流</b>都能调用：勾了「共享」的提示词所有账号都看得到，不共享的只有自己可见。
+            手机端填提示词时点输入框旁的「📚」就能挑，默认按当前字段是正向还是反向过滤。</p>
+          <div class="row">
+            <button class="primary" id="lib-new" type="button">新建提示词</button>
+            <span class="note" id="lib-editor-hint">新建或编辑时在下面的表单里填内容。</span>
+          </div>
+          <div class="lib-editor" id="lib-editor" hidden>
+            <div class="row">
+              <span class="label">内容</span>
+              <textarea id="lib-text" class="input" rows="3" maxlength="8000" placeholder="提示词内容…" aria-label="提示词内容"></textarea>
+            </div>
+            <div class="row">
+              <span class="label">名字</span>
+              <input id="lib-label" class="input" maxlength="60" placeholder="给这条提示词起个名字（可空）" autocomplete="off" spellcheck="false" aria-label="提示词名字" />
+            </div>
+            <div class="row">
+              <span class="label">类型</span>
+              <label class="lib-radio"><input type="radio" name="lib-kind" value="positive" checked /> 正向</label>
+              <label class="lib-radio"><input type="radio" name="lib-kind" value="negative" /> 反向</label>
+              <label class="lib-radio"><input id="lib-shared" type="checkbox" checked /> 共享给所有人</label>
+            </div>
+            <div class="row">
+              <button class="primary" id="lib-save" type="button">保存</button>
+              <button id="lib-cancel" type="button">取消</button>
+              <span class="err" id="lib-err"></span>
+            </div>
+          </div>
+          <div class="filters">
+            <select id="lib-filter" class="input" aria-label="按类型筛选提示词">
+              <option value="all">全部类型</option>
+              <option value="positive">正向</option>
+              <option value="negative">反向</option>
+            </select>
+            <input id="lib-search" class="input" type="search" placeholder="搜索名字 / 内容 / 来源模板" aria-label="搜索提示词" autocomplete="off" spellcheck="false" />
+          </div>
+          <table class="lib-table">
+            <thead>
+              <tr><th scope="col">提示词</th><th scope="col" style="width:70px">类型</th><th scope="col" style="width:110px">来源模板</th><th scope="col" style="width:130px">归属</th><th scope="col" style="width:130px">更新时间</th><th scope="col" style="width:140px"></th></tr>
+            </thead>
+            <tbody id="lib-body"></tbody>
+          </table>
+          <div class="empty" id="lib-empty" hidden>还没有提示词</div>
         </section>
 
         <section class="card">

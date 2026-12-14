@@ -1590,6 +1590,7 @@ async function refreshAll(silent) {
         loadDevices(true),
         loadTokens(),
         loadTemplates(),
+        loadPrompts(),
         loadLog(),
       ]);
       const failed =
@@ -1990,6 +1991,8 @@ async function loadAccounts() {
     const data = await api("/workbench/api/accounts");
     accState.list = data.accounts || [];
     renderAccounts();
+    // 提示词库的「归属」列要用账号名，账号读完重画一次
+    if (typeof renderPrompts === "function") renderPrompts();
     if (typeof markUpdated === "function") markUpdated("acc");
   } catch (error) {
     if (typeof markFailed === "function") markFailed("acc", error.message);
@@ -2124,3 +2127,201 @@ document.addEventListener("visibilitychange", () => {
 loadAccounts();
 setInterval(loadAccounts, 15000);
 
+/* ───────────────────────── 提示词库（正向 / 反向 + 共享） ───────────────────────── */
+
+const libState = { list: [], kind: "all", query: "", editingId: "" };
+
+function libKindBadge(kind) {
+  return kind === "negative"
+    ? '<span class="badge warn">反向</span>'
+    : '<span class="badge ok">正向</span>';
+}
+
+function libOwnerText(owner) {
+  if (!owner) return "本机";
+  if (owner.startsWith("acct:")) {
+    const id = owner.slice(5);
+    const account = accState.list.find((row) => row.id === id);
+    return account ? escapeHtml(account.username) : `账号 ${escapeHtml(id)}`;
+  }
+  return escapeHtml(owner);
+}
+
+function renderPrompts() {
+  const body = el("lib-body");
+  const empty = el("lib-empty");
+  if (!body) return;
+  el("lib-count").textContent = libState.list.length;
+
+  const query = (libState.query || "").trim().toLowerCase();
+  const list = query
+    ? libState.list.filter((item) =>
+        `${item.label || ""} ${item.text || ""} ${item.template || ""}`.toLowerCase().includes(query),
+      )
+    : libState.list;
+
+  if (!list.length) {
+    body.innerHTML = "";
+    empty.hidden = false;
+    empty.textContent = libState.list.length ? "没有匹配的提示词" : "还没有提示词，点「新建提示词」加一条。";
+    return;
+  }
+  empty.hidden = true;
+  body.innerHTML = list.map((item) => `<tr>
+      <td data-label="提示词">
+        <span class="lib-title">${escapeHtml(item.label || "未命名")}${item.shared ? ' <span class="badge">共享</span>' : ""}</span>
+        <span class="lib-text">${escapeHtml(item.text || "")}</span>
+      </td>
+      <td data-label="类型">${libKindBadge(item.kind)}</td>
+      <td data-label="来源模板"><span class="lib-src">${escapeHtml(item.template || "—")}</span></td>
+      <td data-label="归属">${libOwnerText(item.owner)}</td>
+      <td data-label="更新时间">${fmtTime(item.updated_at || item.created_at)}</td>
+      <td class="actions">
+        <button data-lib-edit="${escapeHtml(item.id)}">编辑</button>
+        <button class="danger" data-lib-del="${escapeHtml(item.id)}" data-name="${escapeHtml(item.label || "")}">删除</button>
+      </td>
+    </tr>`).join("");
+}
+
+async function loadPrompts() {
+  try {
+    const kind = libState.kind || "all";
+    const data = await api(`/workbench/api/prompts?kind=${encodeURIComponent(kind)}`);
+    libState.list = data.prompts || [];
+    renderPrompts();
+    markUpdated("prompts");
+  } catch (error) {
+    markFailed("prompts", error.message);
+  }
+}
+
+function libPickedKind() {
+  const picked = document.querySelector('input[name="lib-kind"]:checked');
+  return picked ? picked.value : "positive";
+}
+
+function libSetKind(kind) {
+  const value = kind === "negative" ? "negative" : "positive";
+  document.querySelectorAll('input[name="lib-kind"]').forEach((box) => {
+    box.checked = box.value === value;
+  });
+}
+
+function openPromptEditor(item) {
+  libState.editingId = item ? item.id : "";
+  el("lib-editor").hidden = false;
+  el("lib-text").value = item ? item.text || "" : "";
+  el("lib-label").value = item ? item.label || "" : "";
+  libSetKind(item ? item.kind : libState.kind === "negative" ? "negative" : "positive");
+  el("lib-shared").checked = item ? Boolean(item.shared) : true;
+  el("lib-err").textContent = "";
+  el("lib-editor-hint").textContent = item
+    ? `正在编辑「${item.label || "未命名"}」`
+    : "新建：填好内容点「保存」。";
+  el("lib-editor").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  el("lib-text").focus();
+}
+
+function closePromptEditor() {
+  libState.editingId = "";
+  el("lib-editor").hidden = true;
+  el("lib-editor-hint").textContent = "新建或编辑时在下面的表单里填内容。";
+  el("lib-err").textContent = "";
+}
+
+async function savePrompt() {
+  const text = (el("lib-text").value || "").trim();
+  if (!text) {
+    el("lib-err").textContent = "提示词内容不能为空";
+    el("lib-text").focus();
+    return;
+  }
+  const body = {
+    text,
+    label: (el("lib-label").value || "").trim(),
+    kind: libPickedKind(),
+    shared: el("lib-shared").checked,
+  };
+  const editingId = libState.editingId;
+  await action(
+    el("lib-save"),
+    "prompt:save",
+    "保存中…",
+    async () => {
+      if (editingId) {
+        await api(`/workbench/api/prompts/${encodeURIComponent(editingId)}`, {
+          method: "PATCH",
+          headers: JSON_HEADERS,
+          body: JSON.stringify(body),
+        });
+        wbNotify("提示词已更新", "ok");
+      } else {
+        await api("/workbench/api/prompts", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: JSON.stringify(body),
+        });
+        wbNotify("提示词已加入库", "ok");
+      }
+      closePromptEditor();
+      await loadPrompts();
+      return true;
+    },
+    "保存提示词失败",
+  );
+}
+
+async function deletePrompt(button, id, label) {
+  const ok = await wbConfirm({
+    title: `删除提示词「${label || "未命名"}」？`,
+    body: "删掉后这个提示词就不能再被调用了，工作流本身不受影响。",
+    danger: true,
+  });
+  if (!ok) return;
+  await action(
+    button,
+    `prompt:del:${id}`,
+    "删除中…",
+    async () => {
+      await api(`/workbench/api/prompts/${encodeURIComponent(id)}`, { method: "DELETE" });
+      wbNotify("提示词已删除", "ok");
+      if (libState.editingId === id) closePromptEditor();
+      await loadPrompts();
+      return true;
+    },
+    "删除提示词失败",
+  );
+}
+
+function bindPromptEvents() {
+  el("lib-new").addEventListener("click", () => openPromptEditor(null));
+  el("lib-cancel").addEventListener("click", closePromptEditor);
+  el("lib-save").addEventListener("click", savePrompt);
+  el("lib-filter").addEventListener("change", () => {
+    libState.kind = el("lib-filter").value || "all";
+    loadPrompts();
+  });
+  el("lib-search").addEventListener("input", () => {
+    libState.query = el("lib-search").value || "";
+    renderPrompts();
+  });
+
+  document.addEventListener("click", async (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const edit = target.closest("[data-lib-edit]");
+    if (edit) {
+      const item = libState.list.find((row) => row.id === edit.dataset.libEdit);
+      if (item) openPromptEditor(item);
+      return;
+    }
+    const del = target.closest("[data-lib-del]");
+    if (del) {
+      await deletePrompt(del, del.dataset.libDel || "", del.dataset.name || "");
+    }
+  });
+}
+
+bindPromptEvents();
+loadPrompts();
+setInterval(loadPrompts, 20000);

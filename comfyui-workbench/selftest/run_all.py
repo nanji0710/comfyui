@@ -30,6 +30,11 @@ def wait_health(timeout=30.0):
 def main():
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
+    # 端口上已经有实例（上一次没退干净 / 别的审计脚本起的沙箱）时，别再起第二个：
+    # 新实例绑不上端口会静默失败，测试就会打到那个旧实例上，结果不可信。
+    if wait_health(timeout=1.5):
+        print(f"selftest: 端口 {PORT} 上已经有实例在跑，先结束它再跑（可能是上一次测试或审计脚本留下的）")
+        return 1
     server = subprocess.Popen([PYTHON, os.path.join(HERE, "run.py")], env=env)
     try:
         if not wait_health():

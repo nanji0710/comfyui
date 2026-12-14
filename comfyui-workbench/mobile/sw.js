@@ -1,6 +1,6 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v2";
+const CACHE = "workbench-shell-v3";
 const SHELL = [
   "/workbench/",
   "/workbench/static/style.css",
