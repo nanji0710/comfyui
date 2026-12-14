@@ -1,10 +1,12 @@
 """comfyui-workbench 后端回归（配合 selftest/run.py 或 selftest/run_all.py 使用）。
 
 覆盖：健康检查、状态缓存、运行归属、收藏归属、配置白名单、磁盘统计/清理、
-日志尾部、备份往返、口令门限流、跨站拦截、公网入口降权。
+日志尾部、备份往返、口令门限流、跨站拦截、公网入口降权、提示词库（正/反向、
+共享、按 owner 的改删权限、旧客户端默认正向）。
 """
 import json
 import os
+import shutil
 import sqlite3
 import time
 import urllib.error
@@ -90,6 +92,17 @@ def session_of(headers):
 
 
 def seed():
+    # 清掉上一次测试（或别的审计脚本）留在输出目录里的图，保证 disk 用例只看到下面种的两个目录
+    if os.path.isdir(OUT):
+        for name in os.listdir(OUT):
+            path = os.path.join(OUT, name)
+            if os.path.isdir(path):
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
     os.makedirs(os.path.join(OUT, "image", "2026-12-08"), exist_ok=True)
     os.makedirs(os.path.join(OUT, "image", "2026-12-09"), exist_ok=True)
     for day, name in (("2026-12-08", "a.png"), ("2026-12-09", "b.png")):
@@ -399,6 +412,137 @@ def main():
     check("account: 别的账户看不到 alice 的图", all(row.get("id") != alice_run for row in data.get("runs") or []))
     status, data = jcall(f"{EXT}/workbench/api/runs/{alice_run}", headers=bob_h)
     check("account: 越权读别人的 run 403", status == 403, str(status))
+
+    # ---- 提示词库：正/反向、共享、按 owner 的改删权限 ----
+    with sqlite3.connect(DB) as conn:
+        prompt_columns = {row[1] for row in conn.execute("PRAGMA table_info(prompts)")}
+    check(
+        "prompts: 迁移出 kind/shared/updated_at",
+        {"kind", "shared", "updated_at"} <= prompt_columns,
+        str(sorted(prompt_columns)),
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "lowres, bad hands, watermark", "label": "通用反向", "kind": "negative", "shared": True},
+        headers=admin_h,
+    )
+    admin_neg = data.get("prompt") or {}
+    check(
+        "prompts: 管理员建反向共享提示词",
+        status in (200, 201) and admin_neg.get("kind") == "negative" and admin_neg.get("shared") is True,
+        f"{status} {str(data)[:120]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "masterpiece, best quality", "label": "管理员私有正向", "kind": "positive", "shared": False},
+        headers=admin_h,
+    )
+    admin_pos = data.get("prompt") or {}
+    check(
+        "prompts: 管理员建正向不共享提示词",
+        status in (200, 201) and admin_pos.get("kind") == "positive" and admin_pos.get("shared") is False,
+        f"{status} {str(data)[:120]}",
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
+    negatives = data.get("prompts") or []
+    check(
+        "prompts: kind=negative 只返回反向",
+        status == 200 and negatives and all(row.get("kind") == "negative" for row in negatives),
+        str([row.get("kind") for row in negatives][:8]),
+    )
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    positives = data.get("prompts") or []
+    check(
+        "prompts: kind=positive 只返回正向",
+        status == 200 and positives and all(row.get("kind") == "positive" for row in positives),
+        str([row.get("kind") for row in positives][:8]),
+    )
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=all", headers=admin_h)
+    all_ids = {row.get("id") for row in data.get("prompts") or []}
+    check("prompts: kind=all 两类都在", status == 200 and {admin_neg.get("id"), admin_pos.get("id")} <= all_ids)
+
+    status, data = jcall(f"{EXT}/workbench/api/prompts", headers=alice_h)
+    alice_ids = {row.get("id") for row in data.get("prompts") or []}
+    check("prompts: 普通账号能看到共享的", status == 200 and admin_neg.get("id") in alice_ids)
+    check("prompts: 普通账号看不到别人不共享的", admin_pos.get("id") not in alice_ids)
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "alice 自己的反向词", "label": "alice-反向", "kind": "negative", "shared": True},
+        headers=alice_h,
+    )
+    alice_prompt = data.get("prompt") or {}
+    check(
+        "prompts: 普通账号建的被强制不共享",
+        status in (200, 201) and alice_prompt.get("shared") is False and alice_prompt.get("kind") == "negative",
+        f"{status} {str(data)[:120]}",
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/prompts", headers=bob_h)
+    bob_ids = {row.get("id") for row in data.get("prompts") or []}
+    check("prompts: 别的账号看不到 alice 的提示词", alice_prompt.get("id") not in bob_ids)
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}",
+        "PATCH",
+        {"text": "alice 改过的词", "kind": "positive"},
+        headers=alice_h,
+    )
+    patched = data.get("prompt") or {}
+    check(
+        "prompts: 本人能 PATCH 文本和类型",
+        status == 200 and patched.get("text") == "alice 改过的词" and patched.get("kind") == "positive",
+        f"{status} {str(data)[:120]}",
+    )
+    status, _ = jcall(
+        f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}", "PATCH", {"text": "hack"}, headers=bob_h
+    )
+    check("prompts: 别人 PATCH 403", status == 403, str(status))
+    status, _ = jcall(
+        f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}", "PATCH", {"shared": True}, headers=alice_h
+    )
+    check("prompts: 普通账号不能设共享 403", status == 403, str(status))
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}",
+        "PATCH",
+        {"label": "管理员改的名字", "shared": False},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 管理员能改任何人的",
+        status == 200 and (data.get("prompt") or {}).get("label") == "管理员改的名字",
+        f"{status} {str(data)[:120]}",
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/prompts", "POST", {"text": "老客户端存的词"}, headers=admin_h)
+    legacy = data.get("prompt") or {}
+    check(
+        "prompts: 旧客户端不带 kind 默认正向",
+        status in (200, 201) and legacy.get("kind") == "positive",
+        f"{status} {str(data)[:120]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "alice 第二条", "label": "alice-2"},
+        headers=alice_h,
+    )
+    alice_second = data.get("prompt") or {}
+    status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_second.get('id')}", "DELETE", headers=bob_h)
+    check("prompts: 别人 DELETE 404", status == 404, str(status))
+    status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}", "DELETE", headers=alice_h)
+    check("prompts: 本人 DELETE 200", status == 200, str(status))
+    status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_second.get('id')}", "DELETE", headers=admin_h)
+    check("prompts: 管理员能删任何人的", status == 200, str(status))
+    status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_second.get('id')}", "DELETE", headers=alice_h)
+    check("prompts: 删过的再删 404", status == 404, str(status))
 
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
     check("account: 管理员能删账户", status == 200, str(status))

@@ -1022,7 +1022,43 @@ body.has-tabs .view { padding-bottom: 90px; }
   background: #17171b;
 }
 
-.lib-item .t { font-size: 12px; color: #7f7f8c; margin-bottom: 4px; }
+.lib-item .t {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 28px;
+  font-size: 12px;
+  color: #7f7f8c;
+  margin-bottom: 4px;
+}
+
+.lib-kind {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.lib-kind.positive { color: #7ee0a5; border-color: #2f5d45; }
+.lib-kind.negative { color: #ffb36b; border-color: #6b4a22; }
+
+.lib-shared {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: rgba(123, 140, 255, .16);
+  color: #aab5ff;
+  font-size: 11px;
+  line-height: 18px;
+}
+
+.lib-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 .lib-item .x {
   font-size: 13px;
@@ -1067,6 +1103,42 @@ body.has-tabs .view { padding-bottom: 90px; }
 
 .lib-actions button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .lib-empty { padding: 28px 10px; text-align: center; color: var(--muted); font-size: 13px; }
+
+.lib-filter-row {
+  display: flex;
+  gap: 6px;
+  padding: 0 16px 10px;
+}
+
+.lib-seg {
+  flex: 1;
+  height: 32px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+}
+
+.lib-seg.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+.lib-actions .lib-mode {
+  flex: 0 0 104px;
+  height: 44px;
+  padding: 0 8px;
+  border-radius: 11px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+}
 
 /* ---------- 看图：正向 / 反向 分块 ---------- */
 .cap-meta {
