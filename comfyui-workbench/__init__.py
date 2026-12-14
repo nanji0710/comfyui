@@ -4298,9 +4298,10 @@ def _tailscale_ip() -> str:
 
 @routes.get("/workbench/api/info")
 async def api_info(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
+    # 局域网发现要用：已登录的账号也能读（只是 IP/端口，不含敏感数据）
+    access = _request_access(request)
+    if not access["admin"] and access.get("account") is None:
+        return _json_error("需要登录", 403)
     return web.json_response({
         "ok": True,
         "lan_ip": _lan_ip(),
