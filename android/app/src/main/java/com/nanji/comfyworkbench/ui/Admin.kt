@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -675,6 +676,10 @@ private fun PasswordDialog(
             onValueChange = { password = it },
             label = "新密码（至少 4 位）",
             singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+            ),
+            visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         Spacer(Modifier.height(14.dp))

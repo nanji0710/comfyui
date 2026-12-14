@@ -83,6 +83,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -162,6 +163,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    // 顶部显示的「单程 XX ms」：登录后每 15 秒测一次
+    var liveLatency by remember { mutableStateOf(-1L) }
     // 顶部胶囊：在 Tailscale / 公网兜底之间手动切换（普通账号也能用，不依赖管理页）
     fun toggleRoute() {
         val goFallback = !Endpoints.activeIsFallback
@@ -172,6 +175,16 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             routeBase = Endpoints.activeBase(settings)
             routeFallback = Endpoints.activeIsFallback
             lanHint = lanHintNow()
+        }
+    }
+
+    LaunchedEffect(pairGate) {
+        if (pairGate) return@LaunchedEffect
+        while (true) {
+            val started = System.currentTimeMillis()
+            val ok = runCatching { api.me() }.isSuccess
+            liveLatency = if (ok) System.currentTimeMillis() - started else -1
+            delay(15000)
         }
     }
 
@@ -313,11 +326,19 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 onBack = { if (detail != null) detail = null else showSettings = false },
                 trailing = {
                     if (detail == null && !showSettings) {
-                        GlassChip(
-                            label = if (routeFallback) "公网" else "Tailscale",
-                            selected = routeFallback,
-                            onClick = { toggleRoute() },
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            GlassChip(
+                                label = if (routeFallback) "公网" else "Tailscale",
+                                selected = routeFallback,
+                                onClick = { toggleRoute() },
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (liveLatency >= 0) "${liveLatency}ms" else "--",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (liveLatency >= 800) GlassColors.Warn else GlassColors.InkFaint,
+                            )
+                        }
                     }
                 },
             )
@@ -335,6 +356,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         settings = settings,
                         initial = baseUrl,
+                        isAdmin = isAdmin,
                         onSave = { url ->
                             // 注意：SettingsScreen 会先把新地址写进 settings.baseUrl，再回调这里，
                             // 所以不能拿 settings.baseUrl 比较（那样永远是 false，换服务器不清缓存）。
@@ -346,6 +368,12 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                                 WorkbenchStore.setServer(url)
                                 Endpoints.fallback()
                             }
+                        },
+                        onLogout = {
+                            settings.sessionToken = ""
+                            WorkbenchStore.clear()
+                            showSettings = false
+                            pairGate = true
                         },
                     )
                     detail != null -> TemplateFormScreen(api, detail!!, isAdmin)
@@ -551,6 +579,7 @@ private fun LoginScreen(
                 label = "密码",
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                visualTransformation = PasswordVisualTransformation(),
             )
             Spacer(Modifier.height(10.dp))
             GlassTextField(
@@ -2599,19 +2628,21 @@ private fun SettingsScreen(
     api: WorkbenchApi,
     settings: Settings,
     initial: String,
+    isAdmin: Boolean,
     onSave: (String) -> Unit,
+    onLogout: () -> Unit,
 ) {
     var url by remember { mutableStateOf(initial) }
-    var token by remember { mutableStateOf(settings.accessToken) }
+    var fallback by remember { mutableStateOf(settings.fallbackUrl) }
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var routeInfo by remember { mutableStateOf("") }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var crashText by remember { mutableStateOf(CrashLog.lastCrash(context)) }
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var autoRoute by remember { mutableStateOf(settings.autoRoute) }
-    var routeInfo by remember { mutableStateOf("") }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -2622,7 +2653,7 @@ private fun SettingsScreen(
     fun routeText(): String {
         val latency = Endpoints.activeLatencyMs
         val suffix = if (latency >= 0) " · ${latency}ms" else ""
-        return "当前：${Endpoints.activeLabel(settings)} · ${Endpoints.activeBase(settings)}$suffix"
+        return "当前：${Endpoints.activeLabel(settings)}$suffix"
     }
 
     LaunchedEffect(Unit) {
@@ -2636,33 +2667,105 @@ private fun SettingsScreen(
             .imePadding()
             .padding(16.dp),
     ) {
-        GlassTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = "服务器地址（外网走这个：Tailscale 固定 IP）",
-            singleLine = true,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            "Tailscale：http://100.x.y.z:8189\n局域网：http://192.168.x.x:8189",
-            style = MaterialTheme.typography.bodySmall,
-            color = GlassColors.InkSoft,
-        )
-        Spacer(Modifier.height(12.dp))
-        GlassTextField(
-            value = token,
-            onValueChange = { token = it },
-            label = "访问口令（新设备首次连接需要）",
-            singleLine = true,
-        )
+        GlassSectionLabel("账号")
 
-        Spacer(Modifier.height(16.dp))
         GlassCard(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("自动切换线路", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
                     Text(
-                        "同一 Wi-Fi 走局域网，其它网络走 Tailscale 固定 IP",
+                        settings.savedUsername.ifBlank { "未登录" },
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = GlassColors.Ink,
+                    )
+                    Text(
+                        if (isAdmin) "管理员 · 看全部工作流和图片，能开账号、改权限"
+                        else "普通账号 · 只看分配的工作流和自己出的图",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+                GlassChip("退出登录", false, onClick = onLogout)
+            }
+        }
+
+        GlassSectionLabel("服务器")
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            GlassTextField(
+                value = url,
+                onValueChange = { url = it },
+                label = "主地址（外网走这个：Tailscale 固定 IP）",
+                placeholder = Settings.DEFAULT_BASE,
+                singleLine = true,
+            )
+            Spacer(Modifier.height(10.dp))
+            GlassTextField(
+                value = fallback,
+                onValueChange = { fallback = it },
+                label = "备用地址（主线路慢/不通时自动切过去，留空 = 关闭）",
+                placeholder = Settings.DEFAULT_FALLBACK,
+                singleLine = true,
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlassButton(
+                    onClick = {
+                        val normalized = normalizeUrl(url)
+                        url = normalized
+                        busy = true
+                        result = null
+                        settings.lanUrl = normalizeUrl(lanUrl)
+                        settings.autoRoute = autoRoute
+                        settings.fallbackUrl = normalizeUrl(fallback)
+                        fallback = settings.fallbackUrl
+                        onSave(normalized)
+                        settings.baseUrl = normalized
+                        scope.launch {
+                            Endpoints.fallback()
+                            Endpoints.resolve(context, settings)
+                            routeInfo = routeText()
+                            val t0 = System.currentTimeMillis()
+                            val me = runCatching { api.me() }.getOrNull()
+                            val cost = System.currentTimeMillis() - t0
+                            result = if (me != null) {
+                                "连接成功 · 单程 ${cost}ms · 线路 ${Endpoints.activeLabel(settings)}"
+                            } else {
+                                "连不上 $normalized（${cost}ms）：检查 Tailscale / 账号是否还有效 / 电脑是否开着"
+                            }
+                            busy = false
+                        }
+                    },
+                    enabled = !busy,
+                    filled = true,
+                ) {
+                    Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    "保存后按左上角 ← 返回",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = GlassColors.InkFaint,
+                )
+            }
+            result?.let {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (it.startsWith("连接成功")) GlassColors.Ok else GlassColors.Warn,
+                )
+            }
+        }
+
+        GlassSectionLabel("线路")
+
+        GlassCard(Modifier.fillMaxWidth()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动选路", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
+                    Text(
+                        "同 Wi-Fi 走局域网；否则 Tailscale。慢或不通时自动切公网兜底",
                         style = MaterialTheme.typography.labelSmall,
                         color = GlassColors.InkSoft,
                     )
@@ -2671,6 +2774,7 @@ private fun SettingsScreen(
                     autoRoute = on
                     settings.autoRoute = on
                     scope.launch {
+                        Endpoints.fallback()
                         Endpoints.resolve(context, settings)
                         routeInfo = routeText()
                     }
@@ -2686,7 +2790,10 @@ private fun SettingsScreen(
                     singleLine = true,
                 )
                 Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
                     GlassChip("重新检测", false) {
                         settings.lanUrl = normalizeUrl(lanUrl)
                         lanUrl = settings.lanUrl
@@ -2702,73 +2809,14 @@ private fun SettingsScreen(
                         color = GlassColors.InkSoft,
                     )
                 }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "同一 Wi-Fi 下仍显示 Tailscale：① 电脑防火墙要放行 8189（双击 tools\\add-lan-firewall.cmd，管理员运行一次）；" +
-                        "② 局域网设备第一次要在电脑管理页点「允许」，并勾上「管理员」（身份不一致时会继续走 Tailscale，避免管理页消失）。",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GlassColors.InkFaint,
-                )
+            } else {
+                Spacer(Modifier.height(10.dp))
+                Text(routeInfo, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
             }
         }
 
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassButton(
-                onClick = {
-                    val normalized = normalizeUrl(url)
-                    url = normalized
-                    busy = true
-                    result = null
-                    settings.accessToken = token
-                    settings.lanUrl = normalizeUrl(lanUrl)
-                    settings.autoRoute = autoRoute
-                    // 先回调（AppRoot 还要用旧地址判断是否换了服务器），再落盘新地址。
-                    // 原来的顺序是 baseUrl 先写，AppRoot 里 url != settings.baseUrl 恒 false，
-                    // 换服务器时 WorkbenchStore.clear() 从来没执行过。
-                    onSave(normalized)
-                    settings.baseUrl = normalized
-                    scope.launch {
-                        // 保存后重新选一次线路，再测单程延迟
-                        Endpoints.fallback()
-                        Endpoints.resolve(context, settings)
-                        routeInfo = routeText()
-                        val t0 = System.currentTimeMillis()
-                        val me = runCatching { api.me() }.getOrNull()
-                        val cost = System.currentTimeMillis() - t0
-                        val ok = me != null
-                        result = if (ok && me != null) {
-                            "连接成功 · 单程 ${cost}ms · 当前线路 ${Endpoints.activeLabel(settings)}" +
-                                if (me.admin) "（管理员设备）" else "（普通设备，需要电脑上批准）"
-                        } else {
-                            "连不上 $normalized（${cost}ms）：检查 Tailscale、口令或 ComfyUI 是否在运行"
-                        }
-                        busy = false
-                    }
-                },
-                enabled = !busy,
-                filled = true,
-            ) {
-                Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold)
-            }
-            Text(
-                "保存后按左上角 ← 回管理页",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-                modifier = Modifier.align(Alignment.CenterVertically),
-            )
-        }
-        result?.let {
-            Spacer(Modifier.height(12.dp))
-            Text(
-                it,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (it.startsWith("连接成功")) GlassColors.Ok else GlassColors.Warn,
-            )
-        }
-        Spacer(Modifier.height(24.dp))
+        GlassSectionLabel("Tailscale")
 
-        Spacer(Modifier.height(20.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             if (Tailscale.isInstalled(context)) {
                 GlassChip("打开 Tailscale", false, onClick = { Tailscale.open(context) })
@@ -2776,8 +2824,10 @@ private fun SettingsScreen(
             GlassChip("系统 VPN 设置", false, onClick = { Tailscale.openVpnSettings(context) })
         }
         Spacer(Modifier.height(6.dp))
-        GlassHint("想开机自动连，请在系统设置里给 Tailscale 开「始终开启的 VPN」")
-        Spacer(Modifier.height(10.dp))
+        GlassHint("想开机自动连，在系统设置里给 Tailscale 开「始终开启的 VPN」")
+
+        GlassSectionLabel("诊断")
+
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             GlassChip(
                 label = "清空崩溃日志",
@@ -2789,7 +2839,7 @@ private fun SettingsScreen(
             )
         }
         crashText?.let { log ->
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             GlassCard(Modifier.fillMaxWidth()) {
                 Text("上次崩溃（把这段发给我就能定位）", style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
                 Spacer(Modifier.height(6.dp))
@@ -2808,6 +2858,8 @@ private fun SettingsScreen(
                 )
             }
         }
+
+        Spacer(Modifier.height(24.dp))
     }
 }
 
