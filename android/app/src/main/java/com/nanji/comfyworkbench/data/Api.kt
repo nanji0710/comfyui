@@ -243,6 +243,21 @@ class WorkbenchApi(private val settings: Settings) {
         json.optJSONObject("account")
     }
 
+    /**
+     * 退出登录：让服务端把这个会话删掉（这样它不会在服务端挂 30 天）。
+     * session 显式传入：调用方会立刻清本地会话，不能指望发请求时 settings 里还有值。
+     * 网络失败也直接返回 —— 本地清理照常进行。
+     */
+    suspend fun logout(session: String = settings.sessionToken) = withContext(Dispatchers.IO) {
+        if (session.isBlank()) return@withContext
+        runCatching {
+            val conn = open("/workbench/api/logout", "POST", "{}")
+            conn.setRequestProperty("Cookie", "wb_session=$session")
+            readJson(conn)
+        }
+        Unit
+    }
+
     suspend fun templates(): Pair<List<TemplateInfo>, Boolean> = withContext(Dispatchers.IO) {
         val json = call("/workbench/api/templates")
         val list = json.optJSONArray("templates") ?: JSONArray()

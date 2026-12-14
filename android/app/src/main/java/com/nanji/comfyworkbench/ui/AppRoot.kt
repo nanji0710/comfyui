@@ -268,6 +268,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             scope.launch {
                 Endpoints.fallback()
                 Endpoints.resolve(context, settings)
+                // 刚登录可能换了线路（局域网/公网兜底）：状态条要用真实地址，别停在旧地址
+                routeBase = Endpoints.activeBase(settings)
                 runCatching { api.me() }.onSuccess {
                     WorkbenchStore.saveMe(it)
                     isAdmin = it.admin && !GUEST_PREVIEW
@@ -406,6 +408,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             }
                         },
                         onLogout = {
+                            // 先让服务端删掉这个会话（失败也继续清本地），
+                            // 否则每次冷启动留下的旧会话会在服务端挂满 30 天
+                            val session = settings.sessionToken
+                            scope.launch { api.logout(session) }
                             settings.forgetAccount(settings.savedUsername)
                             settings.sessionToken = ""
                             settings.savedPassword = ""
