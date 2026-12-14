@@ -161,20 +161,22 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var lanHint by remember { mutableStateOf<String?>(lanHintNow()) }
     // 当前是不是走公网兜底（手动切换按钮显示用）
     var routeFallback by remember { mutableStateOf(Endpoints.activeIsFallback) }
+    var routeLabel by remember { mutableStateOf(Endpoints.activeLabel(settings)) }
+    var showRouteMenu by remember { mutableStateOf(false) }
 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     // 顶部显示的「单程 XX ms」：登录后每 15 秒测一次
     var liveLatency by remember { mutableStateOf(-1L) }
     // 顶部胶囊：在 Tailscale / 公网兜底之间手动切换（普通账号也能用，不依赖管理页）
-    fun toggleRoute() {
-        val goFallback = !Endpoints.activeIsFallback
-        settings.routeMode = if (goFallback) "fallback" else "auto"
+    fun applyRoute(mode: String) {
+        settings.routeMode = mode
         scope.launch {
             Endpoints.fallback()
             Endpoints.resolve(context, settings)
             routeBase = Endpoints.activeBase(settings)
             routeFallback = Endpoints.activeIsFallback
+            routeLabel = Endpoints.activeLabel(settings)
             lanHint = lanHintNow()
         }
     }
@@ -185,6 +187,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             val started = System.currentTimeMillis()
             val ok = runCatching { api.me() }.isSuccess
             liveLatency = if (ok) System.currentTimeMillis() - started else -1
+            routeFallback = Endpoints.activeIsFallback
+            routeLabel = Endpoints.activeLabel(settings)
             delay(15000)
         }
     }
@@ -237,6 +241,23 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     }
                 }
         }
+    }
+
+    if (showRouteMenu) {
+        RouteMenuDialog(
+            currentLabel = routeLabel,
+            currentBase = Endpoints.activeBase(settings),
+            forcedPublic = settings.routeMode == "fallback",
+            onAuto = {
+                showRouteMenu = false
+                applyRoute("auto")
+            },
+            onPublic = {
+                showRouteMenu = false
+                applyRoute("fallback")
+            },
+            onDismiss = { showRouteMenu = false },
+        )
     }
 
     if (pairGate) {
@@ -329,9 +350,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     if (detail == null && !showSettings) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             GlassChip(
-                                label = if (routeFallback) "公网" else "Tailscale",
+                                label = routeLabel,
                                 selected = routeFallback,
-                                onClick = { toggleRoute() },
+                                onClick = { showRouteMenu = true },
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
@@ -1991,6 +2012,76 @@ private fun ParamField(
     }
 }
 
+
+
+/* ───────────────────────── 线路选择 ───────────────────────── */
+
+@Composable
+private fun RouteMenuDialog(
+    currentLabel: String,
+    currentBase: String,
+    forcedPublic: Boolean,
+    onAuto: () -> Unit,
+    onPublic: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    GlassDialogSurface(onDismiss = onDismiss) {
+        Text(
+            "线路",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = GlassColors.Ink,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "当前：$currentLabel\n$currentBase",
+            style = MaterialTheme.typography.labelSmall,
+            color = GlassColors.InkSoft,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        GlassCard(Modifier.fillMaxWidth(), onClick = onAuto) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("自动", style = MaterialTheme.typography.bodyLarge, color = GlassColors.Ink)
+                    Text(
+                        "同 Wi-Fi 优先局域网；否则 Tailscale；不行再用公网兜底",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+                if (!forcedPublic) {
+                    Text("当前", style = MaterialTheme.typography.labelSmall, color = GlassColors.MintDeep)
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        GlassCard(Modifier.fillMaxWidth(), onClick = onPublic) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("强制公网兜底", style = MaterialTheme.typography.bodyLarge, color = GlassColors.Ink)
+                    Text(
+                        "一直走 Funnel 固定地址（没有管理权限）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+                if (forcedPublic) {
+                    Text("当前", style = MaterialTheme.typography.labelSmall, color = GlassColors.MintDeep)
+                }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(
+            "同 Wi-Fi 下显示 Tailscale，多半是局域网地址没探测到：去设置里填一次电脑局域网地址。",
+            style = MaterialTheme.typography.labelSmall,
+            color = GlassColors.InkFaint,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+    }
+}
 
 /* ───────────────────────── 切换账号 ───────────────────────── */
 
