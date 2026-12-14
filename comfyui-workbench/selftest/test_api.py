@@ -2,7 +2,8 @@
 
 覆盖：健康检查、状态缓存、运行归属、收藏归属、配置白名单、磁盘统计/清理、
 日志尾部、备份往返、口令门限流、跨站拦截、公网入口降权、提示词库（正/反向、
-共享、按 owner 的改删权限、旧客户端默认正向）。
+共享、按 owner 的改删权限、旧客户端默认正向）、会话管理（踢下线 / 全部下线、
+受影响的会话立刻 401）、数据库索引。
 """
 import json
 import os
@@ -546,6 +547,73 @@ def main():
 
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
     check("account: 管理员能删账户", status == 200, str(status))
+
+    # ---- 会话管理：管理员踢下线 / 全部下线（App 每次冷启动都会新建会话，需要有地方清） ----
+    status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
+    stale = next((item for item in data.get("accounts") or [] if item.get("username") == "sess1"), None)
+    if stale:
+        jcall(f"{EXT}/workbench/api/accounts/{stale.get('id')}", "DELETE", headers=admin_h)
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "sess1", "password": "sess1234", "role": "user", "templates": []},
+        headers=admin_h,
+    )
+    sess_id = (data.get("account") or {}).get("id") or ""
+
+    first = {}
+    for _ in range(2):
+        status, raw, headers = call_full(
+            f"{EXT}/workbench/api/login", "POST", {"username": "sess1", "password": "sess1234"}
+        )
+        first[session_of(headers)] = True
+    status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
+    row = next((item for item in data.get("accounts") or [] if item.get("id") == sess_id), {})
+    check(
+        "sessions: 账号建好且登录两次 sessions=2",
+        bool(sess_id) and len(first) == 2 and row.get("sessions") == 2,
+        f"{status} {row.get('sessions')}",
+    )
+
+    kicked = next(iter(first))
+    status, data = jcall(f"{EXT}/workbench/api/accounts/{sess_id}/logout", "POST", {}, headers=admin_h)
+    status_after, _ = jcall(f"{EXT}/workbench/api/templates", headers={"Cookie": f"wb_session={kicked}"})
+    check(
+        "sessions: 踢下线撤销该账号全部会话且旧 Cookie 401",
+        status == 200 and data.get("revoked") == 2 and status_after == 401,
+        f"{status} {data} / {status_after}",
+    )
+
+    for _ in range(2):
+        call_full(f"{EXT}/workbench/api/login", "POST", {"username": "sess1", "password": "sess1234"})
+    status, data = jcall(f"{EXT}/workbench/api/accounts/logout-all", "POST", {}, headers=admin_h)
+    status_me, me = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
+    check(
+        "sessions: 全部下线保留调用者自己的会话",
+        status == 200 and data.get("revoked") >= 3 and status_me == 200 and (me.get("account") or {}).get("username") == "admin",
+        f"{status} {data} / {status_me}",
+    )
+    status, _ = jcall(f"{EXT}/workbench/api/templates", headers=bob_h)
+    check("sessions: 全部下线后别人的会话 401", status == 401, str(status))
+
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "sess1", "password": "sess1234"}
+    )
+    sess_user = {"Cookie": f"wb_session={session_of(headers)}"}
+    status, _ = jcall(f"{EXT}/workbench/api/accounts/logout-all", "POST", {}, headers=sess_user)
+    check("sessions: 普通账号不能把别人下线 403", status == 403, str(status))
+
+    with sqlite3.connect(DB) as conn:
+        indexes = set()
+        for table in ("sessions", "runs", "prompts", "favorites"):
+            indexes |= {row[1] for row in conn.execute(f"PRAGMA index_list('{table}')")}
+    check(
+        "db: 会话 / 归属索引已建",
+        {"idx_sessions_account", "idx_sessions_expires", "idx_runs_owner", "idx_prompts_owner", "idx_favorites_owner"}
+        <= indexes,
+        str(sorted(indexes)),
+    )
+    jcall(f"{EXT}/workbench/api/accounts/{sess_id}", "DELETE", headers=admin_h)
 
     # 收尾：清掉失败计数，后面的口令限流用例才有干净状态
     call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})

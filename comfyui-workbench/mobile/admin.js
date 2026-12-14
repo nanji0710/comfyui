@@ -51,7 +51,7 @@ const RUN_STATUS = {
   error: "失败",
 };
 
-const NOTE_OFF = "开启后把公网地址和邀请令牌一起发给对方（令牌在下面的「公网邀请令牌」卡片里建）。";
+const NOTE_OFF = "开启后把公网地址 + 账号密码发给对方（账号在下面的「账号」卡片里建），对方打开后登录就能用；公网入口永远没有管理权限。";
 
 /* ==========================================================================
  * 基础工具
@@ -421,7 +421,7 @@ async function loadRemote() {
     if (status === "error") {
       el("remote-note").textContent = `失败：${remote.error || "未知原因"}（可以再点一次「开启」重试）`;
     } else if (running) {
-      el("remote-note").textContent = `线路：${remote.provider || "-"} · 把公网地址和邀请令牌发给对方，之后在「设备授权」点「允许」`;
+      el("remote-note").textContent = `线路：${remote.provider || "-"} · 把公网地址 + 账号密码发给对方，对方登录后按账号权限使用（看不到管理页）`;
     } else if (status === "starting") {
       el("remote-note").textContent = "正在建立隧道，免费线路一般 5~15 秒…";
     } else {
@@ -1315,6 +1315,9 @@ async function loadTemplates() {
     } else {
       el("tpl-count").textContent = templates.length;
     }
+    // 模板是账号「可见工作流」勾选框的数据源：账号行先渲染、模板后到时必须补一次重画，
+    // 否则管理员看到的是「无」和 0 个勾选框（老版本最长要等 15 秒轮询才恢复）。
+    if (accState.list.length) renderAccounts();
     markUpdated("templates");
     return true;
   } catch (error) {
@@ -1937,12 +1940,28 @@ if (document.readyState === "loading") {
 /* ───────────────────────── 账号（权限完全由账号决定） ───────────────────────── */
 
 const accState = { list: [] };
+// 展开着的「可见工作流」：重画账号行时恢复，勾选完不会自己收起
+const openAccPerms = new Set();
+
+document.addEventListener(
+  "toggle",
+  (event) => {
+    const id = event.target?.dataset?.accPerm || "";
+    if (!id) return;
+    if (event.target.open) openAccPerms.add(id);
+    else openAccPerms.delete(id);
+  },
+  true,
+);
 
 function accTemplateText(account) {
   if (account.role === "admin") return "全部（管理员）";
   if (account.templates === null) return "全部工作流";
-  if (!account.templates.length) return "无";
-  return `${account.templates.length} 个工作流`;
+  // 模板删掉后账号权限里可能还挂着已删的 id：只统计现在真的存在的（服务端数据不改）
+  const known = new Set((state.templates || []).map((item) => item.id));
+  const count = (account.templates || []).filter((id) => known.has(id)).length;
+  if (!count) return "无";
+  return `${count} 个工作流`;
 }
 
 function renderAccounts() {
@@ -1967,7 +1986,7 @@ function renderAccounts() {
       <td data-label="账号"><span class="dev-name">${escapeHtml(account.username)}</span><span class="dev-addr">${escapeHtml(account.id)}</span></td>
       <td data-label="角色"><span class="badge ${isAdmin ? "ok" : ""}">${isAdmin ? "管理员" : "普通"}</span>${account.disabled ? ' <span class="badge bad">已禁用</span>' : ""}</td>
       <td data-label="可见工作流" class="perm-cell">
-        <details class="perm" data-acc-perm="${account.id}">
+        <details class="perm" data-acc-perm="${account.id}"${openAccPerms.has(account.id) ? " open" : ""}>
           <summary>${escapeHtml(accTemplateText(account))}</summary>
           <div class="perm-list">
             <label class="all"><input type="checkbox" data-acc-all="${account.id}"${account.templates === null && !isAdmin ? " checked" : ""}${isAdmin ? " disabled" : ""} /> 全部（含以后新发布的）</label>
@@ -1976,10 +1995,12 @@ function renderAccounts() {
         </details>
       </td>
       <td data-label="最近登录">${fmtTime(account.last_login)}</td>
+      <td data-label="会话">${Number(account.sessions) || 0}</td>
       <td class="actions">
         <button data-acc-pw="${account.id}" aria-label="修改 ${escapeHtml(account.username)} 的密码">改密码</button>
         <button data-acc-role="${account.id}" data-role="${account.role}">${isAdmin ? "取消管理员" : "设为管理员"}</button>
         <button data-acc-toggle="${account.id}" data-disabled="${account.disabled ? 1 : 0}">${account.disabled ? "启用" : "禁用"}</button>
+        <button data-acc-kick="${account.id}" data-name="${escapeHtml(account.username)}" title="让这个账号所有已登录的设备立刻掉线">踢下线</button>
         <button class="danger" data-acc-del="${account.id}" data-name="${escapeHtml(account.username)}">删除</button>
       </td>
     </tr>`;
@@ -2042,6 +2063,23 @@ document.addEventListener("click", async (event) => {
     await createAccount();
     return;
   }
+  if (target.id === "acc-logout-all") {
+    const ok = await wbConfirm({
+      title: "让所有账号全部下线？",
+      body: "除了你当前这个浏览器，其他所有登录（包括手机 App）都会立刻失效，需要重新输入密码。",
+      danger: true,
+      confirmText: "全部下线",
+    });
+    if (!ok) return;
+    try {
+      const data = await api("/workbench/api/accounts/logout-all", { method: "POST" });
+      wbNotify(`已下线 ${Number(data.revoked) || 0} 个会话`, "ok");
+      await loadAccounts();
+    } catch (error) {
+      wbNotify(`全部下线失败：${error.message}`, "bad");
+    }
+    return;
+  }
   const pw = target.dataset?.accPw;
   if (pw) {
     const item = accState.list.find((row) => row.id === pw);
@@ -2075,6 +2113,26 @@ document.addEventListener("click", async (event) => {
       await patchAccount(toggle, { disabled: next }, next ? "已禁用（该账号会掉线）" : "已启用");
     } catch (error) {
       wbNotify(`操作失败：${error.message}`, "error");
+    }
+    return;
+  }
+  const kick = target.dataset?.accKick;
+  if (kick) {
+    const item = accState.list.find((row) => row.id === kick);
+    const name = item ? item.username : target.dataset.name || "该账号";
+    const ok = await wbConfirm({
+      title: `让「${name}」全部下线？`,
+      body: "这个账号所有已登录的设备 / 浏览器都会立刻掉线，需要重新输入密码才能再登录。",
+      danger: true,
+      confirmText: "踢下线",
+    });
+    if (!ok) return;
+    try {
+      const data = await api(`/workbench/api/accounts/${encodeURIComponent(kick)}/logout`, { method: "POST" });
+      wbNotify(`已下线 ${Number(data.revoked) || 0} 个会话`, "ok");
+      await loadAccounts();
+    } catch (error) {
+      wbNotify(`踢下线失败：${error.message}`, "bad");
     }
     return;
   }

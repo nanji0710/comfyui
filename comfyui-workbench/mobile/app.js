@@ -32,6 +32,7 @@ const state = {
   galleryItems: [],
   resultItems: [],
   activeRunId: null,
+  queueRuns: [],
 };
 
 const PARAM_ORDER = { text: 0, image: 1 };
@@ -738,6 +739,7 @@ function updateAdminTab() {
 
 function showAdminTab() {
   if (!state.admin || !adminFrame) return;
+  stopQueuePoll();
   document.body.classList.add("admin-open");
   view.hidden = true;
   actionbar.hidden = true;
@@ -769,8 +771,12 @@ tabbar.addEventListener("click", (event) => {
   hideAdminFrame();
   if (tab === "templates") {
     showList();
-  } else {
+  } else if (tab === "gallery") {
     showGallery();
+  } else if (tab === "queue") {
+    showQueue();
+  } else if (tab === "settings") {
+    showSettings();
   }
 });
 
@@ -888,6 +894,7 @@ function limitNoteMarkup(limit) {
 
 async function showList() {
   clearPoll();
+  stopQueuePoll();
   hideAdminFrame();
   state.template = null;
   state.values = {};
@@ -973,6 +980,8 @@ function imageKey(image) {
 function galleryCells() {
   const cells = [];
   for (const run of galleryState.runs) {
+    // 「按模板筛选」下拉：选了模板就只留这个模板出的图（change 后 renderGallery 重绘）
+    if (galleryState.template && run.template_name !== galleryState.template) continue;
     for (const image of run.images || []) {
       const favorite = galleryState.favorites.has(imageKey(image));
       if (galleryState.filter === "fav" && !favorite) continue;
@@ -1164,6 +1173,7 @@ async function reloadGallery() {
 
 async function showGallery() {
   clearPoll();
+  stopQueuePoll();
   hideAdminFrame();
   setTab("gallery");
   tabbar.hidden = false;
@@ -1180,6 +1190,152 @@ async function showGallery() {
   } catch (error) {
     view.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
   }
+}
+
+/* ------------------------------------------------------------------ 队列 */
+
+let queueTimer = null;
+
+const RUN_STATUS_LABEL = {
+  queued: "排队中",
+  running: "生成中",
+  done: "已完成",
+  partial: "部分完成",
+  error: "失败",
+  cancelled: "已取消",
+  timeout: "超时",
+};
+
+function stopQueuePoll() {
+  if (queueTimer) {
+    clearInterval(queueTimer);
+    queueTimer = null;
+  }
+}
+
+function queueTimeText(timestamp) {
+  if (!timestamp) return "";
+  const date = new Date(timestamp * 1000);
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function renderQueue() {
+  if (!state.queueRuns.length) {
+    view.innerHTML = `
+      <div class="empty">
+        <span class="empty-icon">📋</span>
+        队列里还没有任务<br />
+        去「生成」页提交一张
+      </div>`;
+    return;
+  }
+  view.innerHTML = state.queueRuns
+    .map((run) => {
+      const status = RUN_STATUS_LABEL[run.status] || run.status || "未知";
+      const running = run.status === "queued" || run.status === "running";
+      const bits = [status, queueTimeText(run.created_at)];
+      if (run.image_count) bits.push(`${run.image_count} 张`);
+      if (run.addr) bits.push(run.addr);
+      if (run.token) bits.push(`令牌 ${run.token}`);
+      const error = run.status === "error" && run.error ? `<div class="lock-note">${escapeHtml(run.error)}</div>` : "";
+      return `
+        <div class="card">
+          <div class="card-row">
+            <div class="grow">
+              <div class="name">${escapeHtml(run.template_name || "未命名模板")}</div>
+              <div class="meta">${escapeHtml(bits.filter(Boolean).join(" · "))}</div>
+              ${error}
+            </div>
+            ${running ? `<button class="cancel-btn" data-qcancel="${escapeHtml(run.id)}">取消</button>` : ""}
+          </div>
+        </div>`;
+    })
+    .join("");
+}
+
+async function reloadQueue() {
+  const data = await request("/workbench/api/runs?limit=30");
+  state.queueRuns = data.runs || [];
+  renderQueue();
+}
+
+async function showQueue() {
+  clearPoll();
+  stopQueuePoll();
+  hideAdminFrame();
+  setTab("queue");
+  tabbar.hidden = false;
+  document.body.classList.add("has-tabs");
+  actionbar.hidden = true;
+  backBtn.hidden = true;
+  titleEl.textContent = "队列";
+  view.innerHTML = skeletonListMarkup(3);
+
+  try {
+    await reloadQueue();
+  } catch (error) {
+    view.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
+  }
+  // 停在队列页时 4 秒一刷；切走后回调自己退出，不会打空请求
+  queueTimer = setInterval(() => {
+    if (document.hidden || state.tab !== "queue") return;
+    reloadQueue().catch(() => {});
+  }, 4000);
+}
+
+/* ------------------------------------------------------------------ 设置 */
+
+async function showSettings() {
+  clearPoll();
+  stopQueuePoll();
+  hideAdminFrame();
+  setTab("settings");
+  tabbar.hidden = false;
+  document.body.classList.add("has-tabs");
+  actionbar.hidden = true;
+  backBtn.hidden = true;
+  titleEl.textContent = "设置";
+  view.innerHTML = skeletonListMarkup(2);
+
+  let me = {};
+  try {
+    me = await request("/workbench/api/me");
+  } catch {
+    /* 会话刚失效时这里会 401，下面按未登录展示 */
+  }
+  const account = me.account || null;
+  const admin = me.admin === true;
+  const who = account
+    ? `${escapeHtml(account.username)} · ${admin ? "管理员" : "普通账号"}`
+    : "未登录";
+  view.innerHTML = `
+    <div class="card">
+      <div class="name">当前连接</div>
+      <div class="meta">${escapeHtml(location.origin)}</div>
+    </div>
+    <div class="card">
+      <div class="name">当前身份</div>
+      <div class="meta">${who}</div>
+    </div>
+    <div class="card">
+      <div class="card-row">
+        <div class="grow">
+          <div class="name">管理</div>
+          <div class="meta">${admin ? "发布模板、管账号、看运行状态" : "只有管理员能打开"}</div>
+        </div>
+        <button class="mini-btn" data-open-admin ${admin ? "" : "disabled"}>打开</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-row">
+        <div class="grow">
+          <div class="name">退出登录</div>
+          <div class="meta">清掉这台设备的登录，服务端会话同时失效</div>
+        </div>
+        <button class="mini-btn" data-logout>退出</button>
+      </div>
+    </div>`;
 }
 
 /* ------------------------------------------------------------------ 表单 */
@@ -1946,6 +2102,38 @@ async function openPromptLibrary(param, textarea) {
 /* ------------------------------------------------------------------ 事件 */
 
 view.addEventListener("click", async (event) => {
+  const queueCancel = event.target.closest("[data-qcancel]");
+  if (queueCancel) {
+    try {
+      await request(`/workbench/api/runs/${queueCancel.dataset.qcancel}/cancel`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      toast("已取消");
+      await reloadQueue();
+    } catch (error) {
+      toast(`取消失败：${error.message}`, true);
+    }
+    return;
+  }
+
+  if (event.target.closest("[data-open-admin]")) {
+    showAdminTab();
+    return;
+  }
+
+  if (event.target.closest("[data-logout]")) {
+    if (!window.confirm("退出登录？这台设备需要重新输入账号密码。")) return;
+    try {
+      await request("/workbench/api/logout", { method: "POST" });
+    } catch {
+      /* 服务端会话已经失效也不影响：本地照样回登录页 */
+    }
+    location.href = "/workbench";
+    return;
+  }
+
   const cancelBtn = event.target.closest("[data-cancel]");
   if (cancelBtn) {
     await cancelActiveRun();
