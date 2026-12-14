@@ -372,6 +372,8 @@ object WorkbenchStore {
                 put("filename", img.filename)
                 put("subfolder", img.subfolder)
                 put("type", img.type)
+                // mtime 也要落盘：不存的话冷启动后图片 URL 少了 v= 版本号，会吃到同名旧图的缓存
+                put("mtime", img.mtime)
             })
         }
     }
@@ -379,7 +381,12 @@ object WorkbenchStore {
     private fun parseImages(arr: JSONArray?): List<ImageRef> =
         arr?.let { a -> (0 until a.length()).map { i ->
             val o = a.getJSONObject(i)
-            ImageRef(o.optString("filename"), o.optString("subfolder"), o.optString("type", "output"))
+            ImageRef(
+                o.optString("filename"),
+                o.optString("subfolder"),
+                o.optString("type", "output"),
+                o.optLong("mtime", 0L),
+            )
         } } ?: emptyList()
 
     private fun galleryJson(list: List<GalleryRun>): JSONArray = JSONArray().apply {

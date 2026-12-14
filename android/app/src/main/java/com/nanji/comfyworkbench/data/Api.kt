@@ -10,7 +10,13 @@ import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
-data class ImageRef(val filename: String, val subfolder: String, val type: String)
+data class ImageRef(
+    val filename: String,
+    val subfolder: String,
+    val type: String,
+    /** 源图 mtime（秒）：同名文件被重写时当缓存版本号，否则 App 会一直显示旧图 */
+    val mtime: Long = 0,
+)
 
 data class TemplateInfo(
     val id: String,
@@ -597,6 +603,8 @@ class WorkbenchApi(private val settings: Settings) {
             append("&subfolder=").append(enc(image.subfolder))
             append("&type=").append(enc(image.type.ifBlank { "output" }))
             if (width != null) append("&w=").append(width)
+            // 与网页端一致的版本号：同名文件被重写后不会继续吃 Coil 的旧缓存
+            if (image.mtime > 0) append("&v=").append(image.mtime)
         }
         return "${base()}/workbench/api/image?$query"
     }
@@ -614,6 +622,7 @@ class WorkbenchApi(private val settings: Settings) {
         filename = obj.optString("filename"),
         subfolder = obj.optString("subfolder"),
         type = obj.optString("type", "output"),
+        mtime = obj.optLong("mtime", 0L),
     )
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")

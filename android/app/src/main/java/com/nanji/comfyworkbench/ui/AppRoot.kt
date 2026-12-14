@@ -693,7 +693,7 @@ private fun ViewerImage(
     val context = LocalContext.current
     var attempt by remember(image) { mutableStateOf(0) }
     val identity = api.requestIdentity()
-    val request = remember(identity, image.filename, image.subfolder, image.type, attempt) {
+    val request = remember(identity, image.filename, image.subfolder, image.type, image.mtime, attempt) {
         ImageRequest.Builder(context)
             .data(api.imageUrl(image, 1280))
             .apply {
@@ -707,41 +707,33 @@ private fun ViewerImage(
         contentDescription = contentDescription ?: image.filename,
         contentScale = ContentScale.Fit,
         modifier = modifier,
-        loading = {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(
-                        Modifier.size(28.dp),
-                        strokeWidth = 2.dp,
-                        color = GlassColors.MintDeep,
-                    )
-                    Spacer(Modifier.height(10.dp))
-                    Text(
-                        "正在加载大图…",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GlassColors.InkSoft,
-                    )
-                }
-            }
-        },
+        // 加载中不画东西：下面垫着 480 的小图，先让用户看到内容，不白屏
+        loading = {},
         error = { state ->
-            val reason = state.result.throwable?.message?.take(120) ?: "网络中断或解码失败"
-            Column(
-                Modifier.fillMaxSize().padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text("图片没加载出来", color = GlassColors.Ink, style = MaterialTheme.typography.bodyMedium)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    reason,
-                    color = GlassColors.InkSoft,
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(12.dp))
-                GlassButton(onClick = { attempt += 1 }) {
-                    Text("重试", color = GlassColors.Ink, style = MaterialTheme.typography.labelLarge)
+            val reason = state.result.throwable?.message?.take(80) ?: "网络中断或解码失败"
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+                Column(
+                    Modifier.padding(bottom = 18.dp, start = 24.dp, end = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        "高清图没加载出来：$reason",
+                        color = GlassColors.InkSoft,
+                        style = MaterialTheme.typography.labelSmall,
+                        textAlign = TextAlign.Center,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(onClick = {
+                        // 线路可能已经失效（比如从家里换到外面）：先退回主地址再试
+                        Endpoints.fallback()
+                        attempt += 1
+                    }) {
+                        Text(
+                            if (attempt == 0) "重试" else "再试一次",
+                            color = GlassColors.Ink,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
                 }
             }
         },
@@ -2518,11 +2510,8 @@ private fun ZoomableImage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        ViewerImage(
-            api = api,
-            image = image,
-            contentDescription = contentDescription,
-            modifier = Modifier
+        Box(
+            Modifier
                 .fillMaxSize()
                 .graphicsLayer {
                     scaleX = scale
@@ -2530,7 +2519,24 @@ private fun ZoomableImage(
                     translationX = offset.x
                     translationY = offset.y
                 },
-        )
+            contentAlignment = Alignment.Center,
+        ) {
+            // 先放 480 的小图（几十 KB，弱网也能秒开），高清图加载好后盖在上面
+            AuthedImage(
+                api = api,
+                image = image,
+                width = 480,
+                contentScale = ContentScale.Fit,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+            )
+            ViewerImage(
+                api = api,
+                image = image,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
     }
 }
 
