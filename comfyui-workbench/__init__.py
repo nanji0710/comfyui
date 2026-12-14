@@ -1277,6 +1277,33 @@ def _safe_filename_prefix(value: str) -> str:
     return "/".join(parts) or "workbench"
 
 
+def _safe_slug(value: str) -> str:
+    text = re.sub(r"[^0-9A-Za-z._-]+", "-", (value or "").strip())
+    return text.strip("-._")[:40] or "workbench"
+
+
+def _apply_filename_policy(prompt: dict, template_name: str, run_id: str) -> None:
+    """统一出图文件名：`image/<日期>/<时分秒>_<模板名>_<runid 前 6 位>`。
+
+    ComfyUI 会在后面追加 `_00001_` 序号。这样：
+    - 文件名里永远带时间戳，**删图之后再生成不会复用旧名字**（旧代码只对 zimage 做了，qwen / qwen-t2i
+      还是固定前缀，删图后序号从 00001 重来，客户端的图片缓存就指向了历史图）；
+    - runid 后缀保证同一秒内的两次提交也不会撞名；
+    - 不管工作流自己写的是什么 prefix，这里统一覆盖，新模板也不会漏。
+    """
+    slug = _safe_slug(template_name)
+    stamp = time.strftime("%Y-%m-%d")
+    clock = time.strftime("%H%M%S")
+    tail = (run_id or "")[:6]
+    prefix = f"image/{stamp}/{clock}_{slug}_{tail}"
+    for node in prompt.values():
+        if not isinstance(node, dict):
+            continue
+        inputs = node.get("inputs")
+        if isinstance(inputs, dict) and "filename_prefix" in inputs:
+            inputs["filename_prefix"] = prefix
+
+
 def _sanitize_prompt(prompt: dict) -> None:
     """把 filename_prefix 里的日期 token 展开、非法字符替换掉。
 
@@ -1334,6 +1361,7 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary
                 item_values = _values_for_item(specs, values, used_seeds, vary_seed)
                 try:
                     _apply_params(prompt, specs, item_values)
+                    _apply_filename_policy(prompt, template["name"], run_id)
                     _sanitize_prompt(prompt)
                     seed_keys = [key for key in item_values if "seed" in key.lower()]
                     if seed_keys:
@@ -3710,7 +3738,7 @@ async def api_image(request: web.Request) -> web.Response:
         width = max(32, min(2048, int(width_param)))
         thumb = await _ensure_thumbnail(query, width)
         if thumb:
-            return web.FileResponse(thumb, headers={"Cache-Control": "public, max-age=604800"})
+            return web.FileResponse(thumb, headers={"Cache-Control": "public, max-age=3600"})
 
     timeout = aiohttp.ClientTimeout(total=300, connect=10)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -3730,10 +3758,18 @@ async def api_image(request: web.Request) -> web.Response:
 
 
 def _thumbnail_path(query: dict, width: int) -> str:
-    # v 是源图版本号（mtime）：同名文件被重写时必须算成另一份缓存
+    # 版本号用**源图真实的 mtime**（服务端自己 stat），不依赖客户端传的 v：
+    # 同名文件被重写时（删图后 ComfyUI 会复用文件名）缓存自然失效，也不会因为客户端不传 v 而吃到旧图。
+    stamp = ""
+    source = _image_source_path(query)
+    if source:
+        try:
+            stamp = str(int(os.path.getmtime(source)))
+        except OSError:
+            stamp = ""
     key = (
         f"{query.get('type', 'output')}/{query.get('subfolder', '')}/"
-        f"{query['filename']}@{width}@{query.get('v', '')}@q80"
+        f"{query['filename']}@{width}@{stamp}@q80"
     )
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
     return os.path.join(_THUMB_DIR, f"{digest}.jpg")
@@ -4869,3 +4905,4 @@ _restore_tailscale_state()
 _start_remote()
 
 LOGGER.info("ComfyUI Workbench ready: /workbench")
+
