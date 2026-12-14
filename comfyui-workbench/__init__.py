@@ -1426,6 +1426,10 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary
     finally:
         _CANCEL_RUNS.discard(run_id)
         _update_run(run_id, final_status, items, finished=True)
+        if final_status in ("done", "partial"):
+            warm = asyncio.create_task(_warm_thumbnails(items))
+            _TASKS.add(warm)
+            warm.add_done_callback(_TASKS.discard)
 
 
 # --------------------------------------------------------------------------
@@ -3738,7 +3742,7 @@ async def api_image(request: web.Request) -> web.Response:
         width = max(32, min(2048, int(width_param)))
         thumb = await _ensure_thumbnail(query, width)
         if thumb:
-            return web.FileResponse(thumb, headers={"Cache-Control": "public, max-age=3600"})
+            return web.FileResponse(thumb, headers={"Cache-Control": "public, max-age=604800"})
 
     timeout = aiohttp.ClientTimeout(total=300, connect=10)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -3757,6 +3761,23 @@ async def api_image(request: web.Request) -> web.Response:
             return response
 
 
+_THUMB_FORMAT: str | None = None
+
+
+def _thumb_format() -> str:
+    """预览图格式：优先 WebP（同尺寸比 JPEG 小 25~40%），Pillow 不支持时退回 JPEG。"""
+    global _THUMB_FORMAT
+    if _THUMB_FORMAT is None:
+        try:
+            from PIL import Image
+
+            Image.init()
+            _THUMB_FORMAT = "webp" if "WEBP" in Image.SAVE else "jpg"
+        except Exception:  # noqa: BLE001
+            _THUMB_FORMAT = "jpg"
+    return _THUMB_FORMAT
+
+
 def _thumbnail_path(query: dict, width: int) -> str:
     # 版本号用**源图真实的 mtime**（服务端自己 stat），不依赖客户端传的 v：
     # 同名文件被重写时（删图后 ComfyUI 会复用文件名）缓存自然失效，也不会因为客户端不传 v 而吃到旧图。
@@ -3769,10 +3790,10 @@ def _thumbnail_path(query: dict, width: int) -> str:
             stamp = ""
     key = (
         f"{query.get('type', 'output')}/{query.get('subfolder', '')}/"
-        f"{query['filename']}@{width}@{stamp}@q80"
+        f"{query['filename']}@{width}@{stamp}@{_thumb_format()}"
     )
     digest = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
-    return os.path.join(_THUMB_DIR, f"{digest}.jpg")
+    return os.path.join(_THUMB_DIR, f"{digest}.{_thumb_format()}")
 
 
 def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
@@ -3789,18 +3810,29 @@ def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
             height = max(1, int(round(image.height * ratio)))
             image = image.resize((width, height), Image.LANCZOS)
             os.makedirs(os.path.dirname(path), exist_ok=True)
-            # 手机预览不需要 90 的质量：80 的体积约为前者 60%，大图上慢链路的差别很明显
-            image.save(path, "JPEG", quality=80 if width >= 1024 else 78, optimize=True)
+            if _thumb_format() == "webp":
+                # method=2：编码快 5 倍，体积只差一点点
+                image.save(path, "WEBP", quality=75, method=2)
+            else:
+                image.save(path, "JPEG", quality=80 if width >= 1024 else 78, optimize=True)
         return True
     except Exception:  # noqa: BLE001 - 缩略图失败就回退原图
         LOGGER.exception("workbench: thumbnail failed")
         return False
 
 
+def _read_file(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as handle:
+            return handle.read()
+    except OSError:
+        return None
+
+
 async def _ensure_thumbnail(query: dict, width: int) -> str | None:
     path = _thumbnail_path(query, width)
+    source = _image_source_path(query)
     if os.path.isfile(path):
-        source = _image_source_path(query)
         # 源图比缓存新（同名文件被重写过）就重新生成，避免预览和大图对不上
         try:
             stale = source is None or os.path.getmtime(path) < os.path.getmtime(source)
@@ -3809,17 +3841,37 @@ async def _ensure_thumbnail(query: dict, width: int) -> str | None:
         if not stale:
             return path
 
-    # v 只是缓存版本号，不能透给 ComfyUI 的 /view
-    params = {k: v for k, v in query.items() if k in ("filename", "subfolder", "type")}
-    timeout = aiohttp.ClientTimeout(total=120, connect=10)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(f"{_base_url()}/view", params=params) as response:
-            if response.status != 200:
-                return None
-            data = await response.read()
+    loop = asyncio.get_running_loop()
+    # 本地文件直接读：省掉一次到 ComfyUI /view 的 HTTP 往返，也让并发缩略图快很多
+    data = await loop.run_in_executor(None, _read_file, source) if source else None
+    if data is None:
+        params = {k: v for k, v in query.items() if k in ("filename", "subfolder", "type")}
+        timeout = aiohttp.ClientTimeout(total=120, connect=10)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{_base_url()}/view", params=params) as response:
+                if response.status != 200:
+                    return None
+                data = await response.read()
 
-    ok = await asyncio.get_running_loop().run_in_executor(None, _render_thumbnail, data, path, width)
+    ok = await loop.run_in_executor(None, _render_thumbnail, data, path, width)
     return path if ok and os.path.isfile(path) else None
+
+
+async def _warm_thumbnails(items: list[dict]) -> None:
+    """出图后顺手把图库用的 360 缩略图生成好，之后打开图库不用再等生成。"""
+    for item in items:
+        for image in item.get("images") or []:
+            query = {
+                "filename": image.get("filename"),
+                "subfolder": image.get("subfolder"),
+                "type": image.get("type") or "output",
+            }
+            if not query["filename"]:
+                continue
+            try:
+                await _ensure_thumbnail(query, 360)
+            except Exception:  # noqa: BLE001 - 预热失败不影响出图结果
+                LOGGER.debug("workbench: warm thumbnail failed", exc_info=True)
 
 
 @routes.get("/workbench/api/health")
@@ -4905,4 +4957,5 @@ _restore_tailscale_state()
 _start_remote()
 
 LOGGER.info("ComfyUI Workbench ready: /workbench")
+
 
