@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.compose.SubcomposeAsyncImage
+import coil.imageLoader
 import coil.request.ImageRequest
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.CrashLog
@@ -2175,6 +2177,28 @@ private fun GalleryViewer(
     val run = item.run
     val key = favKey(image)
 
+    // 大图预加载：±1 由 Pager 的 beyondViewportPageCount 组合（等于已经在加载），
+    // 这里再往前/后各预取一张（±2），连续左右滑时不用每张都等网络。
+    // 提前进缓存的是同一 URL（同一个 w=1280），真正显示时直接命中，不重复下载。
+    val imageLoader = LocalContext.current.imageLoader
+    val prefetched = remember { mutableSetOf<String>() }
+    // 用 settledPage 而不是 currentPage：连续快滑时不会为中间每一页都排一堆预取，
+    // 停下来的那一刻再把前后两张补进缓存（±1 由 Pager 组合时已经在加载）
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            listOfNotNull(items.getOrNull(settled - 2), items.getOrNull(settled + 2)).forEach { target ->
+                val url = api.imageUrl(target.image, 1280)
+                if (!prefetched.add(url)) return@forEach
+                imageLoader.enqueue(
+                    coil.request.ImageRequest.Builder(context)
+                        .data(url)
+                        .apply { api.authHeaders().forEach { (header, value) -> addHeader(header, value) } }
+                        .build(),
+                )
+            }
+        }
+    }
+
     // 翻页时重置缩放，否则会卡在放大状态不能滑
     LaunchedEffect(page) {
         zoomed = false
@@ -2233,6 +2257,8 @@ private fun GalleryViewer(
                 userScrollEnabled = !zoomed,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 pageSpacing = 12.dp,
+                // 预先组合左右各一页：它们的图片请求会立刻发出，滑过去时已经在缓存里
+                beyondViewportPageCount = 1,
             ) { index ->
                 ZoomableImage(
                     api = api,
@@ -2792,4 +2818,5 @@ private fun favKey(image: ImageRef): String =
     // 服务端会把 Windows 的 image\2026-12-11 归一成 image/2026-12-11，
     // 这里必须同样归一，否则收藏状态永远对不上
     "${image.type.ifBlank { "output" }}/${image.subfolder.replace("\\", "/")}/${image.filename}"
+
 
