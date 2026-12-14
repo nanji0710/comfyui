@@ -607,6 +607,15 @@ private fun CreateAccountDialog(
     var name by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var isAdmin by remember { mutableStateOf(false) }
+    val user = name.trim()
+    val nameOk = Regex("^[A-Za-z0-9_.\\-\\u4e00-\\u9fa5]{2,32}$").matches(user)
+    val passwordOk = password.length >= 4
+    val problem = when {
+        !nameOk && !passwordOk -> "用户名 2~32 位（中英文/数字/_-.），密码至少 4 位"
+        !nameOk -> "用户名 2~32 位，只能用中英文、数字、下划线、点和横线"
+        !passwordOk -> "密码至少 4 位"
+        else -> ""
+    }
     GlassDialogSurface(onDismiss = onDismiss) {
         Text(
             "新建账号",
@@ -647,6 +656,15 @@ private fun CreateAccountDialog(
             color = GlassColors.InkFaint,
             modifier = Modifier.padding(horizontal = 8.dp),
         )
+        if (problem.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                problem,
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkFaint,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+        }
         Spacer(Modifier.height(14.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -659,10 +677,10 @@ private fun CreateAccountDialog(
             }
             GlassButton(
                 onClick = {
-                    val user = name.trim()
-                    if (user.isBlank() || password.length < 4) return@GlassButton
+                    if (problem.isNotEmpty()) return@GlassButton
                     onCreate(user, password, if (isAdmin) "admin" else "user")
                 },
+                enabled = problem.isEmpty(),
                 filled = true,
             ) {
                 Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
