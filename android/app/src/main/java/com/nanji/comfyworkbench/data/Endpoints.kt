@@ -132,10 +132,11 @@ object Endpoints {
     /** 手机当前是否有 Wi-Fi 网络（Tailscale 的 VPN 网络不算）。 */
     fun isOnWifi(context: Context): Boolean = runCatching {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        // 只要求「存在一条 Wi-Fi 网络」：Tailscale 开着时底层 Wi-Fi 网络一样在，
+        // 之前排除 VPN 标志的写法在某些机型上会把 Wi-Fi 判成 false，导致一直走 Tailscale。
         cm.allNetworks.any { network ->
             val caps = cm.getNetworkCapabilities(network) ?: return@any false
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
         }
     }.getOrDefault(false)
 
@@ -230,23 +231,17 @@ object Endpoints {
 
             val primary = results.firstOrNull { it.url == settings.baseUrl }
             val fb = results.firstOrNull { it.url == fallback && fallback.isNotBlank() }
+            // 规则（用户定的，别再加「谁快用谁」）：
+            //   同一 Wi-Fi 且局域网可达 → 永远走局域网；
+            //   不在 Wi-Fi / 局域网不通 → 主地址（Tailscale），最后才是公网兜底；
+            //   手动选了「公网」时按手动来。
             val chosen: ProbeResult? = when {
-                // 用户手动选了「公网」：能用就用，不能用再退回自动
                 settings.routeMode == "fallback" && fb?.probe != null -> fb
+                wifi && lanResult?.probe != null -> lanResult
                 primary?.probe != null -> {
                     val verySlow = primary.probe.latency > SLOW_PRIMARY_MS
-                    when {
-                        // 主线路能通但很慢，而公网兜底明显更快：切兜底
-                        verySlow && fb?.probe != null && fb.probe.latency * 2 < primary.probe.latency -> fb
-                        // 局域网更快且身份一致才切，避免身份变化
-                        lanResult?.probe != null &&
-                            lanResult.probe.admin == primary.probe.admin &&
-                            lanResult.probe.latency <= primary.probe.latency -> lanResult
-                        else -> primary
-                    }
+                    if (verySlow && fb?.probe != null && fb.probe.latency * 2 < primary.probe.latency) fb else primary
                 }
-                // 主线路彻底不通：局域网可用就局域网，否则用公网兜底
-                lanResult?.probe != null -> lanResult
                 fb?.probe != null -> fb
                 else -> null
             }
@@ -270,6 +265,7 @@ object Endpoints {
         val current = activeBase(settings)
         val info = runCatching { fetchInfo(current, settings) }.getOrNull()
             ?: runCatching { fetchInfo(settings.baseUrl, settings) }.getOrNull()
+            ?: runCatching { fetchInfo(settings.fallbackUrl, settings) }.getOrNull()
             ?: return
         val ip = info.optString("lan_ip")
         val port = info.optInt("lan_port", 0)
