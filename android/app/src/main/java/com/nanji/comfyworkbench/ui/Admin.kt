@@ -3,6 +3,8 @@ package com.nanji.comfyworkbench.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +44,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.nanji.comfyworkbench.data.AccountInfo
 import com.nanji.comfyworkbench.data.DeviceInfo
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RemoteInfo
@@ -82,6 +85,11 @@ fun AdminRoot(
     var openDevices by remember { mutableStateOf(false) }
     var openTokens by remember { mutableStateOf(false) }
     var openRemote by remember { mutableStateOf(false) }
+    var openAccounts by remember { mutableStateOf(false) }
+    var accounts by remember { mutableStateOf<List<AccountInfo>>(emptyList()) }
+    var creatingAccount by remember { mutableStateOf(false) }
+    var pickingAccount by remember { mutableStateOf<AccountInfo?>(null) }
+    var passwordAccount by remember { mutableStateOf<AccountInfo?>(null) }
     var openTemplates by remember { mutableStateOf(false) }
 
     var picking by remember { mutableStateOf<DeviceInfo?>(null) }
@@ -105,6 +113,7 @@ fun AdminRoot(
             // 5 个接口并发拉，走 Tailscale 时比串行快 3~4 倍
             coroutineScope {
                 val devicesDeferred = async { runCatching { api.devices() } }
+                val accountsDeferred = async { runCatching { api.accounts() } }
                 val tokensDeferred = async { runCatching { api.tokens() } }
                 val templatesDeferred = async { runCatching { api.templates().first } }
                 val runsDeferred = async { runCatching { api.runs(20) } }
@@ -118,6 +127,7 @@ fun AdminRoot(
                 templatesDeferred.await().onSuccess { templates = it }
                 runsDeferred.await().onSuccess { runs = it }
                 remoteDeferred.await().onSuccess { remote = it }
+                accountsDeferred.await().onSuccess { accounts = it }
 
                 if (d.isSuccess) {
                     WorkbenchStore.saveAdmin(
@@ -191,82 +201,37 @@ fun AdminRoot(
         item {
             AdminRow(
                 icon = GlassIcon.Phone,
-                title = "设备授权",
-                summary = buildString {
-                    if (pending > 0) append("$pending 待确认 · ")
-                    append("${devices.size} 台")
-                },
-                warn = pending > 0,
-                expanded = openDevices,
-                onClick = { openDevices = !openDevices },
+                title = "账号",
+                summary = "${accounts.size} 个 · 管理员 ${accounts.count { it.role == "admin" }}",
+                expanded = openAccounts,
+                onClick = { openAccounts = !openAccounts },
             )
         }
-        if (openDevices) {
-            items(devices, key = { it.id }) { d ->
-                DeviceCard(
-                    device = d,
-                    onApprove = { act { api.deviceAction(d.id, "approve") } },
-                    onReject = { act { api.deviceAction(d.id, "reject") } },
-                    onRevoke = {
-                        confirm = PendingConfirm(
-                            title = "撤销这台设备？",
-                            message = "「${d.name}」撤销后要重新配对才能访问工作台，它绑定的邀请令牌也会松开。",
-                            confirmLabel = "撤销",
-                        ) { act { api.deleteDevice(d.id) } }
-                    },
-                    onToggleAdmin = { act { api.updateDevice(d.id, admin = !d.admin) } },
-                    onPickTemplates = { picking = d },
-                )
-            }
-            if (devices.isEmpty()) {
-                item { GlassHint("还没有设备连过来：手机打开工作台点「配对」即可。") }
-            }
-        }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Ticket,
-                title = "邀请令牌",
-                summary = tokenSummary,
-                expanded = openTokens,
-                onClick = { openTokens = !openTokens },
-            )
-        }
-        if (openTokens) {
+        if (openAccounts) {
             item {
-                val clipboard = LocalClipboardManager.current
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlassButton(onClick = { creatingToken = true }, filled = true) {
-                        GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
-                        Spacer(Modifier.width(6.dp))
-                        Text("新建令牌", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-                    if (inviteLink.isNotBlank()) {
-                        GlassChip(
-                            label = "复制入口",
-                            selected = false,
-                            onClick = { clipboard.setText(AnnotatedString(inviteLink)) },
-                            leadingIcon = GlassIcon.Copy,
-                        )
-                    }
+                GlassButton(onClick = { creatingAccount = true }, filled = true) {
+                    GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
+                    Spacer(Modifier.width(6.dp))
+                    Text("新建账号", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
-            items(tokens, key = { it.id }) { t ->
-                TokenCard(
-                    token = t,
-                    inviteLink = inviteLink,
-                    onReset = { act { api.resetToken(t.id) } },
-                    onClear = { act { api.clearTokenUsage(t.id) } },
+            items(accounts, key = { it.id }) { a ->
+                AccountCard(
+                    account = a,
+                    onToggleRole = { act { api.updateAccount(a.id, role = if (a.role == "admin") "user" else "admin") } },
+                    onToggleDisabled = { act { api.updateAccount(a.id, disabled = !a.disabled) } },
+                    onPassword = { passwordAccount = a },
+                    onPickTemplates = { pickingAccount = a },
                     onDelete = {
                         confirm = PendingConfirm(
-                            title = "删除令牌？",
-                            message = "「${t.label.ifBlank { t.token }}」删除后，用它领用的设备会被一起撤销，对方要重新邀请。",
+                            title = "删除账号「${a.username}」？",
+                            message = "删除后这个账号立刻无法登录；它出的图仍保留在电脑上（只有管理员看得到）。",
                             confirmLabel = "删除",
-                        ) { act { api.deleteToken(t.id) } }
+                        ) { act { api.deleteAccount(a.id) } }
                     },
                 )
             }
-            if (tokens.isEmpty()) item { GlassHint("还没有令牌：公网试用要靠它邀请别人。") }
+            if (accounts.isEmpty()) item { GlassHint("还没有账号：点上面「新建账号」给朋友开一个。") }
         }
 
         item { GlassSectionLabel("发布与运行") }
@@ -480,11 +445,58 @@ fun AdminRoot(
         }
     }
 
-    BackHandler(enabled = picking != null || creatingToken || rename != null || confirm != null) {
+    if (creatingAccount) {
+        CreateAccountDialog(
+            onDismiss = { creatingAccount = false },
+            onCreate = { name, pass, role ->
+                creatingAccount = false
+                act { api.createAccount(name, pass, role) }
+            },
+        )
+    }
+
+    passwordAccount?.let { account ->
+        PasswordDialog(
+            username = account.username,
+            onDismiss = { passwordAccount = null },
+            onSave = { pwd ->
+                passwordAccount = null
+                act { api.updateAccount(account.id, password = pwd) }
+            },
+        )
+    }
+
+    pickingAccount?.let { account ->
+        var all by remember(account.id) { mutableStateOf(account.templates == null) }
+        var selected by remember(account.id) { mutableStateOf((account.templates ?: emptyList()).toSet()) }
+        TemplatePickerSheet(
+            templates = templates,
+            selected = selected,
+            all = all,
+            onToggleAll = { on ->
+                all = on
+                if (on) selected = emptySet()
+            },
+            onToggle = { id -> selected = if (id in selected) selected - id else selected + id },
+            onDismiss = { pickingAccount = null },
+            onSave = {
+                val picked = selected.toList()
+                val allNow = all || (templates.isNotEmpty() && picked.size == templates.size)
+                pickingAccount = null
+                act { api.updateAccount(account.id, templates = if (allNow) null else picked, allTemplates = allNow) }
+            },
+        )
+    }
+
+    BackHandler(enabled = picking != null || creatingToken || rename != null || confirm != null ||
+        creatingAccount || passwordAccount != null || pickingAccount != null) {
         picking = null
         creatingToken = false
         rename = null
         confirm = null
+        creatingAccount = false
+        passwordAccount = null
+        pickingAccount = null
     }
 
     confirm?.let { c ->
@@ -509,6 +521,182 @@ private class PendingConfirm(
     val confirmLabel: String,
     val action: () -> Unit,
 )
+
+
+/* ───────────────────────── 账号卡与弹窗（权限完全由账号决定） ───────────────────────── */
+
+@Composable
+private fun AccountCard(
+    account: AccountInfo,
+    onToggleRole: () -> Unit,
+    onToggleDisabled: () -> Unit,
+    onPassword: () -> Unit,
+    onPickTemplates: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    val isAdmin = account.role == "admin"
+    val templatesText = when {
+        isAdmin -> "全部工作流（管理员）"
+        account.templates == null -> "全部工作流"
+        account.templates.isEmpty() -> "还没有分配工作流"
+        else -> "${account.templates.size} 个工作流"
+    }
+    GlassCard(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GlassIconTile(icon = GlassIcon.Gear, size = 36.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    account.username,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    color = GlassColors.Ink,
+                )
+                Text(templatesText, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
+            }
+            Badge(if (isAdmin) "管理员" else "普通", if (isAdmin) GlassColors.MintDeep else GlassColors.InkSoft)
+            if (account.disabled) {
+                Spacer(Modifier.width(6.dp))
+                Badge("已禁用", GlassColors.Danger)
+            }
+        }
+        Spacer(Modifier.height(10.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+        ) {
+            if (!isAdmin) GlassChip("可见工作流", false, onClick = onPickTemplates)
+            GlassChip(if (isAdmin) "取消管理员" else "设为管理员", false, onClick = onToggleRole)
+            GlassChip("改密码", false, onClick = onPassword)
+            GlassChip(if (account.disabled) "启用" else "禁用", false, onClick = onToggleDisabled)
+            GlassChip("删除", false, onClick = onDelete)
+        }
+    }
+}
+
+@Composable
+private fun CreateAccountDialog(
+    onDismiss: () -> Unit,
+    onCreate: (String, String, String) -> Unit,
+) {
+    var name by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var isAdmin by remember { mutableStateOf(false) }
+    GlassDialogSurface(onDismiss = onDismiss) {
+        Text(
+            "新建账号",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = GlassColors.Ink,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        GlassTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = "用户名",
+            singleLine = true,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(10.dp))
+        GlassTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = "初始密码（至少 4 位）",
+            singleLine = true,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(horizontal = 8.dp),
+        ) {
+            GlassChip("普通账号", !isAdmin, onClick = { isAdmin = false })
+            GlassChip("管理员", isAdmin, onClick = { isAdmin = true })
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            if (isAdmin) "管理员：看全部工作流和全部图片，能改权限、开账号。"
+            else "普通账号：只能看分配给他的工作流、自己出的图和自己的提示词。",
+            style = MaterialTheme.typography.labelSmall,
+            color = GlassColors.InkFaint,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        ) {
+            Spacer(Modifier.weight(1f))
+            GlassButton(onClick = onDismiss) {
+                Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+            }
+            GlassButton(
+                onClick = {
+                    val user = name.trim()
+                    if (user.isBlank() || password.length < 4) return@GlassButton
+                    onCreate(user, password, if (isAdmin) "admin" else "user")
+                },
+                filled = true,
+            ) {
+                Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@Composable
+private fun PasswordDialog(
+    username: String,
+    onDismiss: () -> Unit,
+    onSave: (String) -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    GlassDialogSurface(onDismiss = onDismiss) {
+        Text(
+            "改「$username」的密码",
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = GlassColors.Ink,
+            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            "保存后这个账号已登录的设备会立刻掉线，需要用新密码重新登录。",
+            style = MaterialTheme.typography.labelSmall,
+            color = GlassColors.InkFaint,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(12.dp))
+        GlassTextField(
+            value = password,
+            onValueChange = { password = it },
+            label = "新密码（至少 4 位）",
+            singleLine = true,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+        Spacer(Modifier.height(14.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+        ) {
+            Spacer(Modifier.weight(1f))
+            GlassButton(onClick = onDismiss) {
+                Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+            }
+            GlassButton(
+                onClick = { if (password.length >= 4) onSave(password) },
+                filled = true,
+            ) {
+                Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold)
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+    }
+}
 
 /* ───────────────────────── 概览卡 ───────────────────────── */
 
