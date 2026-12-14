@@ -82,9 +82,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.CrashLog
@@ -670,6 +672,77 @@ private fun AuthedImage(
         placeholder = ColorPainter(GlassColors.PageMid.copy(alpha = 0.75f)),
         error = ColorPainter(GlassColors.InkFaint.copy(alpha = 0.22f)),
         modifier = modifier,
+    )
+}
+
+/**
+ * 看图器用的大图：带明确的「加载中 / 失败可重试」状态。
+ *
+ * 之前用的是普通 AsyncImage + 纯色 error 占位，链路慢或被中断时看起来就是「一直转圈」，
+ * 分不清在加载还是已经失败。这里把失败原因显示出来，并给一个重试按钮。
+ */
+@Composable
+private fun ViewerImage(
+    api: WorkbenchApi,
+    image: ImageRef,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+) {
+    val context = LocalContext.current
+    var attempt by remember(image) { mutableStateOf(0) }
+    val identity = api.requestIdentity()
+    val request = remember(identity, image.filename, image.subfolder, image.type, attempt) {
+        ImageRequest.Builder(context)
+            .data(api.imageUrl(image, 1280))
+            .apply {
+                api.authHeaders().forEach { (key, value) -> addHeader(key, value) }
+                crossfade(true)
+            }
+            .build()
+    }
+    SubcomposeAsyncImage(
+        model = request,
+        contentDescription = contentDescription ?: image.filename,
+        contentScale = ContentScale.Fit,
+        modifier = modifier,
+        loading = {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(
+                        Modifier.size(28.dp),
+                        strokeWidth = 2.dp,
+                        color = GlassColors.MintDeep,
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "正在加载大图…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = GlassColors.InkSoft,
+                    )
+                }
+            }
+        },
+        error = { state ->
+            val reason = state.result.throwable?.message?.take(120) ?: "网络中断或解码失败"
+            Column(
+                Modifier.fillMaxSize().padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("图片没加载出来", color = GlassColors.Ink, style = MaterialTheme.typography.bodyMedium)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    reason,
+                    color = GlassColors.InkSoft,
+                    style = MaterialTheme.typography.labelSmall,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(Modifier.height(12.dp))
+                GlassButton(onClick = { attempt += 1 }) {
+                    Text("重试", color = GlassColors.Ink, style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        },
     )
 }
 
@@ -2419,11 +2492,9 @@ private fun ZoomableImage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        AuthedImage(
+        ViewerImage(
             api = api,
             image = image,
-            width = 1280,
-            contentScale = ContentScale.Fit,
             contentDescription = contentDescription,
             modifier = Modifier
                 .fillMaxSize()
@@ -2721,3 +2792,4 @@ private fun favKey(image: ImageRef): String =
     // 服务端会把 Windows 的 image\2026-12-11 归一成 image/2026-12-11，
     // 这里必须同样归一，否则收藏状态永远对不上
     "${image.type.ifBlank { "output" }}/${image.subfolder.replace("\\", "/")}/${image.filename}"
+
