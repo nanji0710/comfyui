@@ -390,7 +390,7 @@ private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(pointerId: Point
 enum class GlassIcon {
     Sparkles, Image, List, Gear, Refresh, ChevronRight, ChevronDown, ArrowLeft,
     Plus, Check, Close, Heart, Download, Upload, Phone, Ticket, Globe, Folder,
-    Server, Copy, Trash, Link, Power, Play, Clock, Lock, User, Wifi,
+    Server, Copy, Trash, Link, Power, Play, Clock, Lock, User, Wifi, Book,
 }
 
 @Composable
@@ -460,6 +460,22 @@ fun GlassIconView(
                     drawCircle(tint, radius = side * 0.035f, center = p(0.18f, y))
                     line(0.34f, y, 0.86f, y)
                 }
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Book -> {
+                // 合上的书：圆角封面 + 左侧书脊 + 两道标题线
+                path.addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        Rect(p(0.16f, 0.14f), p(0.84f, 0.86f)),
+                        androidx.compose.ui.geometry.CornerRadius(side * 0.10f),
+                    )
+                )
+                drawPath(path, color = tint, style = stroke)
+                path.reset()
+                line(0.34f, 0.14f, 0.34f, 0.86f)
+                line(0.46f, 0.34f, 0.74f, 0.34f)
+                line(0.46f, 0.46f, 0.74f, 0.46f)
                 drawPath(path, color = tint, style = stroke)
             }
 

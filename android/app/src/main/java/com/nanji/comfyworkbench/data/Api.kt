@@ -85,15 +85,29 @@ data class QueueRun(
     val token: String = "",
 )
 
-/** 提示词库一条：label 为空时用正文前几个字当标题。 */
+/**
+ * 提示词库一条。
+ *
+ * kind 区分正向 / 反向（服务端老数据没有这个字段时按正向兜底）；
+ * shared 表示所有账号可见，只有管理员能设成 true；
+ * label 为空时用正文前几个字当标题。
+ */
 data class PromptItem(
     val id: String,
     val text: String,
     val label: String,
     val template: String,
+    val kind: String = "positive",
+    val shared: Boolean = false,
+    val createdAt: Double = 0.0,
+    val updatedAt: Double = 0.0,
 ) {
     val title: String
         get() = label.ifBlank { text.replace("\n", " ").take(14) }
+
+    /** 反向提示词：列表分组 / 筛选都按它判断。 */
+    val isNegative: Boolean
+        get() = kind.equals("negative", ignoreCase = true)
 }
 
 data class Me(val admin: Boolean, val remaining: Int?, val expired: Boolean)
@@ -356,28 +370,86 @@ class WorkbenchApi(private val settings: Settings) {
         }
     }
 
-    suspend fun prompts(): List<PromptItem> = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/prompts")
+    /** 提示词库：kind 传 positive / negative；null 或 all 表示不按正反向过滤。 */
+    suspend fun prompts(kind: String? = null): List<PromptItem> = withContext(Dispatchers.IO) {
+        val filter = kind?.trim().orEmpty()
+        val query = if (filter.isBlank() || filter == "all") "" else "?kind=${enc(filter)}"
+        val json = call("/workbench/api/prompts$query")
         val list = json.optJSONArray("prompts") ?: JSONArray()
-        (0 until list.length()).map { i ->
-            val item = list.getJSONObject(i)
-            PromptItem(
-                id = item.optString("id"),
-                text = item.text("text"),
-                label = item.text("label"),
-                template = item.text("template"),
-            )
-        }
+        (0 until list.length()).map { i -> parsePrompt(list.getJSONObject(i)) }
     }
 
-    suspend fun savePrompt(text: String, label: String, template: String?) = withContext(Dispatchers.IO) {
+    /**
+     * 新建一条提示词。
+     *
+     * shared 传 null 表示不提交这个字段（普通账号没有共享权限，交给服务端按默认 false 处理）。
+     * 服务端新版本会回写完整条目；老版本只回 id 时按提交内容合成一条，界面不用等下一次刷新。
+     */
+    suspend fun createPrompt(
+        text: String,
+        label: String,
+        kind: String = "positive",
+        template: String? = null,
+        shared: Boolean? = null,
+    ): PromptItem? = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("text", text)
             put("label", label)
+            put("kind", kind)
             if (!template.isNullOrBlank()) put("template", template)
+            if (shared != null) put("shared", shared)
         }
-        call("/workbench/api/prompts", "POST", body.toString())
+        val json = call("/workbench/api/prompts", "POST", body.toString())
+        json.optJSONObject("prompt")?.let { parsePrompt(it) }
+            ?: json.optString("id").takeIf { it.isNotBlank() }?.let {
+                PromptItem(
+                    id = it,
+                    text = text,
+                    label = label,
+                    template = template.orEmpty(),
+                    kind = kind,
+                    shared = shared == true,
+                )
+            }
+    }
+
+    /** 改一条提示词：只提交传进来的字段（null = 不改）。 */
+    suspend fun updatePrompt(
+        id: String,
+        text: String? = null,
+        label: String? = null,
+        kind: String? = null,
+        shared: Boolean? = null,
+    ): PromptItem? = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (text != null) put("text", text)
+            if (label != null) put("label", label)
+            if (kind != null) put("kind", kind)
+            if (shared != null) put("shared", shared)
+        }
+        val json = call("/workbench/api/prompts/$id", "PATCH", body.toString())
+        json.optJSONObject("prompt")?.let { parsePrompt(it) }
+    }
+
+    suspend fun deletePrompt(id: String) = withContext(Dispatchers.IO) {
+        call("/workbench/api/prompts/$id", "DELETE")
         Unit
+    }
+
+    private fun parsePrompt(item: JSONObject): PromptItem {
+        val created = item.optDouble("created_at", 0.0)
+        val updated = item.optDouble("updated_at", 0.0)
+        return PromptItem(
+            id = item.optString("id"),
+            text = item.text("text"),
+            label = item.text("label"),
+            template = item.text("template"),
+            kind = item.text("kind").ifBlank { "positive" },
+            shared = item.optBoolean("shared"),
+            createdAt = created,
+            // 老数据没有 updated_at：退回 created_at，界面不要显示 1970
+            updatedAt = updated.takeIf { it > 0.0 } ?: created,
+        )
     }
 
     suspend fun me(): Me = withContext(Dispatchers.IO) {        val json = call("/workbench/api/me")
