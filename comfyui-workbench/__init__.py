@@ -901,8 +901,10 @@ def _request_access(request: web.Request) -> dict:
         if account is not None:
             access = _access_from_account(account)
         elif _compat_devices_enabled():
-            # 兼容旧版 App：没登录时按旧设备身份判
+            # 兼容旧版 App：只恢复「能看到哪些模板 / 旧图」，绝不恢复管理权限。
+            # 管理权限必须来自账号（本机回环除外，另走 _is_local_admin）。
             access = _device_access(_device_key(request))
+            access["admin"] = False
             access["account"] = None
         else:
             access = {"admin": False, "templates": set(), "account": None}
@@ -4609,7 +4611,18 @@ _AUTH_LOCK = threading.Lock()
 
 
 def _auth_source(request: web.Request) -> str:
-    return (request.remote or "").strip() or "unknown"
+    """限流的来源键。经 8189 / 公网入口转发后 request.remote 都是回环，
+    必须换成代理带过来的真实客户端地址，否则一个人错 5 次就锁死所有人。
+    """
+    addr = (request.remote or "").strip()
+    if _is_loopback(addr):
+        forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
+        if forwarded and not _is_loopback(forwarded):
+            return forwarded
+        public = _public_client_addr(request)
+        if public and not _is_loopback(public):
+            return public
+    return addr or "unknown"
 
 
 def _auth_blocked(source: str) -> bool:
