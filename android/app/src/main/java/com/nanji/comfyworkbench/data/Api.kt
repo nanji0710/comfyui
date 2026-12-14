@@ -98,6 +98,15 @@ data class PromptItem(
 
 data class Me(val admin: Boolean, val remaining: Int?, val expired: Boolean)
 
+data class AccountInfo(
+    val id: String,
+    val username: String,
+    val role: String,
+    val templates: List<String>?,
+    val disabled: Boolean,
+    val lastLogin: Double?,
+)
+
 data class DeviceInfo(
     val id: String,
     val name: String,
@@ -380,6 +389,67 @@ class WorkbenchApi(private val settings: Settings) {
 
     suspend fun status(): JSONObject = withContext(Dispatchers.IO) {
         call("/workbench/api/status")
+    }
+
+    suspend fun accounts(): List<AccountInfo> = withContext(Dispatchers.IO) {
+        val json = call("/workbench/api/accounts")
+        val arr = json.optJSONArray("accounts") ?: JSONArray()
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val tpl = o.optJSONArray("templates")?.let { a -> (0 until a.length()).map { a.getString(it) } }
+            AccountInfo(
+                id = o.optString("id"),
+                username = o.optString("username"),
+                role = o.optString("role", "user"),
+                templates = tpl,
+                disabled = o.optBoolean("disabled"),
+                lastLogin = if (o.isNull("last_login")) null else o.optDouble("last_login"),
+            )
+        }
+    }
+
+    suspend fun createAccount(username: String, password: String, role: String): AccountInfo =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject()
+                .put("username", username)
+                .put("password", password)
+                .put("role", role)
+                .put("templates", JSONArray())
+                .toString()
+            val json = call("/workbench/api/accounts", "POST", body)
+            val o = json.getJSONObject("account")
+            AccountInfo(
+                id = o.optString("id"),
+                username = o.optString("username"),
+                role = o.optString("role", "user"),
+                templates = emptyList(),
+                disabled = o.optBoolean("disabled"),
+                lastLogin = null,
+            )
+        }
+
+    suspend fun updateAccount(
+        id: String,
+        password: String? = null,
+        role: String? = null,
+        templates: List<String>? = null,
+        allTemplates: Boolean = false,
+        disabled: Boolean? = null,
+    ) = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        password?.let { body.put("password", it) }
+        role?.let { body.put("role", it) }
+        disabled?.let { body.put("disabled", it) }
+        if (templates != null || allTemplates) {
+            body.put("templates", if (allTemplates) JSONObject.NULL else JSONArray(templates ?: emptyList<String>()))
+        }
+        call("/workbench/api/accounts/$id", "PATCH", body.toString())
+        Unit
+    }
+
+    suspend fun deleteAccount(id: String) = withContext(Dispatchers.IO) {
+        call("/workbench/api/accounts/$id", "DELETE")
+        Unit
     }
 
     suspend fun devices(): List<DeviceInfo> = withContext(Dispatchers.IO) {
