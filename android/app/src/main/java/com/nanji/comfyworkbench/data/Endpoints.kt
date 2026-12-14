@@ -114,11 +114,30 @@ object Endpoints {
             .distinct()
     }
 
-    fun activeLabel(settings: Settings): String = when {
-        active == null -> "Tailscale"
-        active == settings.lanUrl -> "局域网"
-        active == settings.fallbackUrl.trimEnd('/') -> "公网兜底"
-        else -> "自定义"
+    fun activeLabel(settings: Settings): String {
+        val base = activeBase(settings).trim().trimEnd('/')
+        val lan = settings.lanUrl.trim().trimEnd('/')
+        val fallback = settings.fallbackUrl.trim().trimEnd('/')
+        val primary = settings.baseUrl.trim().trimEnd('/')
+        return when {
+            fallback.isNotBlank() && base == fallback -> "公网兜底"
+            lan.isNotBlank() && base == lan -> "局域网"
+            base == primary -> if (_looksPrivate(base)) "局域网" else "Tailscale"
+            _looksPrivate(base) -> "局域网"
+            else -> "自定义"
+        }
+    }
+
+    /** 192.168 / 10. / 172.16-31 或 .local：都当成局域网地址 */
+    private fun _looksPrivate(base: String): Boolean {
+        val host = base.removePrefix("http://").removePrefix("https://").substringBefore(':' ).substringBefore('/')
+        if (host.endsWith(".local")) return true
+        val parts = host.split('.').mapNotNull { it.toIntOrNull() }
+        if (parts.size != 4) return false
+        return parts[0] == 10 ||
+            (parts[0] == 192 && parts[1] == 168) ||
+            (parts[0] == 172 && parts[1] in 16..31) ||
+            parts[0] == 127
     }
 
     /** 请求失败时调用：放弃当前线路，回到主地址。返回是否真的切换了。 */
@@ -351,8 +370,12 @@ object Endpoints {
         if (settings.accessToken.isNotBlank()) {
             conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
         }
-        if (settings.deviceCookie.isNotBlank()) {
-            conn.setRequestProperty("Cookie", "wb_device=${settings.deviceCookie}")
+        val cookies = buildList {
+            if (settings.sessionToken.isNotBlank()) add("wb_session=${settings.sessionToken}")
+            if (settings.deviceCookie.isNotBlank()) add("wb_device=${settings.deviceCookie}")
+        }
+        if (cookies.isNotEmpty()) {
+            conn.setRequestProperty("Cookie", cookies.joinToString("; "))
         }
         if (body != null) {
             conn.doOutput = true
