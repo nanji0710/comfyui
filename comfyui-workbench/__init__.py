@@ -375,6 +375,20 @@ def _init_db() -> None:
                 " SELECT id FROM access_tokens WHERE access_tokens.device_id = devices.id"
                 ") WHERE invite_token IS NULL"
             )
+        # 常用查询的索引（幂等）。owner 列来自上面的升级迁移，所以统一放在迁移之后建。
+        conn.executescript(
+            """
+            CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account_id);
+            CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+            CREATE INDEX IF NOT EXISTS idx_runs_owner ON runs(owner);
+            CREATE INDEX IF NOT EXISTS idx_prompts_owner ON prompts(owner);
+            CREATE INDEX IF NOT EXISTS idx_favorites_owner ON favorites(owner);
+            """
+        )
+        # 启动时清掉过期会话：平时只在登录 / 使用会话时顺手清，长期不重启会攒一堆
+        expired = conn.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),)).rowcount
+        if expired:
+            LOGGER.info("workbench: 启动清理了 %s 个过期会话", expired)
         _seed_admin_account(conn)
         conn.commit()
         # WAL 是库级设置，写一次就持久生效；必须在事务外执行，否则 SQLite 会拒绝
@@ -2641,6 +2655,49 @@ async def api_account_delete(request: web.Request) -> web.Response:
         conn.commit()
     LOGGER.info("workbench: 删除账户 %s", row["username"])
     return web.json_response({"ok": True})
+
+
+def _revoke_sessions(account_id: str | None = None, keep_token: str = "") -> int:
+    """删会话：给 account_id 就只删这个账号的；为空则删全部（可保留 keep_token 那条）。
+
+    返回删掉的条数，管理页用它在 toast 里报「撤销了几个会话」。
+    """
+    with closing(_connect()) as conn:
+        if account_id is not None:
+            cursor = conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        elif (keep_token or "").strip():
+            cursor = conn.execute("DELETE FROM sessions WHERE token<>?", (keep_token.strip(),))
+        else:
+            cursor = conn.execute("DELETE FROM sessions")
+        conn.commit()
+        return int(cursor.rowcount or 0)
+
+
+@routes.post("/workbench/api/accounts/{aid}/logout")
+async def api_account_logout(request: web.Request) -> web.Response:
+    """管理员把某个账号的所有会话踢下线（手机上那个账号需要重新登录）。"""
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    account_id = request.match_info["aid"]
+    row = _account_row_by_id(account_id)
+    if row is None:
+        return _json_error("账户不存在", 404)
+    revoked = _revoke_sessions(account_id)
+    LOGGER.info("workbench: 管理员踢下线账号 %s（撤销 %s 个会话）", row["username"], revoked)
+    return web.json_response({"ok": True, "revoked": revoked})
+
+
+@routes.post("/workbench/api/accounts/logout-all")
+async def api_accounts_logout_all(request: web.Request) -> web.Response:
+    """管理员让除自己当前会话以外的所有会话失效（App 冷启动攒下的旧会话一次清掉）。"""
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    keep = (request.cookies.get(SESSION_COOKIE, "") or "").strip()
+    revoked = _revoke_sessions(None, keep)
+    LOGGER.info("workbench: 管理员全部下线（撤销 %s 个会话，保留当前会话）", revoked)
+    return web.json_response({"ok": True, "revoked": revoked})
 
 
 @routes.get("/workbench/api/me")

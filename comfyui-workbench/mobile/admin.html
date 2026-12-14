@@ -61,9 +61,15 @@
     ol.params .mono { color:#7fb0ff; font-size:11.5px; margin-left:6px; }
     table { width:100%; border-collapse: collapse; }
     th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); font-size:13px; }
-    th { color:var(--muted); font-weight:500; }
+    /* 表头不折行：账号表列多，列被压窄时「最近登录 / 会话」会被挤成两行 */
+    th { color:var(--muted); font-weight:500; white-space:nowrap; }
     tr:last-child td { border-bottom:none; }
     .actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap: wrap; }
+    /* 账号行按钮多（改密码/角色/禁用/踢下线/删除）：小一号，别把行撑成三层 */
+    #acc-body .actions { gap:6px; }
+    #acc-body .actions button { padding:5px 9px; font-size:12.5px; }
+    /* 账号表「可见工作流」不用占 200px（展开时内容自己换行），把宽度让给操作列 */
+    #acc-body .perm-cell { min-width: 120px; }
     .empty { color:var(--muted); padding:18px 0; text-align:center; }
     .note { color:var(--muted); font-size:12px; margin-top:10px; }
     .dev-addr { display:block; color:var(--muted); font-size:11.5px; margin-top:2px; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
@@ -472,7 +478,10 @@
         <section class="card">
           <div class="card-head">
             <h2>账号 <span class="badge" id="acc-count">0</span></h2>
-            <div class="card-meta"><span class="card-updated" id="acc-updated"></span></div>
+            <div class="card-meta">
+              <button id="acc-logout-all" type="button" title="让除你当前浏览器以外的所有登录立刻失效">全部下线</button>
+              <span class="card-updated" id="acc-updated"></span>
+            </div>
           </div>
           <p class="note">权限完全由账号决定：管理员看全部并能改权限；普通账号只看勾选的工作流和自己出的图。<br />
             设备/IP 不再授予权限，手机打开工作台会先要求登录。</p>
@@ -489,12 +498,12 @@
           <div class="err" id="acc-err"></div>
           <table>
             <thead>
-              <tr><th>账号</th><th style="width:110px">角色</th><th style="width:210px">可见工作流</th><th style="width:130px">最近登录</th><th style="width:330px"></th></tr>
+              <tr><th>账号</th><th style="width:110px">角色</th><th style="width:210px">可见工作流</th><th style="width:130px">最近登录</th><th style="width:64px" title="这个账号当前有效的登录会话数">会话</th><th style="width:400px"></th></tr>
             </thead>
             <tbody id="acc-body"></tbody>
           </table>
           <div class="empty" id="acc-empty" hidden>还没有账号</div>
-          <p class="note">「改密码」会让这个账号已登录的设备立刻掉线；禁用同理。删除不可恢复。</p>
+          <p class="note">「改密码」会让这个账号已登录的设备立刻掉线；禁用同理。「踢下线」只撤销这个账号的登录（会话数归零），「全部下线」保留你当前浏览器；删除不可恢复。</p>
         </section>
 
         <section class="card" style="display:none">
