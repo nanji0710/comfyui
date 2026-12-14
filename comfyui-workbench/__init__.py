@@ -197,9 +197,20 @@ def _login_account(username: str, password: str) -> sqlite3.Row | None:
     row = _find_account(username)
     if row is None or row["disabled"]:
         return None
-    if not _verify_password(password or "", row["password_hash"]):
-        return None
-    return row
+    if _verify_password(password or "", row["password_hash"]):
+        return row
+    # 兼容：admin 账号额外接受 config.json 里的访问口令（老口令当应急入口，改密码也不会把自己锁在外面）
+    legacy = _workbench_token()
+    if (
+        _compat_devices_enabled()
+        and legacy
+        and password
+        and str(row["username"]).lower() == "admin"
+        and hmac.compare_digest(password.encode("utf-8"), legacy.encode("utf-8"))
+    ):
+        LOGGER.info("workbench: admin 用访问口令登录（兼容模式）")
+        return row
+    return None
 
 
 def _seed_admin_account(conn: sqlite3.Connection) -> None:
@@ -638,6 +649,17 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
 # 设备配对
 # --------------------------------------------------------------------------
 
+def _compat_devices_enabled() -> bool:
+    """兼容旧版 App：默认 true，旧设备/旧口令照旧能进；账户登录优先。
+
+    想彻底只留账号登录，在 config.json 里写 {"compat_devices": false}。
+    """
+    config = _workbench_config()
+    if "compat_devices" in config:
+        return bool(config["compat_devices"])
+    return True
+
+
 def _pairing_enabled() -> bool:
     return bool(_workbench_config().get("pair", True))
 
@@ -869,8 +891,11 @@ def _request_access(request: web.Request) -> dict:
         account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
         if account is not None:
             access = _access_from_account(account)
+        elif _compat_devices_enabled():
+            # 兼容旧版 App：没登录时按旧设备身份判
+            access = _device_access(_device_key(request))
+            access["account"] = None
         else:
-            # 没有登录 = 没有任何权限（设备/IP 不再授予权限）
             access = {"admin": False, "templates": set(), "account": None}
     if access["admin"] and _is_public_entry(request):
         # 公网入口只给访客用：就算是管理员账户，也不在公网授予管理权限
@@ -894,7 +919,12 @@ def _request_owner(request: web.Request) -> str:
         owner = ""
     else:
         account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
-        owner = f"acct:{account['id']}" if account is not None else _device_key(request)
+        if account is not None:
+            owner = f"acct:{account['id']}"
+        elif _compat_devices_enabled():
+            owner = _device_key(request)
+        else:
+            owner = ""
     request["_wb_owner"] = owner
     return owner
 
@@ -4524,8 +4554,21 @@ async def _workbench_gate(
         return await _handle_login_form(request)
 
     account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
-    device_ok = account is not None
-    limit_reason = ""
+    compat = _compat_devices_enabled()
+    device_id = _device_key(request, public=public)
+    legacy_ok = False
+    if compat:
+        legacy_ok = bool(device_id) and _device_approved(device_id)
+        if not legacy_ok:
+            legacy_token = _workbench_token()
+            supplied = (
+                request.query.get("token")
+                or request.headers.get("X-Workbench-Token")
+                or request.cookies.get("wb_token")
+            )
+            legacy_ok = bool(legacy_token) and _secret_matches(str(supplied or ""), legacy_token)
+    device_ok = account is not None or legacy_ok
+    limit_reason = _device_limit_reason(device_id) if (compat and account is None and device_ok) else ""
     if limit_reason:
         device_ok = False
     is_api = request.path.startswith("/workbench/api/")
