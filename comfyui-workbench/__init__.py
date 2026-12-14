@@ -4362,8 +4362,9 @@ _LOGIN_PAGE_HEAD = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作台 · 登录</title>
 <style>
-body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#111114;color:#ececf1;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
-form{width:min(86vw,320px);background:#1d1d22;border:1px solid #2b2b33;border-radius:14px;padding:22px}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#111114;color:#ececf1;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+form{width:min(92vw,320px);max-width:320px;background:#1d1d22;border:1px solid #2b2b33;border-radius:14px;padding:22px}
 h1{font-size:16px;margin:0 0 4px}
 .sub{color:#8a8a96;font-size:12px;margin:0 0 14px}
 label{display:block;color:#9a9aa6;font-size:12px;margin:10px 0 4px}
@@ -4419,7 +4420,8 @@ _ADMIN_DENIED_PAGE = """<!doctype html>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>工作台 · 没有管理权限</title>
 <style>
-body{margin:0;height:100vh;display:flex;align-items:center;justify-content:center;background:#111114;color:#ececf1;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;background:#111114;color:#ececf1;font:15px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif}
 div{width:min(86vw,340px);background:#1d1d22;border:1px solid #2b2b33;border-radius:14px;padding:22px}
 h1{font-size:16px;margin:0 0 10px}
 p{color:#9a9aa6;font-size:13px;margin:0}

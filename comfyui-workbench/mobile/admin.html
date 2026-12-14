@@ -69,6 +69,7 @@
     .dev-addr { display:block; color:var(--muted); font-size:11.5px; margin-top:2px; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
     /* 设备名/地址别在窄列里从中间折行（BKQ- / AN10、192.168.1. / 53），放不下就省略并给 title */
     .dev-name { display:block; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    td[data-label="账号"] .dev-addr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; word-break:normal; }
     td[data-label="设备"] > .dev-name + .dev-addr,
     td[data-label="设备"] .dev-addr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; word-break:normal; }
     .tip { color:#7fb0ff; font-size:12px; }
@@ -329,13 +330,13 @@
           <div class="row">
             <button class="primary" id="remote-start" type="button">开启</button>
             <button id="remote-stop" type="button" disabled>关闭</button>
-            <span class="note" id="remote-note">开启后把公网地址和邀请令牌一起发给对方（令牌在下面的「公网邀请令牌」卡片里建）。</span>
+            <span class="note" id="remote-note">开启后把公网地址 + 账号密码发给对方；对方打开后登录即可（普通账号看不到管理页）。</span>
           </div>
           <div class="note" id="remote-fixed" hidden></div>
           <div class="note err" id="remote-enable" hidden>
             Funnel 还没开启：<a id="remote-enable-link" href="#" target="_blank" rel="noreferrer">点这里去 Tailscale 后台开启</a>（只需一次），然后回来点「开启」。
           </div>
-          <p class="note">访客打开后先输邀请令牌（在下面的「公网邀请令牌」卡片里建），然后停在「等待电脑确认」——来上面「设备授权」点「允许」。
+          <p class="note">访客打开后先登录（账号在「账号」卡片里建），再按账号的权限使用；公网入口永远没有管理权限。
             Cloudflare / localhost.run 是免费临时线路：地址会变、可能限流；<b>Tailscale Funnel 是固定地址</b>，重启也不变。</p>
         </section>
 
@@ -508,7 +509,7 @@
             勾「管理员」= 能看全部工作流和图片，也能打开这个管理页；普通设备只看得到勾选的工作流、以及这些工作流出的图（新设备默认一个都不给）。电脑本机（127.0.0.1）永远是管理员。</p>
         </section>
 
-        <section class="card">
+        <section class="card" style="display:none">
           <div class="card-head">
             <h2>公网邀请令牌 <span class="badge" id="tok-count">0</span></h2>
             <div class="card-meta">
