@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -674,13 +675,7 @@ private fun LoginScreen(
                 fontWeight = FontWeight.SemiBold,
                 color = GlassColors.Ink,
             )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "用管理员给你开的账号登录；能看到哪些工作流、哪些图，都由账号决定。",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-            )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(20.dp))
             GlassTextField(
                 value = url,
                 onValueChange = { url = it },
@@ -767,13 +762,7 @@ private fun LoginScreen(
                 Spacer(Modifier.height(12.dp))
                 Text(it, color = GlassColors.Warn, style = MaterialTheme.typography.bodySmall)
             }
-            Spacer(Modifier.height(16.dp))
-            Text(
-                "电脑上管理页：http://127.0.0.1:8188/workbench/admin →「账户」。\n忘记密码就让管理员在那里重置。",
-                style = MaterialTheme.typography.labelSmall,
-                color = GlassColors.InkFaint,
-            )
-            Spacer(Modifier.height(40.dp))
+            Spacer(Modifier.height(32.dp))
         }
     }
 }
@@ -2046,13 +2035,7 @@ private fun RouteMenuDialog(
                 }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        Text(
-            "同 Wi-Fi 下显示 Tailscale，多半是局域网地址没探测到：去设置里填一次电脑局域网地址。",
-            style = MaterialTheme.typography.labelSmall,
-            color = GlassColors.InkFaint,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
+
         Spacer(Modifier.height(4.dp))
     }
 }
@@ -2078,7 +2061,7 @@ private fun SwitchAccountDialog(
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "点一下直接切过去，不用重新输密码",
+            "点一下直接切换",
             style = MaterialTheme.typography.labelSmall,
             color = GlassColors.InkFaint,
             modifier = Modifier.padding(horizontal = 8.dp),
@@ -2899,21 +2882,17 @@ private fun SettingsScreen(
         GlassSectionLabel("账号")
 
         GlassCard(Modifier.fillMaxWidth()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        settings.savedUsername.ifBlank { "未登录" },
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.Ink,
-                    )
-                    Text(
-                        if (isAdmin) "管理员 · 看全部工作流和图片，能开账号、改权限"
-                        else "普通账号 · 只看分配的工作流和自己出的图",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GlassColors.InkSoft,
-                    )
-                }
+            Text(
+                settings.savedUsername.ifBlank { "未登录" },
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+            ) {
                 GlassChip("切换账号", false, onClick = {
                     if (settings.knownAccounts().size > 1) {
                         showSwitch = true
@@ -2921,7 +2900,6 @@ private fun SettingsScreen(
                         onAddAccount()
                     }
                 })
-                Spacer(Modifier.width(8.dp))
                 GlassChip("全部下线", false, onClick = {
                     scope.launch {
                         accountMsg = try {
@@ -2932,7 +2910,6 @@ private fun SettingsScreen(
                         }
                     }
                 })
-                Spacer(Modifier.width(8.dp))
                 GlassChip("退出登录", false, onClick = onLogout)
             }
             accountMsg?.let {
@@ -2976,7 +2953,7 @@ private fun SettingsScreen(
             GlassTextField(
                 value = url,
                 onValueChange = { url = it },
-                label = "主地址（外网走这个：Tailscale 固定 IP）",
+                label = "主地址",
                 placeholder = Settings.DEFAULT_BASE,
                 singleLine = true,
             )
@@ -2984,7 +2961,7 @@ private fun SettingsScreen(
             GlassTextField(
                 value = fallback,
                 onValueChange = { fallback = it },
-                label = "备用地址（主线路慢/不通时自动切过去，留空 = 关闭）",
+                label = "备用地址（可留空）",
                 placeholder = Settings.DEFAULT_FALLBACK,
                 singleLine = true,
             )
@@ -3022,12 +2999,7 @@ private fun SettingsScreen(
                 ) {
                     Text(if (busy) "测试中…" else "保存并测试", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
-                Spacer(Modifier.width(10.dp))
-                Text(
-                    "保存后按左上角 ← 返回",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GlassColors.InkFaint,
-                )
+
             }
             result?.let {
                 Spacer(Modifier.height(10.dp))
@@ -3045,11 +3017,6 @@ private fun SettingsScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("自动选路", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
-                    Text(
-                        "同 Wi-Fi 走局域网；否则 Tailscale。慢或不通时自动切公网兜底",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = GlassColors.InkSoft,
-                    )
                 }
                 GlassSwitch(checked = autoRoute, onCheckedChange = { on ->
                     autoRoute = on
@@ -3066,7 +3033,7 @@ private fun SettingsScreen(
                 GlassTextField(
                     value = lanUrl,
                     onValueChange = { lanUrl = it },
-                    label = "局域网地址（留空 = 自动探测）",
+                    label = "局域网地址（可留空）",
                     placeholder = "http://192.168.x.x:8189",
                     singleLine = true,
                 )
@@ -3104,8 +3071,7 @@ private fun SettingsScreen(
             }
             GlassChip("系统 VPN 设置", false, onClick = { Tailscale.openVpnSettings(context) })
         }
-        Spacer(Modifier.height(6.dp))
-        GlassHint("想开机自动连，在系统设置里给 Tailscale 开「始终开启的 VPN」")
+
 
         GlassSectionLabel("诊断")
 
@@ -3122,7 +3088,7 @@ private fun SettingsScreen(
         crashText?.let { log ->
             Spacer(Modifier.height(12.dp))
             GlassCard(Modifier.fillMaxWidth()) {
-                Text("上次崩溃（把这段发给我就能定位）", style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
+                Text("上次崩溃", style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
                 Spacer(Modifier.height(6.dp))
                 Text(
                     log.lineSequence().take(8).joinToString("\n"),
