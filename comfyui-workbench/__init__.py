@@ -169,6 +169,8 @@ def _session_create(account_id: str) -> str:
     token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
     now = time.time()
     with closing(_connect()) as conn:
+        # 单设备策略：同一账号只保留最新一个会话，旧设备/旧页面立刻失效
+        conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
         conn.execute(
             "INSERT INTO sessions(token, account_id, created_at, last_seen, expires_at)"
             " VALUES(?,?,?,?,?)",
@@ -2664,7 +2666,14 @@ def _revoke_sessions(account_id: str | None = None, keep_token: str = "") -> int
     """
     with closing(_connect()) as conn:
         if account_id is not None:
-            cursor = conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+            keep = (keep_token or "").strip()
+            if keep:
+                # 本人「全部下线」：保留当前这条，别的都删
+                cursor = conn.execute(
+                    "DELETE FROM sessions WHERE account_id=? AND token<>?", (account_id, keep)
+                )
+            else:
+                cursor = conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
         elif (keep_token or "").strip():
             cursor = conn.execute("DELETE FROM sessions WHERE token<>?", (keep_token.strip(),))
         else:
@@ -2697,6 +2706,19 @@ async def api_accounts_logout_all(request: web.Request) -> web.Response:
     keep = (request.cookies.get(SESSION_COOKIE, "") or "").strip()
     revoked = _revoke_sessions(None, keep)
     LOGGER.info("workbench: 管理员全部下线（撤销 %s 个会话，保留当前会话）", revoked)
+    return web.json_response({"ok": True, "revoked": revoked})
+
+
+@routes.post("/workbench/api/sessions/logout-all")
+async def api_sessions_logout_all(request: web.Request) -> web.Response:
+    """本人让除当前会话以外的其他登录失效（配合单设备策略，用于清理历史会话）。"""
+    access = _request_access(request)
+    account = access.get("account")
+    keep = (request.cookies.get(SESSION_COOKIE, "") or "").strip()
+    if account is None:
+        return _json_error("当前不是账号登录", 403)
+    revoked = _revoke_sessions(account["id"], keep)
+    LOGGER.info("workbench: 账号 %s 全部下线（撤销 %s）", account["username"], revoked)
     return web.json_response({"ok": True, "revoked": revoked})
 
 
