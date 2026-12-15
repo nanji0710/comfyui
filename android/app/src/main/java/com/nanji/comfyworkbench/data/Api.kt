@@ -166,6 +166,28 @@ internal fun inferParamRandom(obj: JSONObject, key: String, input: String): Bool
 
 class WorkbenchApi(private val settings: Settings) {
 
+    /** 用指定会话试探 /api/me：200=有效、401=会话已失效、null=网络问题（不要因此踢账号）。 */
+    suspend fun sessionStatus(token: String): Int? = withContext(Dispatchers.IO) {
+        if (token.isBlank()) return@withContext 401
+        val conn = try {
+            URL("${base()}/workbench/api/me").openConnection() as HttpURLConnection
+        } catch (e: IOException) {
+            return@withContext null
+        }
+        try {
+            conn.connectTimeout = 5000
+            conn.readTimeout = 5000
+            conn.setRequestProperty("Cookie", "wb_session=$token")
+            conn.responseCode
+        } catch (e: IOException) {
+            null
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    suspend fun sessionStatus(): Int? = sessionStatus(settings.sessionToken)
+
     private fun base(): String = Endpoints.activeBase(settings).trimEnd('/')
 
     private fun open(path: String, method: String = "GET", body: String? = null): HttpURLConnection =

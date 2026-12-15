@@ -454,7 +454,8 @@ fun GlassSwitch(
     ) {
         Box(
             Modifier
-                .padding(start = offset)
+                // spring 回弹的瞬间 offset 可能是负值，padding 不允许负数 → 夹住
+                .padding(start = offset.coerceAtLeast(0.dp))
                 .size(22.dp)
                 .liquidGlass(CircleShape, GlassTone.Frost, elevation = 4.dp)
                 .background(Color.White.copy(alpha = 0.92f), CircleShape),
