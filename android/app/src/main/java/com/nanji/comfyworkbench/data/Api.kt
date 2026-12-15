@@ -167,6 +167,12 @@ internal fun inferParamRandom(obj: JSONObject, key: String, input: String): Bool
 class WorkbenchApi(private val settings: Settings) {
 
     /** 用指定会话试探 /api/me：200=有效、401=会话已失效、null=网络问题（不要因此踢账号）。 */
+    /** 让自己在其它设备/页面上的登录全部失效（保留本机当前会话）。返回被撤销的会话数。 */
+    suspend fun logoutAll(): Int = withContext(Dispatchers.IO) {
+        val json = call("/workbench/api/sessions/logout-all", "POST", "{}")
+        json.optInt("revoked", 0)
+    }
+
     suspend fun sessionStatus(token: String): Int? = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext 401
         val conn = try {

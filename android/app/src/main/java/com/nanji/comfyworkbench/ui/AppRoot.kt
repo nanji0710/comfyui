@@ -188,9 +188,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             val ok = runCatching { api.me() }.isSuccess
             liveLatency = if (ok) System.currentTimeMillis() - started else -1
             if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
-                // 账号被删/禁用/改密：会话已失效，回登录页（已填的账号密码还在）
+                // 账号被删/禁用/改密，或同一账号在别处登录把本机顶掉：回登录页
                 settings.sessionToken = ""
                 WorkbenchStore.clear()
+                booting = "该账号已在其他设备登录或被停用，请重新登录"
                 pairGate = true
                 return@LaunchedEffect
             }
@@ -2868,6 +2869,7 @@ private fun SettingsScreen(
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var autoRoute by remember { mutableStateOf(settings.autoRoute) }
     var showSwitch by remember { mutableStateOf(false) }
+    var accountMsg by remember { mutableStateOf<String?>(null) }
     // 打开切换弹窗时先向服务端验一遍：已删/已禁用/过期的账号直接从列表里清掉
     var switchAccounts by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
 
@@ -2920,7 +2922,22 @@ private fun SettingsScreen(
                     }
                 })
                 Spacer(Modifier.width(8.dp))
+                GlassChip("全部下线", false, onClick = {
+                    scope.launch {
+                        accountMsg = try {
+                            val n = api.logoutAll()
+                            "已让其它设备下线（$n 个会话），本机保持登录"
+                        } catch (e: Exception) {
+                            "全部下线失败：${e.message}"
+                        }
+                    }
+                })
+                Spacer(Modifier.width(8.dp))
                 GlassChip("退出登录", false, onClick = onLogout)
+            }
+            accountMsg?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(it, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
             }
         }
 
