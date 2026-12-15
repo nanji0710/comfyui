@@ -465,16 +465,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean) {
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    if (isAdmin) {
-                        "管理员：可编辑 / 删除所有账号的提示词，也能把某条「共享」给所有人。"
-                    } else {
-                        "普通账号：自己建的才能编辑 / 删除；管理员共享的只能使用。"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = GlassColors.InkFaint,
-                )
+
             }
         }
 
