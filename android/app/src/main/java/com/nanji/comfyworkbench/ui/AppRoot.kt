@@ -187,6 +187,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             val started = System.currentTimeMillis()
             val ok = runCatching { api.me() }.isSuccess
             liveLatency = if (ok) System.currentTimeMillis() - started else -1
+            if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
+                // 账号被删/禁用/改密：会话已失效，回登录页（已填的账号密码还在）
+                settings.sessionToken = ""
+                WorkbenchStore.clear()
+                pairGate = true
+                return@LaunchedEffect
+            }
             routeFallback = Endpoints.activeIsFallback
             routeLabel = Endpoints.activeLabel(settings)
             delay(15000)
@@ -2054,6 +2061,7 @@ private fun RouteMenuDialog(
 @Composable
 private fun SwitchAccountDialog(
     accounts: List<Triple<String, String, String>>,
+    loading: Boolean,
     current: String,
     onPick: (String) -> Unit,
     onAdd: () -> Unit,
@@ -2075,6 +2083,14 @@ private fun SwitchAccountDialog(
             modifier = Modifier.padding(horizontal = 8.dp),
         )
         Spacer(Modifier.height(10.dp))
+        if (loading) {
+            Text(
+                "正在检查这些账号…",
+                style = MaterialTheme.typography.labelSmall,
+                color = GlassColors.InkFaint,
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
         accounts.forEach { (user, _, role) ->
             val isCurrent = user.equals(current, ignoreCase = true)
             GlassCard(
@@ -2852,6 +2868,8 @@ private fun SettingsScreen(
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var autoRoute by remember { mutableStateOf(settings.autoRoute) }
     var showSwitch by remember { mutableStateOf(false) }
+    // 打开切换弹窗时先向服务端验一遍：已删/已禁用/过期的账号直接从列表里清掉
+    var switchAccounts by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
 
     fun normalizeUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -2895,7 +2913,11 @@ private fun SettingsScreen(
                     )
                 }
                 GlassChip("切换账号", false, onClick = {
-                    if (settings.knownAccounts().size > 1) showSwitch = true else onAddAccount()
+                    if (settings.knownAccounts().size > 1) {
+                        showSwitch = true
+                    } else {
+                        onAddAccount()
+                    }
                 })
                 Spacer(Modifier.width(8.dp))
                 GlassChip("退出登录", false, onClick = onLogout)
@@ -2903,8 +2925,21 @@ private fun SettingsScreen(
         }
 
         if (showSwitch) {
+            LaunchedEffect(showSwitch) {
+                val kept = settings.knownAccounts().filter { item ->
+                    val status = runCatching { api.sessionStatus(item.second) }.getOrNull()
+                    if (status == 401) {
+                        settings.forgetAccount(item.first)
+                        false
+                    } else {
+                        true
+                    }
+                }
+                switchAccounts = kept
+            }
             SwitchAccountDialog(
-                accounts = settings.knownAccounts(),
+                accounts = switchAccounts ?: emptyList(),
+                loading = switchAccounts == null,
                 current = settings.savedUsername,
                 onPick = { name ->
                     showSwitch = false
