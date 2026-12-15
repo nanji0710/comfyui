@@ -1301,8 +1301,13 @@ async function showSettings() {
   let me = {};
   try {
     me = await request("/workbench/api/me");
-  } catch {
-    /* 会话刚失效时这里会 401，下面按未登录展示 */
+  } catch (error) {
+    /* 会话失效（被别处登录顶掉 / 过期 / 被管理员踢）：回登录页，别让页面停在“已连接”的假象 */
+    if (navigator.onLine && !window.__wbKicked) {
+      window.__wbKicked = true
+      location.href = "/workbench"
+      return
+    }
   }
   const account = me.account || null;
   const admin = me.admin === true;

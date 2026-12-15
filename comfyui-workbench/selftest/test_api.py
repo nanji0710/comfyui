@@ -569,10 +569,14 @@ def main():
         first[session_of(headers)] = True
     status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
     row = next((item for item in data.get("accounts") or [] if item.get("id") == sess_id), {})
+    first_tokens = list(first)
+    dead_status = call_full(
+        f"{EXT}/workbench/api/me", headers={"Cookie": f"wb_session={first_tokens[0]}"}
+    )[0] if first_tokens else 0
     check(
-        "sessions: 账号建好且登录两次 sessions=2",
-        bool(sess_id) and len(first) == 2 and row.get("sessions") == 2,
-        f"{status} {row.get('sessions')}",
+        "sessions: 单设备登录只保留最新会话",
+        bool(sess_id) and len(first_tokens) == 2 and row.get("sessions") == 1 and dead_status == 401,
+        f"{status} {row.get('sessions')} dead={dead_status}",
     )
 
     kicked = next(iter(first))
@@ -580,7 +584,7 @@ def main():
     status_after, _ = jcall(f"{EXT}/workbench/api/templates", headers={"Cookie": f"wb_session={kicked}"})
     check(
         "sessions: 踢下线撤销该账号全部会话且旧 Cookie 401",
-        status == 200 and data.get("revoked") == 2 and status_after == 401,
+        status == 200 and data.get("revoked") >= 1 and status_after == 401,
         f"{status} {data} / {status_after}",
     )
 
@@ -590,7 +594,7 @@ def main():
     status_me, me = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
     check(
         "sessions: 全部下线保留调用者自己的会话",
-        status == 200 and data.get("revoked") >= 3 and status_me == 200 and (me.get("account") or {}).get("username") == "admin",
+        status == 200 and data.get("revoked") >= 1 and status_me == 200 and (me.get("account") or {}).get("username") == "admin",
         f"{status} {data} / {status_me}",
     )
     status, _ = jcall(f"{EXT}/workbench/api/templates", headers=bob_h)
@@ -617,6 +621,25 @@ def main():
 
     # 收尾：清掉失败计数，后面的口令限流用例才有干净状态
     call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+
+    # ---- 单设备登录 + 本人全部下线 ----
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    first_session = session_of(headers)
+    check("session: 第一次登录成功", status == 200 and bool(first_session))
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    second_session = session_of(headers)
+    check("session: 第二次登录成功", status == 200 and bool(second_session))
+    status, _, _ = call_full(f"{EXT}/workbench/api/me", headers={"Cookie": f"wb_session={first_session}"})
+    check("session: 新登录顶掉旧会话", status == 401, str(status))
+    status, data = jcall(
+        f"{EXT}/workbench/api/sessions/logout-all",
+        "POST",
+        {},
+        headers={"Cookie": f"wb_session={second_session}"},
+    )
+    check("session: 本人全部下线", status == 200 and "revoked" in data, str(data)[:80])
+    status, _, _ = call_full(f"{EXT}/workbench/api/me", headers={"Cookie": f"wb_session={second_session}"})
+    check("session: 全部下线保留当前会话", status == 200, str(status))
 
     # 未登录的远程客户端：页面给登录页、接口给 401
     status, raw, _ = call_full(f"{EXT}/workbench/api/templates")
