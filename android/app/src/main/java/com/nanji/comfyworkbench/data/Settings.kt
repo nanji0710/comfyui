@@ -81,6 +81,13 @@ class Settings(context: Context) {
             prefs.edit().putBoolean("auto_route", value).apply()
         }
 
+    /** 打开 App 时自动检查更新（只请求 GitHub 上的 version.json）。 */
+    var autoCheckUpdate: Boolean
+        get() = prefs.getBoolean("auto_check_update", true)
+        set(value) {
+            prefs.edit().putBoolean("auto_check_update", value).apply()
+        }
+
     /** 旧版访问口令：已废弃且不再随请求发送，保留属性仅作兼容占位。 */
     var accessToken: String
         get() = ""
