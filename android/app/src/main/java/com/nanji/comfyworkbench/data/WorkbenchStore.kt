@@ -476,6 +476,7 @@ object WorkbenchStore {
                 put("image_count", r.imageCount)
                 put("batch", r.batch)
                 put("remaining", r.remaining)
+                put("executing", r.executing)
                 put("error", r.error ?: JSONObject.NULL)
                 put("addr", r.addr)
                 put("token", r.token)
@@ -497,6 +498,7 @@ object WorkbenchStore {
             addr = o.optString("addr"),
             token = o.optString("token"),
             remaining = o.optInt("remaining", -1),
+            executing = o.optBoolean("executing", true),
         )
     }
 

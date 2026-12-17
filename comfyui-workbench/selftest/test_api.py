@@ -326,8 +326,24 @@ def main():
         active_run.get("batch") == 4 and active_run.get("remaining") == 2,
         str(active_run),
     )
+    check(
+        "runs: 未被 ComfyUI 执行的 run 标为排队 executing=false",
+        active_run.get("executing") is False,
+        str(active_run),
+    )
+    status, _ = jcall(f"{BASE}/__running", "POST", {"ids": ["a1"]})
+    status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
+    by_id = {row.get("id"): row for row in listed.get("runs") or []}
+    active_run = by_id.get("run-remaining-test") or {}
+    check(
+        "runs: ComfyUI 正在执行的 run executing=true",
+        active_run.get("executing") is True,
+        str(active_run),
+    )
+    jcall(f"{BASE}/__running", "POST", {"ids": []})
     finished_run = by_id.get("run-finished-test") or {}
     check("runs: 已结束任务忽略残留 queued 项", finished_run.get("remaining") == 0, str(finished_run))
+    check("runs: 已结束任务 executing=false", finished_run.get("executing") is False, str(finished_run))
     check("runs: 批量最新在前由 gallery 负责，列表计数不变", (by_id.get("run-order-test") or {}).get("image_count") == 4)
 
     conn = sqlite3.connect(DB)

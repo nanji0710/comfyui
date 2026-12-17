@@ -91,9 +91,23 @@ data class QueueRun(
     val token: String = "",
     /** 服务端实时计算的剩余待生成张数；-1 表示旧服务端未返回，按 batch - imageCount 兜底。 */
     val remaining: Int = -1,
+    /** 是否真的有 prompt 在 ComfyUI 的 queue_running 中执行；旧服务端未返回时按 running 兜底。 */
+    val executing: Boolean = true,
 ) {
     val isActive: Boolean
         get() = status == "queued" || status == "running"
+
+    /** 真正占用显卡执行中；多个工作流同时提交时只有其中一个为 true。 */
+    val isActuallyGenerating: Boolean
+        get() = status == "running" && executing
+
+    /** 已提交/已排队但还没轮到执行。 */
+    val isWaitingInQueue: Boolean
+        get() = isActive && !isActuallyGenerating
+
+    /** 用于状态胶囊/图标：真正执行才是 running，其余进行中统一按 queued 展示。 */
+    val displayStatus: String
+        get() = if (isWaitingInQueue) "queued" else status
 
     val totalCount: Int
         get() = if (isActive && batch > 0) batch else imageCount.coerceAtLeast(1)
@@ -586,6 +600,7 @@ class WorkbenchApi(private val settings: Settings) {
                 addr = run.optString("addr").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 remaining = run.optInt("remaining", -1),
+                executing = run.optBoolean("executing", true),
             )
         }
     }
