@@ -60,7 +60,7 @@
 改完鉴权 / 图片 / 队列 / 磁盘任一接口，先跑这个再重启线上：
 
 ```powershell
-& "<ComfyUI目录>\python\python.exe" comfyui-workbench\selftest\run_all.py
+python selftest\run_all.py
 ```
 
 用两个桩模块把插件单独跑起来（独立库 + 8199/8190/8191 端口），40 条用例覆盖状态缓存、运行归属、收藏 owner、配置白名单、磁盘清理、日志、备份往返、批量种子、图片去重、口令限流、跨站拦截、公网降权。详见 `selftest/README.md`。

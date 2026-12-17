@@ -41,9 +41,9 @@
 
 ### 手机端（Android App）
 
-1. 在 [GitHub Releases](https://github.com/nanji0710/comfyui/releases/latest) 下载最新的 `ComfyWorkbench-1.0.0.apk`。
+1. 在 [GitHub Releases](https://github.com/nanji0710/comfyui/releases/latest) 下载最新的 `ComfyWorkbench-<版本号>.apk`。
 2. 安装到 Android 12 及以上版本的手机。
-3. 打开 App，输入服务器地址、账号和密码登录。
+3. 打开 App，输入你自己服务器的地址、账号和密码登录（App 不内置任何服务器地址或账号，首次使用需要自行填写）。
 4. 同 Wi-Fi 下会自动走局域网；外出时打开手机 Tailscale 会自动走 Tailscale；两者都不通时再走公网兜底。
 
 ## 访问方式说明
@@ -68,10 +68,11 @@ comfyui/
 
 ## 自检与构建
 
-后端自检（不启动 ComfyUI 也能跑）：
+后端自检（不启动 ComfyUI 也能跑，使用 ComfyUI 自带的 Python）：
 
 ```powershell
-& "<ComfyUI目录>\python\python.exe" <项目目录>\comfyui-workbench\selftest\run_all.py
+cd comfyui-workbench
+python selftest\run_all.py
 ```
 
 当前自检结果：**123 项全部通过**。
@@ -79,14 +80,14 @@ comfyui/
 Android App 构建（release 签名包）：
 
 ```powershell
-cd <项目目录>\android
+cd android
 .\gradlew.bat :app:assembleRelease
 ```
 
-构建后把 `app\build\outputs\apk\release\app-release.apk` 复制为：
+首次构建需要先配置本机的 Android SDK（在 `android/local.properties` 写入 `sdk.dir=...`，或设置 `ANDROID_HOME` 环境变量；`local.properties` 不入库）。构建后把 `app\build\outputs\apk\release\app-release.apk` 复制为：
 
 ```text
-android/build/ComfyWorkbench-1.0.0.apk
+android/build/ComfyWorkbench-<版本号>.apk
 android/build/ComfyWorkbench-latest.apk
 ```
 
