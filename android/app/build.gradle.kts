@@ -8,6 +8,18 @@ android {
     namespace = "com.nanji.comfyworkbench"
     compileSdk = 36
 
+    val ciKeystorePath = System.getenv("COMFYWORKBENCH_KEYSTORE_PATH").orEmpty()
+    signingConfigs {
+        if (ciKeystorePath.isNotBlank()) {
+            create("release") {
+                storeFile = file(ciKeystorePath)
+                storePassword = System.getenv("COMFYWORKBENCH_KEYSTORE_PASSWORD") ?: "android"
+                keyAlias = System.getenv("COMFYWORKBENCH_KEY_ALIAS") ?: "androiddebugkey"
+                keyPassword = System.getenv("COMFYWORKBENCH_KEY_PASSWORD") ?: "android"
+            }
+        }
+    }
+
     defaultConfig {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
@@ -23,9 +35,13 @@ android {
             isShrinkResources = false
         }
         release {
-            // 项目没有独立 release 证书；用本机 debug 证书签名 release（非 debuggable、R8 混淆、
-            // 资源压缩），这样可以直接覆盖安装之前同签名的旧版本。
-            signingConfig = signingConfigs.getByName("debug")
+            // 本地默认使用本机 debug 证书签名 release（覆盖安装旧版本不丢数据）；
+            // CI 通过 COMFYWORKBENCH_KEYSTORE_PATH 注入同一把签名 keystore。
+            signingConfig = if (ciKeystorePath.isNotBlank()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

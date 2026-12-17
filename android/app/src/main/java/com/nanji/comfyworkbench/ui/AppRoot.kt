@@ -62,17 +62,25 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.BuildConfig
+import com.nanji.comfyworkbench.data.ApkDownloadManager
 import com.nanji.comfyworkbench.data.Endpoints
+import com.nanji.comfyworkbench.data.InstallOutcome
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.Me
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.TemplateDetail
+import com.nanji.comfyworkbench.data.UpdateChecker
 import com.nanji.comfyworkbench.data.UrlPolicy
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
+import com.nanji.comfyworkbench.data.isValidVersionName
+import com.nanji.comfyworkbench.data.updateCheckErrorMessage
+import com.nanji.comfyworkbench.data.updateDownloadErrorMessage
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.io.File
 
 /** 本机自测用：临时把界面按「普通账号」渲染，验证管理入口与参数锁定；发版前置 false。 */
 private const val GUEST_PREVIEW = false
@@ -84,7 +92,7 @@ private enum class Tab(val label: String, val icon: GlassIcon) {
     Profile("我的", GlassIcon.User),
 }
 
-private enum class SubPage { Prompts, Admin, Connection }
+private enum class SubPage { Prompts, Admin, Connection, Update }
 
 @Composable
 fun AppRoot(api: WorkbenchApi, settings: Settings) {
@@ -117,8 +125,98 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var showRouteMenu by remember { mutableStateOf(false) }
     var liveLatency by remember { mutableStateOf(-1L) }
     var routeVersion by remember { mutableStateOf(0) }
+    var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
+    var updateDownload by remember { mutableStateOf(UpdateDownloadState()) }
+    var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
+    var updateAutoChecked by remember { mutableStateOf(false) }
+    val updateDownloader = remember { ApkDownloadManager(context) }
 
     val scope = rememberCoroutineScope()
+
+    fun handleUpdateInstall(file: File) {
+        when (updateDownloader.install(file)) {
+            InstallOutcome.Started -> updateDownload = updateDownload.copy(installRequested = true, error = null)
+            InstallOutcome.NeedsPermission -> updateDownload = updateDownload.copy(
+                installRequested = false,
+                error = "请允许「像素光束」安装未知应用，然后回来点「安装更新」",
+            )
+            InstallOutcome.Failed -> updateDownload = updateDownload.copy(
+                installRequested = false,
+                error = "无法启动系统安装器，请到 GitHub Release 手动下载",
+            )
+        }
+    }
+
+    fun checkForUpdates() {
+        if (updateState is UpdateUiState.Checking) return
+        val previousInfo = (updateState as? UpdateUiState.Available)?.info
+        updateState = UpdateUiState.Checking
+        scope.launch {
+            val checkedAt = System.currentTimeMillis()
+            UpdateChecker.check(BuildConfig.VERSION_CODE).fold(
+                onSuccess = { info ->
+                    if (info == null) {
+                        updateState = UpdateUiState.UpToDate(checkedAt)
+                        updateDownload = UpdateDownloadState()
+                    } else {
+                        val sameVersion = previousInfo?.versionName == info.versionName
+                        updateState = UpdateUiState.Available(info, checkedAt)
+                        if (!sameVersion) updateDownload = UpdateDownloadState()
+                    }
+                },
+                onFailure = { error ->
+                    updateState = UpdateUiState.Failed(updateCheckErrorMessage(error), checkedAt)
+                },
+            )
+        }
+    }
+
+    fun downloadOrInstallUpdate() {
+        val info = (updateState as? UpdateUiState.Available)?.info ?: return
+        val ready = updateDownload.downloadedFile
+        if (ready != null && ready.exists()) {
+            handleUpdateInstall(ready)
+            return
+        }
+        if (updateDownload.running || updateDownload.installRequested) return
+        if (!isValidVersionName(info.versionName)) {
+            updateDownload = UpdateDownloadState(error = "版本号格式异常，已取消下载")
+            return
+        }
+        val fileName = "ComfyWorkbench-${info.versionName}.apk"
+        updateDownload = UpdateDownloadState(
+            running = true,
+            fileName = fileName,
+            progress = ApkDownloadManager.Progress(),
+        )
+        scope.launch {
+            val result = updateDownloader.download(info.apkDownloadUrl, fileName) { progress ->
+                if (updateDownload.running && updateDownload.fileName == fileName) {
+                    updateDownload = updateDownload.copy(progress = progress)
+                }
+            }
+            result.fold(
+                onSuccess = { file ->
+                    updateDownload = updateDownload.copy(
+                        running = false,
+                        downloadedFile = file,
+                        progress = updateDownload.progress.copy(
+                            downloaded = file.length(),
+                            total = file.length().coerceAtLeast(updateDownload.progress.total),
+                            percentage = 100,
+                        ),
+                    )
+                    handleUpdateInstall(file)
+                },
+                onFailure = { error ->
+                    updateDownload = updateDownload.copy(
+                        running = false,
+                        error = updateDownloadErrorMessage(error),
+                    )
+                },
+            )
+        }
+    }
 
     fun refreshRouteState() {
         routeBase = Endpoints.displayBase(settings)
@@ -217,6 +315,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         subStack = emptyList()
         gallerySelecting = false
         tab = Tab.Create
+    }
+
+    LaunchedEffect(pairGate, autoCheckUpdate) {
+        if (!pairGate && !updateAutoChecked && autoCheckUpdate) {
+            updateAutoChecked = true
+            checkForUpdates()
+        }
     }
 
     LaunchedEffect(pairGate) {
@@ -468,6 +573,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     },
                     onOpenAdmin = { push(SubPage.Admin) },
                     onOpenConnection = { push(SubPage.Connection) },
+                    onOpenUpdate = { push(SubPage.Update) },
+                    updateAvailableVersion = (updateState as? UpdateUiState.Available)?.info?.versionName,
                     onSwitchAccount = { name ->
                         val token = settings.tokenFor(name)
                         subStack = emptyList()
@@ -531,6 +638,19 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         isAdmin = isAdmin,
                         currentUsername = settings.savedUsername,
+                        onBack = { pop() },
+                    )
+                    SubPage.Update -> UpdateScreen(
+                        state = updateState,
+                        download = updateDownload,
+                        autoCheck = autoCheckUpdate,
+                        onAutoCheckChange = { checked ->
+                            autoCheckUpdate = checked
+                            settings.autoCheckUpdate = checked
+                            if (checked && updateState is UpdateUiState.Idle) checkForUpdates()
+                        },
+                        onCheck = { checkForUpdates() },
+                        onDownloadOrInstall = { downloadOrInstallUpdate() },
                         onBack = { pop() },
                     )
                     SubPage.Connection -> ConnectionScreen(

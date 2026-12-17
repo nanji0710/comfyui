@@ -80,6 +80,8 @@ internal fun ProfileScreen(
     onOpenGallery: () -> Unit,
     onOpenAdmin: () -> Unit,
     onOpenConnection: () -> Unit,
+    onOpenUpdate: () -> Unit,
+    updateAvailableVersion: String? = null,
     onSwitchAccount: (String) -> Unit,
     onAddAccount: () -> Unit,
     onLogout: () -> Unit,
@@ -414,6 +416,23 @@ internal fun ProfileScreen(
                     iconBg = GlassColors.RedSoft,
                     danger = true,
                     onClick = { confirmLogout = true },
+                )
+            }
+
+            ProfileSectionLabel("关于")
+            SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
+                SettingsRow(
+                    icon = GlassIcon.Refresh,
+                    title = "检查更新",
+                    subtitle = "当前版本 ${BuildConfig.VERSION_NAME}",
+                    iconTint = GlassColors.Blue,
+                    iconBg = GlassColors.BlueSoft,
+                    onClick = onOpenUpdate,
+                    trailing = {
+                        if (!updateAvailableVersion.isNullOrBlank()) {
+                            IosPill("新版本", GlassColors.BlueDeep, GlassColors.BlueSoft)
+                        }
+                    },
                 )
             }
 
