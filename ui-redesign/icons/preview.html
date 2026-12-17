@@ -1,0 +1,623 @@
+<!doctype html>
+<html lang="zh-CN" data-zcode-design>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>应用图标方案</title>
+<style>html,body{margin:0;background:#F3F4F8;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;}body{padding:22px;max-width:980px;margin:0 auto;box-sizing:border-box;}</style>
+</head><body>
+<div id="app-icon-options">
+  <style>
+    #app-icon-options {
+      --ink: #111114;
+      --ink-soft: #62626A;
+      --ink-faint: #92929A;
+      --line: rgba(60, 60, 67, .12);
+      --surface: #FFFFFF;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      color: var(--ink);
+      padding: 2px 0 4px;
+    }
+    #app-icon-options h2 {
+      font-size: 18px;
+      font-weight: 600;
+      line-height: 1.3;
+      margin: 0 0 14px;
+      letter-spacing: -.2px;
+    }
+    #app-icon-options .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    #app-icon-options .option {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 20px;
+      padding: 14px;
+      min-width: 0;
+      box-sizing: border-box;
+    }
+    #app-icon-options .icon-stage {
+      width: 128px;
+      height: 128px;
+      flex: 0 0 128px;
+      filter: drop-shadow(0 12px 20px rgba(18, 72, 160, .16));
+    }
+    #app-icon-options .icon-svg {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #app-icon-options .meta {
+      min-width: 0;
+      flex: 1;
+    }
+    #app-icon-options .headline {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    #app-icon-options .name {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--ink);
+    }
+    #app-icon-options .tag {
+      font-size: 11px;
+      color: var(--ink-faint);
+      line-height: 1.35;
+    }
+    #app-icon-options .small-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    #app-icon-options .small-icon {
+      width: 40px;
+      height: 40px;
+      flex: 0 0 40px;
+      filter: drop-shadow(0 4px 8px rgba(18, 72, 160, .14));
+    }
+    #app-icon-options .small-label {
+      font-size: 11px;
+      color: var(--ink-faint);
+    }
+    #app-icon-options .note {
+      margin: 8px 0 0;
+      font-size: 12px;
+      line-height: 1.45;
+      color: var(--ink-soft);
+    }
+    @media (max-width: 620px) {
+      #app-icon-options .grid { grid-template-columns: 1fr; }
+      #app-icon-options .icon-stage { width: 112px; height: 112px; flex-basis: 112px; }
+    }
+  </style>
+  <h2>应用图标方案</h2>
+  <div class="grid">
+      <article class="option" data-variant="option-1">
+        <div class="icon-stage"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic1l-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#74C7FF"/>
+      <stop offset="0.46" stop-color="#1185FF"/>
+      <stop offset="1" stop-color="#4D52E8"/>
+    </linearGradient>
+    <radialGradient id="ic1l-light" cx="0.22" cy="0.16" r="0.78">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.52" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic1l-beam" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.42" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.78" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ic1l-star" x1="0.2" y1="0.1" x2="0.8" y2="0.95">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.62" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCEEFF"/>
+    </linearGradient>
+    <filter id="ic1l-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="24" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0"/>
+    </filter>
+    <filter id="ic1l-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#0B3DBA" flood-opacity="0.28"/>
+    </filter>
+    <clipPath id="ic1l-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic1l-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic1l-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic1l-light)"/>
+    <path d="M96 872 C356 668 596 430 932 158 L946 320 C654 522 458 722 252 934 Z" fill="url(#ic1l-beam)"/>
+    <path d="M456 932 C612 770 734 620 930 444 L956 540 C782 684 654 832 520 966 Z" fill="url(#ic1l-beam)" opacity="0.55"/>
+    <g filter="url(#ic1l-glow)" opacity="0.75">
+      <path d="M512 252 C548 404 606 462 752 500 C606 538 548 596 512 748 C476 596 418 538 272 500 C418 462 476 404 512 252 Z" fill="#FFFFFF"/>
+    </g>
+    <g filter="url(#ic1l-shadow)">
+      <path d="M512 252 C548 404 606 462 752 500 C606 538 548 596 512 748 C476 596 418 538 272 500 C418 462 476 404 512 252 Z" fill="url(#ic1l-star)"/>
+    </g>
+    <path d="M770 286 C781 323 799 341 838 352 C799 363 781 381 770 418 C759 381 741 363 702 352 C741 341 759 323 770 286 Z" fill="#FFFFFF" opacity="0.92"/>
+    <rect x="834" y="416" width="30" height="30" rx="8" fill="#FFFFFF" opacity="0.46"/>
+    <rect x="778" y="448" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.32"/>
+    <rect x="242" y="760" width="20" height="20" rx="6" fill="#FFFFFF" opacity="0.24"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+  </g>
+</svg></div>
+        <div class="meta">
+          <div class="headline"><span class="name">01  光束星</span><span class="tag">蓝紫渐变 · 白色四角光束</span></div>
+          <div class="small-row">
+            <div class="small-icon"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic1s-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#74C7FF"/>
+      <stop offset="0.46" stop-color="#1185FF"/>
+      <stop offset="1" stop-color="#4D52E8"/>
+    </linearGradient>
+    <radialGradient id="ic1s-light" cx="0.22" cy="0.16" r="0.78">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.52" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic1s-beam" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.42" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="0.78" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="ic1s-star" x1="0.2" y1="0.1" x2="0.8" y2="0.95">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.62" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCEEFF"/>
+    </linearGradient>
+    <filter id="ic1s-glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="24" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.55 0"/>
+    </filter>
+    <filter id="ic1s-shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#0B3DBA" flood-opacity="0.28"/>
+    </filter>
+    <clipPath id="ic1s-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic1s-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic1s-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic1s-light)"/>
+    <path d="M96 872 C356 668 596 430 932 158 L946 320 C654 522 458 722 252 934 Z" fill="url(#ic1s-beam)"/>
+    <path d="M456 932 C612 770 734 620 930 444 L956 540 C782 684 654 832 520 966 Z" fill="url(#ic1s-beam)" opacity="0.55"/>
+    <g filter="url(#ic1s-glow)" opacity="0.75">
+      <path d="M512 252 C548 404 606 462 752 500 C606 538 548 596 512 748 C476 596 418 538 272 500 C418 462 476 404 512 252 Z" fill="#FFFFFF"/>
+    </g>
+    <g filter="url(#ic1s-shadow)">
+      <path d="M512 252 C548 404 606 462 752 500 C606 538 548 596 512 748 C476 596 418 538 272 500 C418 462 476 404 512 252 Z" fill="url(#ic1s-star)"/>
+    </g>
+    <path d="M770 286 C781 323 799 341 838 352 C799 363 781 381 770 418 C759 381 741 363 702 352 C741 341 759 323 770 286 Z" fill="#FFFFFF" opacity="0.92"/>
+    <rect x="834" y="416" width="30" height="30" rx="8" fill="#FFFFFF" opacity="0.46"/>
+    <rect x="778" y="448" width="16" height="16" rx="5" fill="#FFFFFF" opacity="0.32"/>
+    <rect x="242" y="760" width="20" height="20" rx="6" fill="#FFFFFF" opacity="0.24"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+  </g>
+</svg></div>
+            <span class="small-label">小尺寸预览</span>
+          </div>
+          <p class="note">延续登录页 Logo，辨识度最直接</p>
+        </div>
+      </article>
+      <article class="option" data-variant="option-2">
+        <div class="icon-stage"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic2l-bg" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FBFDFF"/>
+      <stop offset="0.55" stop-color="#EDF5FF"/>
+      <stop offset="1" stop-color="#DCEAFF"/>
+    </linearGradient>
+    <radialGradient id="ic2l-halo" cx="0.74" cy="0.76" r="0.7">
+      <stop offset="0" stop-color="#9BCBFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#9BCBFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic2l-tilt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#74C8FF"/>
+      <stop offset="0.52" stop-color="#1C89FF"/>
+      <stop offset="1" stop-color="#4A4FE5"/>
+    </linearGradient>
+    <linearGradient id="ic2l-card" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F3F8FF"/>
+    </linearGradient>
+    <linearGradient id="ic2l-spark" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#48B5FF"/>
+      <stop offset="0.58" stop-color="#0A7CFF"/>
+      <stop offset="1" stop-color="#5A51EB"/>
+    </linearGradient>
+    <filter id="ic2l-cardShadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="26" stdDeviation="30" flood-color="#2259B8" flood-opacity="0.22"/>
+    </filter>
+    <filter id="ic2l-tiltShadow" x="-30%" y="-30%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#2C54BE" flood-opacity="0.18"/>
+    </filter>
+    <filter id="ic2l-sparkShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#2A64D8" flood-opacity="0.24"/>
+    </filter>
+    <clipPath id="ic2l-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic2l-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic2l-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic2l-halo)"/>
+    <g filter="url(#ic2l-tiltShadow)" transform="rotate(11 512 512)">
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="url(#ic2l-tilt)"/>
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="7"/>
+      <path d="M262 434 C344 354 466 296 646 278" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="16" stroke-linecap="round"/>
+    </g>
+    <g filter="url(#ic2l-cardShadow)">
+      <rect x="268" y="306" width="492" height="476" rx="142" fill="url(#ic2l-card)" stroke="#D7E8FF" stroke-width="7"/>
+      <rect x="284" y="322" width="460" height="444" rx="128" fill="none" stroke="#FFFFFF" stroke-width="3" opacity="0.9"/>
+    </g>
+    <g filter="url(#ic2l-sparkShadow)">
+      <path d="M506 384 C536 492 576 532 686 562 C576 592 536 632 506 740 C476 632 436 592 326 562 C436 532 476 492 506 384 Z" fill="url(#ic2l-spark)"/>
+    </g>
+    <rect x="632" y="400" width="42" height="42" rx="11" fill="#8DCBFF"/>
+    <rect x="682" y="448" width="24" height="24" rx="7" fill="#8E84FF" opacity="0.82"/>
+    <circle cx="352" cy="442" r="13" fill="#9FD4FF" opacity="0.75"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="6"/>
+  </g>
+</svg></div>
+        <div class="meta">
+          <div class="headline"><span class="name">02  冰蓝卡片</span><span class="tag">浅色玻璃卡片 · 秩序与轻盈</span></div>
+          <div class="small-row">
+            <div class="small-icon"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic2s-bg" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FBFDFF"/>
+      <stop offset="0.55" stop-color="#EDF5FF"/>
+      <stop offset="1" stop-color="#DCEAFF"/>
+    </linearGradient>
+    <radialGradient id="ic2s-halo" cx="0.74" cy="0.76" r="0.7">
+      <stop offset="0" stop-color="#9BCBFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#9BCBFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic2s-tilt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#74C8FF"/>
+      <stop offset="0.52" stop-color="#1C89FF"/>
+      <stop offset="1" stop-color="#4A4FE5"/>
+    </linearGradient>
+    <linearGradient id="ic2s-card" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F3F8FF"/>
+    </linearGradient>
+    <linearGradient id="ic2s-spark" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#48B5FF"/>
+      <stop offset="0.58" stop-color="#0A7CFF"/>
+      <stop offset="1" stop-color="#5A51EB"/>
+    </linearGradient>
+    <filter id="ic2s-cardShadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="26" stdDeviation="30" flood-color="#2259B8" flood-opacity="0.22"/>
+    </filter>
+    <filter id="ic2s-tiltShadow" x="-30%" y="-30%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#2C54BE" flood-opacity="0.18"/>
+    </filter>
+    <filter id="ic2s-sparkShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#2A64D8" flood-opacity="0.24"/>
+    </filter>
+    <clipPath id="ic2s-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic2s-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic2s-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic2s-halo)"/>
+    <g filter="url(#ic2s-tiltShadow)" transform="rotate(11 512 512)">
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="url(#ic2s-tilt)"/>
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="7"/>
+      <path d="M262 434 C344 354 466 296 646 278" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="16" stroke-linecap="round"/>
+    </g>
+    <g filter="url(#ic2s-cardShadow)">
+      <rect x="268" y="306" width="492" height="476" rx="142" fill="url(#ic2s-card)" stroke="#D7E8FF" stroke-width="7"/>
+      <rect x="284" y="322" width="460" height="444" rx="128" fill="none" stroke="#FFFFFF" stroke-width="3" opacity="0.9"/>
+    </g>
+    <g filter="url(#ic2s-sparkShadow)">
+      <path d="M506 384 C536 492 576 532 686 562 C576 592 536 632 506 740 C476 632 436 592 326 562 C436 532 476 492 506 384 Z" fill="url(#ic2s-spark)"/>
+    </g>
+    <rect x="632" y="400" width="42" height="42" rx="11" fill="#8DCBFF"/>
+    <rect x="682" y="448" width="24" height="24" rx="7" fill="#8E84FF" opacity="0.82"/>
+    <circle cx="352" cy="442" r="13" fill="#9FD4FF" opacity="0.75"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="6"/>
+  </g>
+</svg></div>
+            <span class="small-label">小尺寸预览</span>
+          </div>
+          <p class="note">最贴合当前浅色分组页面</p>
+        </div>
+      </article>
+      <article class="option" data-variant="option-3">
+        <div class="icon-stage"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic3l-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B2A8F"/>
+      <stop offset="0.52" stop-color="#0E53EA"/>
+      <stop offset="1" stop-color="#3829D5"/>
+    </linearGradient>
+    <radialGradient id="ic3l-glow" cx="0.2" cy="0.16" r="0.85">
+      <stop offset="0" stop-color="#73DBFF" stop-opacity="0.5"/>
+      <stop offset="0.5" stop-color="#4B9BFF" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#4B9BFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic3l-tiles" x1="0.05" y1="0.08" x2="0.94" y2="0.94">
+      <stop offset="0" stop-color="#7DE0FF"/>
+      <stop offset="0.38" stop-color="#E7F6FF"/>
+      <stop offset="0.62" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CDBFFF"/>
+    </linearGradient>
+    <filter id="ic3l-tileGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.45  0 0 0 0 0.78  0 0 0 0 1  0 0 0 0.55 0"/>
+    </filter>
+    <filter id="ic3l-tileShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#03105C" flood-opacity="0.34"/>
+    </filter>
+    <clipPath id="ic3l-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic3l-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic3l-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic3l-glow)"/>
+    <g filter="url(#ic3l-tileGlow)" opacity="0.62">
+      <g fill="#9ADFFF">
+        <rect x="476" y="194" width="72" height="72" rx="16"/>
+        <rect x="476" y="288" width="72" height="72" rx="16"/>
+        <rect x="382" y="382" width="72" height="72" rx="16"/>
+        <rect x="476" y="382" width="72" height="72" rx="16"/>
+        <rect x="570" y="382" width="72" height="72" rx="16"/>
+        <rect x="194" y="476" width="72" height="72" rx="16"/>
+        <rect x="288" y="476" width="72" height="72" rx="16"/>
+        <rect x="382" y="476" width="72" height="72" rx="16"/>
+        <rect x="476" y="476" width="72" height="72" rx="16"/>
+        <rect x="570" y="476" width="72" height="72" rx="16"/>
+        <rect x="664" y="476" width="72" height="72" rx="16"/>
+        <rect x="758" y="476" width="72" height="72" rx="16"/>
+        <rect x="382" y="570" width="72" height="72" rx="16"/>
+        <rect x="476" y="570" width="72" height="72" rx="16"/>
+        <rect x="570" y="570" width="72" height="72" rx="16"/>
+        <rect x="476" y="664" width="72" height="72" rx="16"/>
+        <rect x="476" y="758" width="72" height="72" rx="16"/>
+      </g>
+    </g>
+    <g filter="url(#ic3l-tileShadow)" fill="url(#ic3l-tiles)">
+      <rect x="476" y="194" width="72" height="72" rx="16"/>
+      <rect x="476" y="288" width="72" height="72" rx="16" opacity="0.96"/>
+      <rect x="382" y="382" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="382" width="72" height="72" rx="16"/>
+      <rect x="570" y="382" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="194" y="476" width="72" height="72" rx="16" opacity="0.82"/>
+      <rect x="288" y="476" width="72" height="72" rx="16" opacity="0.9"/>
+      <rect x="382" y="476" width="72" height="72" rx="16" opacity="0.97"/>
+      <rect x="476" y="476" width="72" height="72" rx="16"/>
+      <rect x="570" y="476" width="72" height="72" rx="16" opacity="0.97"/>
+      <rect x="664" y="476" width="72" height="72" rx="16" opacity="0.9"/>
+      <rect x="758" y="476" width="72" height="72" rx="16" opacity="0.82"/>
+      <rect x="382" y="570" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="570" width="72" height="72" rx="16"/>
+      <rect x="570" y="570" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="664" width="72" height="72" rx="16" opacity="0.96"/>
+      <rect x="476" y="758" width="72" height="72" rx="16"/>
+    </g>
+    <rect x="304" y="304" width="416" height="416" rx="132" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="6"/>
+  </g>
+</svg></div>
+        <div class="meta">
+          <div class="headline"><span class="name">03  像素星</span><span class="tag">深蓝底 · 像素拼成星芒</span></div>
+          <div class="small-row">
+            <div class="small-icon"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic3s-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0B2A8F"/>
+      <stop offset="0.52" stop-color="#0E53EA"/>
+      <stop offset="1" stop-color="#3829D5"/>
+    </linearGradient>
+    <radialGradient id="ic3s-glow" cx="0.2" cy="0.16" r="0.85">
+      <stop offset="0" stop-color="#73DBFF" stop-opacity="0.5"/>
+      <stop offset="0.5" stop-color="#4B9BFF" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#4B9BFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic3s-tiles" x1="0.05" y1="0.08" x2="0.94" y2="0.94">
+      <stop offset="0" stop-color="#7DE0FF"/>
+      <stop offset="0.38" stop-color="#E7F6FF"/>
+      <stop offset="0.62" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#CDBFFF"/>
+    </linearGradient>
+    <filter id="ic3s-tileGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 0.45  0 0 0 0 0.78  0 0 0 0 1  0 0 0 0.55 0"/>
+    </filter>
+    <filter id="ic3s-tileShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#03105C" flood-opacity="0.34"/>
+    </filter>
+    <clipPath id="ic3s-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic3s-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic3s-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic3s-glow)"/>
+    <g filter="url(#ic3s-tileGlow)" opacity="0.62">
+      <g fill="#9ADFFF">
+        <rect x="476" y="194" width="72" height="72" rx="16"/>
+        <rect x="476" y="288" width="72" height="72" rx="16"/>
+        <rect x="382" y="382" width="72" height="72" rx="16"/>
+        <rect x="476" y="382" width="72" height="72" rx="16"/>
+        <rect x="570" y="382" width="72" height="72" rx="16"/>
+        <rect x="194" y="476" width="72" height="72" rx="16"/>
+        <rect x="288" y="476" width="72" height="72" rx="16"/>
+        <rect x="382" y="476" width="72" height="72" rx="16"/>
+        <rect x="476" y="476" width="72" height="72" rx="16"/>
+        <rect x="570" y="476" width="72" height="72" rx="16"/>
+        <rect x="664" y="476" width="72" height="72" rx="16"/>
+        <rect x="758" y="476" width="72" height="72" rx="16"/>
+        <rect x="382" y="570" width="72" height="72" rx="16"/>
+        <rect x="476" y="570" width="72" height="72" rx="16"/>
+        <rect x="570" y="570" width="72" height="72" rx="16"/>
+        <rect x="476" y="664" width="72" height="72" rx="16"/>
+        <rect x="476" y="758" width="72" height="72" rx="16"/>
+      </g>
+    </g>
+    <g filter="url(#ic3s-tileShadow)" fill="url(#ic3s-tiles)">
+      <rect x="476" y="194" width="72" height="72" rx="16"/>
+      <rect x="476" y="288" width="72" height="72" rx="16" opacity="0.96"/>
+      <rect x="382" y="382" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="382" width="72" height="72" rx="16"/>
+      <rect x="570" y="382" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="194" y="476" width="72" height="72" rx="16" opacity="0.82"/>
+      <rect x="288" y="476" width="72" height="72" rx="16" opacity="0.9"/>
+      <rect x="382" y="476" width="72" height="72" rx="16" opacity="0.97"/>
+      <rect x="476" y="476" width="72" height="72" rx="16"/>
+      <rect x="570" y="476" width="72" height="72" rx="16" opacity="0.97"/>
+      <rect x="664" y="476" width="72" height="72" rx="16" opacity="0.9"/>
+      <rect x="758" y="476" width="72" height="72" rx="16" opacity="0.82"/>
+      <rect x="382" y="570" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="570" width="72" height="72" rx="16"/>
+      <rect x="570" y="570" width="72" height="72" rx="16" opacity="0.92"/>
+      <rect x="476" y="664" width="72" height="72" rx="16" opacity="0.96"/>
+      <rect x="476" y="758" width="72" height="72" rx="16"/>
+    </g>
+    <rect x="304" y="304" width="416" height="416" rx="132" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="4"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="6"/>
+  </g>
+</svg></div>
+            <span class="small-label">小尺寸预览</span>
+          </div>
+          <p class="note">突出“像素光束”的名字</p>
+        </div>
+      </article>
+      <article class="option" data-variant="option-4">
+        <div class="icon-stage"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic4l-bg" x1="0.05" y1="0.05" x2="0.95" y2="0.95">
+      <stop offset="0" stop-color="#0C7BFF"/>
+      <stop offset="0.5" stop-color="#155FE9"/>
+      <stop offset="1" stop-color="#4638DE"/>
+    </linearGradient>
+    <radialGradient id="ic4l-glow" cx="0.78" cy="0.24" r="0.72">
+      <stop offset="0" stop-color="#9BD6FF" stop-opacity="0.48"/>
+      <stop offset="0.52" stop-color="#6EB5FF" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#6EB5FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic4l-trail" x1="0.12" y1="0.88" x2="0.78" y2="0.22">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="0.36" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="0.74" stop-color="#FFFFFF" stop-opacity="0.86"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="ic4l-trail2" x1="0.12" y1="0.88" x2="0.78" y2="0.22">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.55"/>
+    </linearGradient>
+    <filter id="ic4l-starGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="26" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.62 0"/>
+    </filter>
+    <filter id="ic4l-trailGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.32 0"/>
+    </filter>
+    <clipPath id="ic4l-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic4l-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic4l-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic4l-glow)"/>
+    <g filter="url(#ic4l-trailGlow)">
+      <path d="M176 832 C356 754 556 560 766 286 C778 270 802 286 790 304 C600 596 416 770 214 882 C194 892 166 854 176 832 Z" fill="url(#ic4l-trail)"/>
+      <path d="M308 890 C492 802 684 638 874 430 C886 416 908 434 894 452 C706 674 528 830 348 930 C328 942 298 908 308 890 Z" fill="url(#ic4l-trail2)" opacity="0.7"/>
+    </g>
+    <g filter="url(#ic4l-starGlow)" opacity="0.85">
+      <path d="M766 186 C802 332 860 390 1006 426 C860 462 802 520 766 666 C730 520 672 462 526 426 C672 390 730 332 766 186 Z" fill="#FFFFFF" transform="translate(-24 -14) scale(0.72) translate(300 160)"/>
+    </g>
+    <path d="M766 224 C798 348 846 396 970 428 C846 460 798 508 766 632 C734 508 686 460 562 428 C686 396 734 348 766 224 Z" fill="#FFFFFF"/>
+    <path d="M766 284 C784 356 812 384 884 402 C812 420 784 448 766 520 C748 448 720 420 648 402 C720 384 748 356 766 284 Z" fill="#EAF4FF" opacity="0.55"/>
+    <rect x="868" y="328" width="34" height="34" rx="9" fill="#FFFFFF" opacity="0.72"/>
+    <rect x="910" y="374" width="20" height="20" rx="6" fill="#FFFFFF" opacity="0.46"/>
+    <rect x="842" y="384" width="14" height="14" rx="4" fill="#FFFFFF" opacity="0.38"/>
+    <rect x="374" y="678" width="26" height="26" rx="7" fill="#FFFFFF" opacity="0.34"/>
+    <rect x="318" y="724" width="17" height="17" rx="5" fill="#FFFFFF" opacity="0.26"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+  </g>
+</svg></div>
+        <div class="meta">
+          <div class="headline"><span class="name">04  光轨</span><span class="tag">斜向光迹 · 轻量速度感</span></div>
+          <div class="small-row">
+            <div class="small-icon"><svg xmlns="http://www.w3.org/2000/svg" class="icon-svg" preserveAspectRatio="xMidYMid meet" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="ic4s-bg" x1="0.05" y1="0.05" x2="0.95" y2="0.95">
+      <stop offset="0" stop-color="#0C7BFF"/>
+      <stop offset="0.5" stop-color="#155FE9"/>
+      <stop offset="1" stop-color="#4638DE"/>
+    </linearGradient>
+    <radialGradient id="ic4s-glow" cx="0.78" cy="0.24" r="0.72">
+      <stop offset="0" stop-color="#9BD6FF" stop-opacity="0.48"/>
+      <stop offset="0.52" stop-color="#6EB5FF" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#6EB5FF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ic4s-trail" x1="0.12" y1="0.88" x2="0.78" y2="0.22">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.08"/>
+      <stop offset="0.36" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="0.74" stop-color="#FFFFFF" stop-opacity="0.86"/>
+      <stop offset="1" stop-color="#FFFFFF"/>
+    </linearGradient>
+    <linearGradient id="ic4s-trail2" x1="0.12" y1="0.88" x2="0.78" y2="0.22">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="0.65" stop-color="#FFFFFF" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.55"/>
+    </linearGradient>
+    <filter id="ic4s-starGlow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="26" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.62 0"/>
+    </filter>
+    <filter id="ic4s-trailGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="16" result="blur"/>
+      <feColorMatrix in="blur" type="matrix" values="0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.32 0"/>
+    </filter>
+    <clipPath id="ic4s-clip">
+      <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" rx="230"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#ic4s-clip)">
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic4s-bg)"/>
+    <rect class="icon-svg" preserveAspectRatio="xMidYMid meet" fill="url(#ic4s-glow)"/>
+    <g filter="url(#ic4s-trailGlow)">
+      <path d="M176 832 C356 754 556 560 766 286 C778 270 802 286 790 304 C600 596 416 770 214 882 C194 892 166 854 176 832 Z" fill="url(#ic4s-trail)"/>
+      <path d="M308 890 C492 802 684 638 874 430 C886 416 908 434 894 452 C706 674 528 830 348 930 C328 942 298 908 308 890 Z" fill="url(#ic4s-trail2)" opacity="0.7"/>
+    </g>
+    <g filter="url(#ic4s-starGlow)" opacity="0.85">
+      <path d="M766 186 C802 332 860 390 1006 426 C860 462 802 520 766 666 C730 520 672 462 526 426 C672 390 730 332 766 186 Z" fill="#FFFFFF" transform="translate(-24 -14) scale(0.72) translate(300 160)"/>
+    </g>
+    <path d="M766 224 C798 348 846 396 970 428 C846 460 798 508 766 632 C734 508 686 460 562 428 C686 396 734 348 766 224 Z" fill="#FFFFFF"/>
+    <path d="M766 284 C784 356 812 384 884 402 C812 420 784 448 766 520 C748 448 720 420 648 402 C720 384 748 356 766 284 Z" fill="#EAF4FF" opacity="0.55"/>
+    <rect x="868" y="328" width="34" height="34" rx="9" fill="#FFFFFF" opacity="0.72"/>
+    <rect x="910" y="374" width="20" height="20" rx="6" fill="#FFFFFF" opacity="0.46"/>
+    <rect x="842" y="384" width="14" height="14" rx="4" fill="#FFFFFF" opacity="0.38"/>
+    <rect x="374" y="678" width="26" height="26" rx="7" fill="#FFFFFF" opacity="0.34"/>
+    <rect x="318" y="724" width="17" height="17" rx="5" fill="#FFFFFF" opacity="0.26"/>
+    <rect x="3" y="3" width="1018" height="1018" rx="227" fill="none" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="6"/>
+  </g>
+</svg></div>
+            <span class="small-label">小尺寸预览</span>
+          </div>
+          <p class="note">更简洁，小尺寸下也清楚</p>
+        </div>
+      </article>
+  </div>
+</div>
+
+</body></html>

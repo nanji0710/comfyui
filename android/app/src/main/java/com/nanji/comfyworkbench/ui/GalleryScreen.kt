@@ -1,0 +1,1150 @@
+package com.nanji.comfyworkbench.ui
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.imageLoader
+import com.nanji.comfyworkbench.data.GalleryRun
+import com.nanji.comfyworkbench.data.ImageRef
+import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+
+private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
+private data class DayGroup(val day: String, val items: List<GalleryItem>)
+
+private fun shortTemplateLabel(name: String): String = when {
+    name.isBlank() -> "未命名"
+    name.contains("upscale", true) || name.contains("放大") -> "2K / 4K"
+    else -> name
+}
+
+/** 方案 B 的作品页：筛选胶囊 + 3 列按日分组 + 多选底部操作栏 + 深色全屏看图器。 */
+@Composable
+internal fun GalleryScreen(
+    api: WorkbenchApi,
+    onGoCreate: () -> Unit = {},
+    onSelectingChange: (Boolean) -> Unit = {},
+) {
+    var runs by remember { mutableStateOf(WorkbenchStore.gallery) }
+    var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
+    var viewer by remember { mutableStateOf<GalleryItem?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var updatedAt by remember { mutableStateOf(WorkbenchStore.galleryAt) }
+    var reload by remember { mutableStateOf(0) }
+    var visibleCount by remember { mutableStateOf(GALLERY_PAGE) }
+    var filterKey by remember { mutableStateOf("all") }
+    var selecting by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var confirmDelete by remember { mutableStateOf<List<ImageRef>?>(null) }
+    var batchBusy by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val gridState = WorkbenchStore.galleryScroll
+
+    LaunchedEffect(selecting) { onSelectingChange(selecting) }
+    DisposableEffect(Unit) {
+        onDispose { onSelectingChange(false) }
+    }
+    BackHandler(enabled = selecting) {
+        selecting = false
+        selected = emptySet()
+    }
+    LaunchedEffect(filterKey) {
+        visibleCount = GALLERY_PAGE
+        selected = emptySet()
+    }
+
+    LaunchedEffect(reload) {
+        val force = reload > 0
+        if (!force && runs != null &&
+            !WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)
+        ) {
+            updatedAt = WorkbenchStore.galleryAt
+            return@LaunchedEffect
+        }
+        loading = true
+        val epoch = WorkbenchStore.epoch
+        try {
+            coroutineScope {
+                val galleryDeferred = async { runCatching { api.gallery(GALLERY_FETCH_LIMIT) } }
+                val favDeferred = async { runCatching { api.favorites() } }
+                val gallery = galleryDeferred.await()
+                val favs = favDeferred.await().getOrNull()
+                favs?.let { if (epoch == WorkbenchStore.epoch) favorites = it }
+                gallery.onSuccess {
+                    if (epoch == WorkbenchStore.epoch) {
+                        WorkbenchStore.saveGallery(it, favs)
+                        runs = it
+                        updatedAt = WorkbenchStore.galleryAt
+                    }
+                }.onFailure {
+                    if (runs == null) runs = emptyList()
+                }
+            }
+        } finally {
+            loading = false
+        }
+    }
+
+    val allItems = remember(runs) {
+        val seen = HashSet<String>()
+        runs.orEmpty().flatMap { run -> run.images.map { GalleryItem(it, run) } }
+            .filter { seen.add(favKey(it.image)) }
+    }
+    val filters = remember(allItems) {
+        buildList {
+            add("all" to "全部")
+            add("fav" to "收藏")
+            allItems.map { shortTemplateLabel(it.run.templateName) }.distinct().forEach { label ->
+                add("tpl:$label" to label)
+            }
+        }
+    }
+    val filteredItems = remember(allItems, filterKey, favorites) {
+        when {
+            filterKey == "all" -> allItems
+            filterKey == "fav" -> allItems.filter { favKey(it.image) in favorites }
+            filterKey.startsWith("tpl:") -> {
+                val label = filterKey.removePrefix("tpl:")
+                allItems.filter { shortTemplateLabel(it.run.templateName) == label }
+            }
+            else -> allItems
+        }
+    }
+    val visibleItems = remember(filteredItems, visibleCount) { filteredItems.take(visibleCount) }
+    val groups = remember(visibleItems) {
+        visibleItems.groupBy { dayLabel(it.run.createdAt) }
+            .map { (day, items) -> DayGroup(day, items) }
+    }
+
+    fun applyDelete(images: List<ImageRef>) {
+        if (images.isEmpty()) return
+        scope.launch {
+            val epoch = WorkbenchStore.epoch
+            try {
+                val removed = api.deleteImages(images)
+                if (epoch != WorkbenchStore.epoch) return@launch
+                val keys = images.map { favKey(it) }.toSet()
+                val next = runs.orEmpty()
+                    .map { run -> run.copy(images = run.images.filter { favKey(it) !in keys }) }
+                    .filter { it.images.isNotEmpty() }
+                runs = next
+                favorites = favorites - keys
+                WorkbenchStore.saveGallery(next, favorites)
+                Toast.makeText(context, "已删除 $removed 张", Toast.LENGTH_SHORT).show()
+                selected = emptySet()
+                selecting = false
+                confirmDelete = null
+                viewer?.let { if (favKey(it.image) in keys) viewer = null }
+            } catch (e: Exception) {
+                Toast.makeText(context, "删除失败：${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun batchFavorite() {
+        val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
+        if (images.isEmpty() || batchBusy) return
+        batchBusy = true
+        scope.launch {
+            val epoch = WorkbenchStore.epoch
+            var ok = 0
+            for (image in images) {
+                runCatching { api.toggleFavorite(image, true) }
+                    .onSuccess { if (it) ok += 1 }
+            }
+            if (ok > 0 && epoch == WorkbenchStore.epoch) {
+                favorites = favorites + images.map { favKey(it) }
+                WorkbenchStore.saveGallery(runs.orEmpty(), favorites)
+            }
+            batchBusy = false
+            selecting = false
+            selected = emptySet()
+            Toast.makeText(context, if (ok > 0) "已收藏 $ok 张" else "收藏失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun batchDownload() {
+        val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
+        if (images.isEmpty() || batchBusy) return
+        batchBusy = true
+        scope.launch {
+            var ok = 0
+            var lastError: String? = null
+            for (image in images) {
+                try {
+                    val bytes = api.download(image)
+                    saveImageToGallery(context, bytes, image.filename)
+                    ok += 1
+                } catch (e: Exception) {
+                    lastError = e.message
+                }
+            }
+            batchBusy = false
+            Toast.makeText(
+                context,
+                if (ok > 0) "已保存 $ok 张到相册" + (lastError?.let { "，${images.size - ok} 张失败" } ?: "")
+                else "保存失败：${lastError ?: "未知错误"}",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        if (runs == null) {
+            Loading()
+        } else {
+            val subtitle = when {
+                selecting -> "已选 ${selected.size} 张"
+                loading -> "刷新中… · 共 ${filteredItems.size} 张"
+                else -> buildString {
+                    append("共 ${filteredItems.size} 张")
+                    if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 刷新")
+                }
+            }
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = if (selecting) 100.dp else 112.dp,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-head") {
+                    LargeHead(
+                        title = "作品",
+                        subtitle = subtitle,
+                        actions = {
+                            if (!selecting && allItems.isNotEmpty()) {
+                                NavTextButton("选择", onClick = {
+                                    selecting = true
+                                    selected = emptySet()
+                                })
+                            }
+                            CircleRefreshButton(
+                                loading = loading,
+                                onClick = { if (!loading) reload += 1 },
+                                contentDescription = "刷新作品",
+                            )
+                        },
+                    )
+                }
+                item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-filters") {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        filters.forEach { (key, label) ->
+                            IosFilterChip(
+                                label = label,
+                                selected = filterKey == key,
+                                leadingIcon = if (key == "fav") GlassIcon.Heart else null,
+                                onClick = { filterKey = key },
+                            )
+                        }
+                    }
+                }
+                if (groups.isEmpty()) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-empty") {
+                        if (allItems.isEmpty()) {
+                            EmptyState(
+                                icon = GlassIcon.Image,
+                                title = "还没有作品",
+                                actionLabel = "去创作",
+                                onAction = onGoCreate,
+                            )
+                        } else {
+                            EmptyState(
+                                icon = GlassIcon.Image,
+                                title = "没有符合条件的作品",
+                                actionLabel = "查看全部",
+                                onAction = { filterKey = "all" },
+                            )
+                        }
+                    }
+                }
+                groups.forEach { group ->
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "day-${group.day}") {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(start = 2.dp, end = 2.dp, top = 9.dp, bottom = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                group.day,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = GlassColors.Ink,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "${group.items.size} 张",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                color = GlassColors.InkFaint,
+                            )
+                        }
+                    }
+                    gridItemsIndexed(group.items) { _, item ->
+                        val imageKey = favKey(item.image)
+                        val checked = imageKey in selected
+                        val isFav = imageKey in favorites
+                        Box(
+                            Modifier
+                                .aspectRatio(1f)
+                                .clip(RoundedCornerShape(12.dp))
+                                .combinedClickable(
+                                    onClick = {
+                                        if (selecting) {
+                                            selected = if (checked) selected - imageKey else selected + imageKey
+                                        } else {
+                                            viewer = item
+                                        }
+                                    },
+                                    onLongClick = {
+                                        if (!selecting) {
+                                            selecting = true
+                                            selected = selected + imageKey
+                                        }
+                                    },
+                                ),
+                        ) {
+                            AuthedImage(
+                                api = api,
+                                image = item.image,
+                                width = 360,
+                                contentDescription = item.run.templateName.ifBlank { item.image.filename },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            if (selecting) {
+                                Box(
+                                    Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            if (checked) GlassColors.Blue.copy(alpha = 0.24f)
+                                            else Color.Black.copy(alpha = 0.08f)
+                                        )
+                                )
+                                if (checked) {
+                                    Box(
+                                        Modifier
+                                            .matchParentSize()
+                                            .border(3.dp, GlassColors.Blue, RoundedCornerShape(12.dp))
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(24.dp)
+                                        .background(
+                                            if (checked) GlassColors.Blue else Color(0x400F1219),
+                                            CircleShape,
+                                        )
+                                        .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    if (checked) {
+                                        GlassIconView(GlassIcon.Check, Modifier.size(13.dp), tint = Color.White)
+                                    }
+                                }
+                            } else if (isFav) {
+                                Box(
+                                    Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(25.dp)
+                                        .background(Color(0x75101319), CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    GlassIconView(GlassIcon.Heart, Modifier.size(13.dp), tint = Color(0xFFFFCF2E), filled = true)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (visibleItems.size < filteredItems.size) {
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-more") {
+                        Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                            GlassButton(
+                                onClick = { visibleCount += GALLERY_PAGE },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    "加载更多作品（还有 ${filteredItems.size - visibleItems.size} 张）",
+                                    color = GlassColors.InkSoft,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (selecting) {
+            val allSelected = visibleItems.isNotEmpty() && visibleItems.all { favKey(it.image) in selected }
+            Row(
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+                    .liquidGlass(RoundedCornerShape(22.dp), GlassTone.Frost, elevation = 18.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SelectAction(
+                    icon = GlassIcon.Check,
+                    label = if (allSelected) "取消全选" else "全选",
+                    modifier = Modifier.weight(1f),
+                    enabled = visibleItems.isNotEmpty(),
+                    onClick = {
+                        selected = if (allSelected) emptySet()
+                        else visibleItems.map { favKey(it.image) }.toSet()
+                    },
+                )
+                SelectAction(
+                    icon = GlassIcon.Heart,
+                    label = "收藏",
+                    modifier = Modifier.weight(1f),
+                    enabled = selected.isNotEmpty() && !batchBusy,
+                    onClick = { batchFavorite() },
+                )
+                SelectAction(
+                    icon = GlassIcon.Download,
+                    label = "保存",
+                    modifier = Modifier.weight(1f),
+                    enabled = selected.isNotEmpty() && !batchBusy,
+                    onClick = { batchDownload() },
+                )
+                SelectAction(
+                    icon = GlassIcon.Trash,
+                    label = "删除",
+                    modifier = Modifier.weight(1f),
+                    danger = true,
+                    enabled = selected.isNotEmpty() && !batchBusy,
+                    onClick = {
+                        val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
+                        if (images.isNotEmpty()) confirmDelete = images
+                    },
+                )
+                SelectAction(
+                    icon = GlassIcon.Close,
+                    label = "完成",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        selecting = false
+                        selected = emptySet()
+                    },
+                )
+            }
+        }
+    }
+
+    viewer?.let { item ->
+        val viewerItems = remember(filteredItems) { filteredItems }
+        GalleryViewer(
+            api = api,
+            items = viewerItems.ifEmpty { allItems },
+            startIndex = remember(item, filteredItems) {
+                filteredItems.indexOf(item).takeIf { it >= 0 } ?: allItems.indexOf(item).coerceAtLeast(0)
+            },
+            favorites = favorites,
+            onFavorites = { favorites = it },
+            onClose = { viewer = null },
+            onDelete = { image -> confirmDelete = listOf(image) },
+        )
+    }
+
+    confirmDelete?.let { images ->
+        GlassDialog(
+            title = if (images.size == 1) "删除这张图片？" else "删除 ${images.size} 张图片？",
+            message = "删除后不可恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onConfirm = { applyDelete(images) },
+            onDismiss = { confirmDelete = null },
+        )
+    }
+}
+
+@Composable
+private fun SelectAction(
+    icon: GlassIcon,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+) {
+    Column(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = null,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlassIconView(
+            icon,
+            Modifier.size(19.dp),
+            tint = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            fontWeight = FontWeight.Medium,
+            color = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            maxLines = 1,
+        )
+    }
+}
+
+/* ───────────────────────── 看图器（深色沉浸） ───────────────────────── */
+
+@Composable
+private fun GalleryViewer(
+    api: WorkbenchApi,
+    items: List<GalleryItem>,
+    startIndex: Int,
+    favorites: Set<String>,
+    onFavorites: (Set<String>) -> Unit,
+    onClose: () -> Unit,
+    onDelete: (ImageRef) -> Unit,
+) {
+    if (items.isEmpty()) return
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
+    val pagerState = androidx.compose.foundation.pager.rememberPagerState(
+        initialPage = startIndex.coerceIn(0, items.lastIndex),
+        pageCount = { items.size },
+    )
+    var showPrompt by remember { mutableStateOf(false) }
+    var zoomed by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var downloading by remember { mutableStateOf(false) }
+    val page = pagerState.currentPage.coerceIn(0, items.lastIndex)
+    val item = items[page]
+    val image = item.image
+    val run = item.run
+    val key = favKey(image)
+    val isFav = key in favorites
+
+    val imageLoader = LocalContext.current.imageLoader
+    val prefetched = remember { mutableSetOf<String>() }
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { settled ->
+            listOfNotNull(items.getOrNull(settled - 2), items.getOrNull(settled + 2)).forEach { target ->
+                val url = api.imageUrl(target.image, 360)
+                if (!prefetched.add(url)) return@forEach
+                imageLoader.enqueue(
+                    coil.request.ImageRequest.Builder(context)
+                        .data(url)
+                        .apply { api.authHeaders().forEach { (header, value) -> addHeader(header, value) } }
+                        .build(),
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(page) {
+        zoomed = false
+        showPrompt = false
+    }
+
+    fun toast(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    }
+
+    fun copyText(text: String, label: String) {
+        if (text.isBlank()) {
+            toast("这张图没有记录$label")
+        } else {
+            clipboard.setText(AnnotatedString(text))
+            toast("已复制$label")
+        }
+    }
+
+    fun toggleFavorite() {
+        val want = key !in favorites
+        val prev = favorites
+        onFavorites(if (want) favorites + key else favorites - key)
+        scope.launch {
+            runCatching { api.toggleFavorite(image, want) }
+                .onSuccess { on ->
+                    onFavorites(if (on) prev + key else prev - key)
+                    toast(if (on) "已收藏" else "已取消收藏")
+                }
+                .onFailure { e ->
+                    onFavorites(prev)
+                    toast("收藏失败：${e.message}")
+                }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onClose,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(Color(0xFF09090B))
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // 顶部导航：白色返回 + 居中序号
+            Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
+                Row(
+                    Modifier
+                        .align(Alignment.CenterStart)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClose)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    GlassIconView(GlassIcon.ArrowLeft, Modifier.size(19.dp), tint = Color.White)
+                    Text(
+                        "作品",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                        color = Color.White,
+                    )
+                }
+                Text(
+                    "${page + 1} / ${items.size}",
+                    modifier = Modifier.align(Alignment.Center),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White.copy(alpha = 0.86f),
+                )
+            }
+
+            // 图片区：左右滑动 / 双指缩放 / 两侧箭头
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(Color(0xFF0E0E11)),
+                contentAlignment = Alignment.Center,
+            ) {
+                androidx.compose.foundation.pager.HorizontalPager(
+                    state = pagerState,
+                    userScrollEnabled = !zoomed,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                    pageSpacing = 12.dp,
+                    beyondViewportPageCount = 1,
+                ) { index ->
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(Color(0xFF111114)),
+                    ) {
+                        ZoomableImage(
+                            api = api,
+                            image = items[index].image,
+                            contentDescription = items[index].run.templateName.ifBlank { items[index].image.filename },
+                            onScaleChanged = { scale -> zoomed = scale > 1.01f },
+                        )
+                    }
+                }
+                if (items.size > 1) {
+                    ViewerNavButton(
+                        icon = GlassIcon.ChevronRight,
+                        left = true,
+                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 22.dp),
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage((page - 1).mod(
+                                    items.size
+                                ))
+                            }
+                        },
+                    )
+                    ViewerNavButton(
+                        icon = GlassIcon.ChevronRight,
+                        left = false,
+                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp),
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage((page + 1) % items.size)
+                            }
+                        },
+                    )
+                }
+            }
+
+            // 底部深色信息与操作区
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .background(Color(0xFF111114))
+                    .verticalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+            ) {
+                Row(verticalAlignment = Alignment.Top) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            run.templateName.ifBlank { "未命名工作流" },
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "${image.filename} · ${formatTime(run.createdAt)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = Color.White.copy(alpha = 0.56f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.09f))
+                            .clickable(interactionSource = null, indication = null, role = Role.Button) { toggleFavorite() }
+                            .padding(horizontal = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        GlassIconView(
+                            GlassIcon.Heart,
+                            Modifier.size(13.dp),
+                            tint = if (isFav) Color(0xFFFFCF2E) else Color.White.copy(alpha = 0.82f),
+                            filled = isFav,
+                        )
+                        Text(
+                            if (isFav) "已收藏" else "收藏",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isFav) Color(0xFFFFCF2E) else Color.White.copy(alpha = 0.86f),
+                        )
+                    }
+                }
+                Spacer(Modifier.height(11.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(Color.White.copy(alpha = 0.055f))
+                        .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                            showPrompt = !showPrompt
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    GlassIconView(GlassIcon.Book, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.86f))
+                    Text(
+                        "查看提示词与参数",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White.copy(alpha = 0.86f),
+                        modifier = Modifier.weight(1f),
+                    )
+                    GlassIconView(
+                        if (showPrompt) GlassIcon.ChevronDown else GlassIcon.ChevronRight,
+                        Modifier.size(15.dp),
+                        tint = Color.White.copy(alpha = 0.7f),
+                    )
+                }
+                if (showPrompt) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .background(Color.White.copy(alpha = 0.055f), RoundedCornerShape(12.dp))
+                            .padding(11.dp),
+                    ) {
+                        Text(
+                            "正向提示词",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White.copy(alpha = 0.42f),
+                        )
+                        Spacer(Modifier.height(5.dp))
+                        SelectionContainerText(run.prompt.ifBlank { "（没有正向提示词）" })
+                        if (run.negative.isNotBlank()) {
+                            Spacer(Modifier.height(9.dp))
+                            Text(
+                                "反向提示词",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White.copy(alpha = 0.42f),
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            SelectionContainerText(run.negative)
+                        }
+                        Spacer(Modifier.height(9.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            ViewerMiniButton("复制正向", onClick = { copyText(run.prompt, "正向提示词") })
+                            ViewerMiniButton("复制反向", onClick = { copyText(run.negative, "反向提示词") })
+                        }
+                    }
+                }
+                Spacer(Modifier.height(11.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ViewerAction(
+                        icon = GlassIcon.Heart,
+                        label = if (isFav) "已收藏" else "收藏",
+                        modifier = Modifier.weight(1f),
+                        tint = if (isFav) Color(0xFFFFCF2E) else Color.White,
+                        filled = isFav,
+                        onClick = { toggleFavorite() },
+                    )
+                    ViewerAction(
+                        icon = GlassIcon.Download,
+                        label = if (downloading) "保存中…" else "保存原图",
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            if (downloading) return@ViewerAction
+                            downloading = true
+                            scope.launch {
+                                try {
+                                    val bytes = api.download(image)
+                                    saveImageToGallery(context, bytes, image.filename)
+                                    toast("已保存到相册")
+                                } catch (e: Exception) {
+                                    toast("保存失败：${e.message}")
+                                } finally {
+                                    downloading = false
+                                }
+                            }
+                        },
+                    )
+                    ViewerAction(
+                        icon = GlassIcon.Copy,
+                        label = "复制提示词",
+                        modifier = Modifier.weight(1f),
+                        onClick = { copyText(run.prompt, "提示词") },
+                    )
+                    ViewerAction(
+                        icon = GlassIcon.Trash,
+                        label = "删除",
+                        modifier = Modifier.weight(1f),
+                        tint = Color(0xFFFF8078),
+                        onClick = { onDelete(image) },
+                    )
+                }
+                Spacer(Modifier.height(9.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 46.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.White)
+                        .clickable(enabled = !busy && run.templateId.isNotBlank()) {
+                            if (!busy && run.templateId.isNotBlank()) {
+                                busy = true
+                                scope.launch {
+                                    try {
+                                        api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
+                                        toast("已提交 1 张")
+                                    } catch (e: Exception) {
+                                        toast("提交失败：${e.message}")
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            }
+                        }
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = GlassColors.Ink)
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        if (busy) "提交中…" else "按这张的参数再来一张",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = GlassColors.Ink,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionContainerText(text: String) {
+    androidx.compose.foundation.text.selection.SelectionContainer {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 17.sp),
+            color = Color.White.copy(alpha = 0.82f),
+        )
+    }
+}
+
+@Composable
+private fun ViewerNavButton(
+    icon: GlassIcon,
+    left: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier
+            .size(44.dp)
+            .background(Color(0x8F0F0F12), CircleShape)
+            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.graphicsLayer { rotationZ = if (left) 180f else 0f }) {
+            GlassIconView(icon, Modifier.size(20.dp), tint = Color.White)
+        }
+    }
+}
+
+@Composable
+private fun ViewerMiniButton(label: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.White.copy(alpha = 0.11f))
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        GlassIconView(GlassIcon.Copy, Modifier.size(12.dp), tint = Color.White)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            fontWeight = FontWeight.Medium,
+            color = Color.White,
+        )
+    }
+}
+
+@Composable
+private fun ViewerAction(
+    icon: GlassIcon,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White,
+    filled: Boolean = false,
+) {
+    Column(
+        modifier
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.White.copy(alpha = 0.075f))
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .padding(vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlassIconView(icon, Modifier.size(19.dp), tint = tint, filled = filled)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            fontWeight = FontWeight.Medium,
+            color = tint,
+            maxLines = 1,
+        )
+    }
+}
+
+/** 可双指缩放/拖动、双击复位的图片（缩放时不翻页）。 */
+@Composable
+private fun ZoomableImage(
+    api: WorkbenchApi,
+    image: ImageRef,
+    contentDescription: String?,
+    onScaleChanged: (Float) -> Unit,
+) {
+    var scale by remember(image) { mutableFloatStateOf(1f) }
+    var offset by remember(image) { mutableStateOf(Offset.Zero) }
+    var boxSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+    val zoomState by rememberUpdatedState(scale)
+    val offsetState by rememberUpdatedState(offset)
+    LaunchedEffect(scale) { onScaleChanged(scale) }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .onSizeChanged { boxSize = it }
+            .pointerInput(image) {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    do {
+                        val event = awaitPointerEvent()
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed >= 2) {
+                            val zoomChange = event.calculateZoom()
+                            val panChange = event.calculatePan()
+                            if (zoomChange != 1f || panChange != Offset.Zero) {
+                                val newScale = (zoomState * zoomChange).coerceIn(1f, 5f)
+                                val maxX = (boxSize.width * (newScale - 1f)) / 2f
+                                val maxY = (boxSize.height * (newScale - 1f)) / 2f
+                                val newOffset = if (newScale <= 1.001f) {
+                                    Offset.Zero
+                                } else {
+                                    Offset(
+                                        (offsetState.x + panChange.x).coerceIn(-maxX, maxX),
+                                        (offsetState.y + panChange.y).coerceIn(-maxY, maxY),
+                                    )
+                                }
+                                scale = newScale
+                                offset = newOffset
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (zoomState > 1.01f) {
+                            val panChange = event.calculatePan()
+                            if (panChange != Offset.Zero) {
+                                val maxX = (boxSize.width * (zoomState - 1f)) / 2f
+                                val maxY = (boxSize.height * (zoomState - 1f)) / 2f
+                                offset = Offset(
+                                    (offsetState.x + panChange.x).coerceIn(-maxX, maxX),
+                                    (offsetState.y + panChange.y).coerceIn(-maxY, maxY),
+                                )
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
+            .pointerInput(image) {
+                detectTapGestures(
+                    onDoubleTap = {
+                        if (zoomState > 1.01f) {
+                            scale = 1f
+                            offset = Offset.Zero
+                        } else {
+                            scale = 2.5f
+                        }
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            AuthedImage(
+                api = api,
+                image = image,
+                width = 360,
+                contentScale = ContentScale.Fit,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+            )
+            ViewerImage(
+                api = api,
+                image = image,
+                contentDescription = contentDescription,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
+    }
+}

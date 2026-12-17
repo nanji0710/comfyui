@@ -4,6 +4,7 @@
 退出码 0 = 全过。不会碰正在运行的 ComfyUI（用 8199/8190/8191）。
 """
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -30,6 +31,9 @@ def wait_health(timeout=30.0):
 def main():
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
+    # 默认沙箱每次重跑都从空库开始：管理员初始密码是一次性凭据，旧沙箱无法复用。
+    if "WB_TEST_HOME" not in env:
+        shutil.rmtree(os.path.join(HERE, ".sandbox"), ignore_errors=True)
     # 端口上已经有实例（上一次没退干净 / 别的审计脚本起的沙箱）时，别再起第二个：
     # 新实例绑不上端口会静默失败，测试就会打到那个旧实例上，结果不可信。
     if wait_health(timeout=1.5):

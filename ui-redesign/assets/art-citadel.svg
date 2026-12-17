@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 760" role="img" aria-label="暮色中的未来城市与巨大行星">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#17152c"/>
+      <stop offset=".46" stop-color="#27214c"/>
+      <stop offset=".78" stop-color="#6f4263"/>
+      <stop offset="1" stop-color="#e79067"/>
+    </linearGradient>
+    <radialGradient id="planet" cx=".32" cy=".28" r=".72">
+      <stop offset="0" stop-color="#fff3da"/>
+      <stop offset=".38" stop-color="#f0b489"/>
+      <stop offset=".75" stop-color="#a66b81"/>
+      <stop offset="1" stop-color="#5c3f70"/>
+    </radialGradient>
+    <linearGradient id="tower" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#33315c"/>
+      <stop offset=".52" stop-color="#171931"/>
+      <stop offset="1" stop-color="#090b19"/>
+    </linearGradient>
+    <linearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffbd88" stop-opacity="0"/>
+      <stop offset="1" stop-color="#ffbd88" stop-opacity=".44"/>
+    </linearGradient>
+    <linearGradient id="light" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#7ff4f1"/>
+      <stop offset="1" stop-color="#6d8cff"/>
+    </linearGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <rect width="600" height="760" fill="url(#bg)"/>
+  <g fill="#f9eaff" opacity=".8">
+    <circle cx="62" cy="74" r="1.4"/><circle cx="132" cy="48" r="1.8"/><circle cx="214" cy="93" r="1.2"/>
+    <circle cx="384" cy="58" r="1.5"/><circle cx="532" cy="104" r="1.6"/><circle cx="484" cy="42" r="1.1"/>
+  </g>
+  <circle cx="374" cy="250" r="150" fill="#f6b77e" opacity=".25" filter="url(#soft)"/>
+  <circle cx="374" cy="250" r="112" fill="url(#planet)"/>
+  <path d="M265 259c64-26 154-29 221-9" fill="none" stroke="#fff4dc" stroke-width="3" opacity=".42"/>
+  <path d="M280 290c72-23 136-22 190-9" fill="none" stroke="#6a4d7f" stroke-width="5" opacity=".3"/>
+  <rect y="400" width="600" height="360" fill="url(#haze)"/>
+  <g fill="url(#tower)">
+    <path d="M74 760V456l36-22v326Z"/>
+    <path d="M121 760V356l70-42 28 24v422Z"/>
+    <path d="M222 760V484l48-30 44 28v278Z"/>
+    <path d="M326 760V414l36-28 24 22 36-16v368Z"/>
+    <path d="M438 760V304l42-28 56 38v446Z"/>
+    <path d="M548 760V466l42-24v318Z"/>
+  </g>
+  <g fill="url(#light)" opacity=".88">
+    <rect x="142" y="380" width="5" height="126" rx="2.5"/>
+    <rect x="161" y="394" width="4" height="84" rx="2"/>
+    <rect x="242" y="502" width="5" height="108" rx="2.5"/>
+    <rect x="274" y="514" width="4" height="70" rx="2"/>
+    <rect x="356" y="434" width="5" height="142" rx="2.5"/>
+    <rect x="456" y="328" width="6" height="160" rx="3"/>
+    <rect x="482" y="350" width="4" height="112" rx="2"/>
+    <rect x="566" y="488" width="4" height="94" rx="2"/>
+  </g>
+  <g fill="#ffd08d" opacity=".8">
+    <rect x="137" y="540" width="34" height="3" rx="1.5"/><rect x="137" y="557" width="34" height="3" rx="1.5"/>
+    <rect x="235" y="638" width="54" height="3" rx="1.5"/><rect x="235" y="655" width="54" height="3" rx="1.5"/>
+    <rect x="451" y="522" width="42" height="3" rx="1.5"/><rect x="451" y="540" width="42" height="3" rx="1.5"/>
+  </g>
+  <path d="M0 694c100-20 170-18 252-6 106 15 170-18 348-28v100H0Z" fill="#080b18" opacity=".84"/>
+  <path d="M0 720c128-20 220 6 332-3 105-8 175-17 268-21" fill="none" stroke="#78e5f2" stroke-width="2" opacity=".45"/>
+  <circle cx="304" cy="690" r="4" fill="#7ff4f1"/>
+  <circle cx="304" cy="690" r="15" fill="#7ff4f1" opacity=".2" filter="url(#soft)"/>
+</svg>

@@ -1,6 +1,6 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v3";
+const CACHE = "workbench-shell-v6";
 const SHELL = [
   "/workbench/",
   "/workbench/static/style.css",
@@ -48,8 +48,12 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put("/workbench/", copy));
+          const type = response.headers.get("Content-Type") || "";
+          // 只有真正的 /workbench/ HTML 应用外壳才允许覆盖离线缓存，防止任意子路径/错误页污染 shell
+          if (url.pathname === "/workbench/" && response.ok && type.toLowerCase().includes("text/html")) {
+            const copy = response.clone();
+            caches.open(CACHE).then((cache) => cache.put("/workbench/", copy));
+          }
           return response;
         })
         .catch(() =>

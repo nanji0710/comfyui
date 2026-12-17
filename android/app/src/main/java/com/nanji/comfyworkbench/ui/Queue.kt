@@ -1,8 +1,16 @@
 package com.nanji.comfyworkbench.ui
 
+import android.widget.Toast
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,11 +20,11 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,10 +37,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -48,7 +60,6 @@ private const val QUEUE_PAGE = 30
 /** SimpleDateFormat 不是线程安全的：这里只做主线程 UI 格式化，复用一份实例。 */
 private val SentClockFormat = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
 
-/** 请求发出的具体时刻（HH:mm:ss）。 */
 private fun sentClock(seconds: Double): String =
     if (seconds <= 0) "—"
     else SentClockFormat.format(Date((seconds * 1000).toLong()))
@@ -57,34 +68,60 @@ private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
     "running" -> "生成中"
     "queued" -> "排队中"
-    "error" -> "出错"
+    "error" -> "失败"
     "cancelled" -> "已取消"
     else -> status
 }
 
-/** 状态色统一从 GlassColors 取，别再各写一套十六进制。 */
-private fun statusColor(status: String): Color = when (status) {
-    "done" -> GlassColors.Ok
-    "running" -> GlassColors.Info
-    "queued" -> GlassColors.Warn
-    "error" -> GlassColors.Danger
-    else -> GlassColors.InkFaint
+private data class StatusLook(val tint: Color, val bg: Color, val icon: GlassIcon)
+
+private fun statusLook(status: String): StatusLook = when (status) {
+    "running" -> StatusLook(GlassColors.Blue, GlassColors.BlueSoft, GlassIcon.Sparkles)
+    "queued" -> StatusLook(GlassColors.Warn, GlassColors.OrangeSoft, GlassIcon.Clock)
+    "done" -> StatusLook(Color(0xFF168C42), GlassColors.GreenSoft, GlassIcon.Check)
+    "error" -> StatusLook(GlassColors.Danger, GlassColors.RedSoft, GlassIcon.Info)
+    "cancelled" -> StatusLook(GlassColors.InkSoft, Color(0xFFEFEFF3), GlassIcon.Close)
+    else -> StatusLook(GlassColors.InkSoft, Color(0xFFEFEFF3), GlassIcon.Clock)
 }
 
-private fun clockSuffix(ms: Long): String = if (ms <= 0) "" else " · ${formatClock(ms)} 刷新"
+private fun statusPillBg(status: String): Color = when (status) {
+    "running", "queued" -> GlassColors.BlueSoft
+    "done" -> GlassColors.GreenSoft
+    "error" -> GlassColors.RedSoft
+    else -> Color(0xFFEFEFF3)
+}
 
-/** 队列：最近 30 条生成任务，有任务在跑时每 2 秒自动刷新。 */
+private fun statusPillFg(status: String): Color = when (status) {
+    "running", "queued" -> GlassColors.BlueDeep
+    "done" -> Color(0xFF167C3B)
+    "error" -> Color(0xFFC62D25)
+    else -> GlassColors.InkSoft
+}
+
+private fun formatDuration(seconds: Double): String {
+    if (seconds <= 0.0 || !seconds.isFinite()) return ""
+    val s = seconds.toLong()
+    return if (s >= 60) "%d:%02d".format(s / 60, s % 60) else "%02d:%02d".format(0, s)
+}
+
+/** 任务页：全部 / 进行中 / 已结束筛选，运行卡带进度条与取消，已结束卡可看作品/重新调整。 */
 @Composable
-fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
-    // 缓存优先：切页签回来立刻有列表
+fun QueueScreen(
+    api: WorkbenchApi,
+    onGoGenerate: () -> Unit,
+    onOpenGallery: () -> Unit = {},
+    onOpenTemplate: (String) -> Unit = {},
+) {
     var runs by remember { mutableStateOf(WorkbenchStore.queue) }
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.queueAt) }
     var tick by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(QUEUE_PAGE) }
+    var filterIndex by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
     val listState = WorkbenchStore.queueScroll
+    val context = LocalContext.current
 
     LaunchedEffect(tick) {
         val force = tick > 0
@@ -96,12 +133,15 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
         }
         loading = true
         failed = null
+        val epoch = WorkbenchStore.epoch
         try {
             runCatching { api.runs(QUEUE_FETCH_LIMIT) }
                 .onSuccess {
-                    WorkbenchStore.saveQueue(it)
-                    runs = it
-                    updatedAt = WorkbenchStore.queueAt
+                    if (epoch == WorkbenchStore.epoch) {
+                        WorkbenchStore.saveQueue(it)
+                        runs = it
+                        updatedAt = WorkbenchStore.queueAt
+                    }
                 }
                 .onFailure {
                     failed = it.message
@@ -116,157 +156,127 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
     LaunchedEffect(hasActive) {
         while (hasActive) {
             delay(2000)
+            val epoch = WorkbenchStore.epoch
             runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                WorkbenchStore.saveQueue(it)
-                runs = it
-                updatedAt = WorkbenchStore.queueAt
+                if (epoch == WorkbenchStore.epoch) {
+                    WorkbenchStore.saveQueue(it)
+                    runs = it
+                    updatedAt = WorkbenchStore.queueAt
+                }
             }
         }
     }
 
-    when {
-        runs == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = GlassColors.MintDeep)
+    val list = runs
+    val all = list.orEmpty()
+    val activeCount = all.count { it.status == "queued" || it.status == "running" }
+    val doneCount = all.size - activeCount
+    val filtered = remember(all, filterIndex) {
+        when (filterIndex) {
+            1 -> all.filter { it.status == "queued" || it.status == "running" }
+            2 -> all.filter { it.status != "queued" && it.status != "running" }
+            else -> all
         }
+    }
+    val visibleRuns = remember(filtered, visibleCount) { filtered.take(visibleCount) }
 
-        else -> {
-            val list = runs.orEmpty()
-            val visibleRuns = remember(list, visibleCount) { list.take(visibleCount) }
-            if (list.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("队列空着", color = GlassColors.InkSoft, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            failed ?: "生成过的任务会出现在这里",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (failed != null) GlassColors.Danger else GlassColors.InkFaint,
+    Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        if (list == null) {
+            Loading()
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item(key = "queue-head") {
+                    LargeHead(
+                        title = "任务",
+                        subtitle = buildString {
+                            append(if (loading) "刷新中…" else "自动刷新")
+                            if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 更新")
+                        },
+                        actions = {
+                            CircleRefreshButton(loading = loading, onClick = { tick += 1 })
+                        },
+                    )
+                }
+                item(key = "queue-filter") {
+                    Box(Modifier.padding(top = 3.dp, bottom = 2.dp)) {
+                        GlassSegmented(
+                            options = listOf("全部 ${all.size}", "进行中 $activeCount", "已结束 $doneCount"),
+                            selectedIndex = filterIndex,
+                            onSelect = { filterIndex = it },
+                            modifier = Modifier.fillMaxWidth(),
                         )
-                        Spacer(Modifier.height(14.dp))
-                        GlassButton(onClick = onGoGenerate, filled = true) {
-                            GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = Color.White)
-                            Spacer(Modifier.width(6.dp))
-                            Text("去生成一张", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                failed?.let { message ->
+                    item(key = "queue-error") {
+                        GlassCard(Modifier.fillMaxWidth(), onClick = { tick += 1 }) {
+                            Text(message, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
+                            Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
                         }
                     }
                 }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    item {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                when {
-                                    loading -> "刷新中…"
-                                    hasActive -> "有任务在跑…" + clockSuffix(updatedAt)
-                                    visibleRuns.size < list.size ->
-                                        "最近 ${list.size} 条（已显示 ${visibleRuns.size}）" + clockSuffix(updatedAt)
-                                    else -> "最近 ${list.size} 条" + clockSuffix(updatedAt)
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = GlassColors.InkSoft,
-                                modifier = Modifier.weight(1f),
-                            )
-                            RefreshChip(loading = loading, onClick = { tick += 1 })
-                        }
+                if (all.isEmpty()) {
+                    item(key = "queue-empty") {
+                        EmptyState(
+                            icon = GlassIcon.List,
+                            title = if (failed != null) "任务读取失败" else "当前没有任务",
+                            message = failed.orEmpty(),
+                            actionLabel = if (failed != null) null else "去生成一张",
+                            onAction = { if (failed == null) onGoGenerate() else tick += 1 },
+                        )
                     }
+                } else if (filtered.isEmpty()) {
+                    item(key = "queue-filter-empty") {
+                        EmptyState(
+                            icon = GlassIcon.List,
+                            title = if (filterIndex == 1) "没有进行中的任务" else "没有已结束的任务",
+                        )
+                    }
+                } else {
                     items(visibleRuns, key = { it.id }) { run ->
-                        GlassCard(Modifier.fillMaxWidth()) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(statusColor(run.status)),
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            run.templateName.ifBlank { "未命名工作流" },
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            color = GlassColors.Ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            statusLabel(run.status),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = statusColor(run.status),
-                                            fontWeight = FontWeight.Medium,
-                                        )
-                                    }
-                                    Spacer(Modifier.height(3.dp))
-                                    // 谁、从哪、什么时候发的：时刻 · IP · 令牌
-                                    Text(
-                                        buildString {
-                                            append(sentClock(run.createdAt))
-                                            append(" · IP ")
-                                            append(run.addr.ifBlank { "未记录" })
-                                            append(" · 令牌 ")
-                                            append(run.token.ifBlank { "未记录" })
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = GlassColors.InkSoft,
-                                    )
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        buildString {
-                                            append(timeAgo(run.createdAt))
-                                            if (run.imageCount > 0) append(" · ${run.imageCount} 张")
-                                            run.duration?.let { append(" · ${it}s") }
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = GlassColors.InkFaint,
-                                    )
-                                }
-                            }
-                            run.error?.takeIf { it != statusLabel(run.status) }?.let {
-                                Spacer(Modifier.height(6.dp))
-                                Text(
-                                    it,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = GlassColors.Danger,
-                                    maxLines = 3,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            if (run.status == "queued" || run.status == "running") {
-                                Spacer(Modifier.height(8.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        "还在排队/生成，可以取消",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = GlassColors.InkFaint,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    GlassChip(label = "取消", selected = false, onClick = {
-                                        scope.launch {
-                                            runCatching { api.cancel(run.id) }
+                        TaskCard(
+                            run = run,
+                            onCancel = {
+                                scope.launch {
+                                    runCatching { api.cancel(run.id) }
+                                        .onSuccess { cancelled ->
+                                            Toast.makeText(
+                                                context,
+                                                if (cancelled) "已取消" else "任务已经结束",
+                                                Toast.LENGTH_SHORT,
+                                            ).show()
                                             tick += 1
                                         }
-                                    })
+                                        .onFailure {
+                                            val code = (it as? com.nanji.comfyworkbench.data.ApiException)?.code
+                                            Toast.makeText(
+                                                context,
+                                                if (code == 404) "任务已经结束" else "取消失败：${it.message}",
+                                                Toast.LENGTH_LONG,
+                                            ).show()
+                                            tick += 1
+                                        }
                                 }
-                            }
-                        }
+                            },
+                            onOpenGallery = onOpenGallery,
+                            onOpenTemplate = onOpenTemplate,
+                        )
                     }
-                    // 本地分页：数据一次取满 100 条，这里只增加可见数量
-                    if (visibleRuns.size < list.size) {
-                        item {
-                            Box(
-                                Modifier.fillMaxWidth().padding(vertical = 6.dp),
-                                contentAlignment = Alignment.Center,
+                    if (visibleRuns.size < filtered.size) {
+                        item(key = "queue-more") {
+                            GlassButton(
+                                onClick = { visibleCount += QUEUE_PAGE },
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                GlassChip(
-                                    label = "加载更多（还有 ${list.size - visibleRuns.size} 条）",
-                                    selected = false,
-                                    onClick = { visibleCount += QUEUE_PAGE },
+                                Text(
+                                    "加载更多（还有 ${filtered.size - visibleRuns.size} 条）",
+                                    color = GlassColors.InkSoft,
+                                    style = MaterialTheme.typography.labelLarge,
                                 )
                             }
                         }
@@ -274,6 +284,171 @@ fun QueueScreen(api: WorkbenchApi, onGoGenerate: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TaskCard(
+    run: QueueRun,
+    onCancel: () -> Unit,
+    onOpenGallery: () -> Unit,
+    onOpenTemplate: (String) -> Unit,
+) {
+    val look = statusLook(run.status)
+    val active = run.status == "queued" || run.status == "running"
+    var liveSeconds by remember(run.id) { mutableStateOf(0.0) }
+    LaunchedEffect(run.id, active) {
+        if (!active) return@LaunchedEffect
+        while (true) {
+            liveSeconds = ((System.currentTimeMillis() / 1000.0) - run.createdAt).coerceAtLeast(0.0)
+            delay(1000)
+        }
+    }
+    val source = listOfNotNull(
+        run.addr.takeIf { it.isNotBlank() },
+        run.token.takeIf { it.isNotBlank() }?.let { "令牌 $it" },
+    ).joinToString(" · ").ifBlank { "本机管理" }
+    val totalCount = if ((run.status == "queued" || run.status == "running") && run.batch > 0) {
+        run.batch
+    } else {
+        run.imageCount.coerceAtLeast(1)
+    }
+    val subtitle = when {
+        run.status == "error" && !run.error.isNullOrBlank() -> run.error.orEmpty()
+        else -> "$totalCount 张 · $source"
+    }
+    val meta = "${sentClock(run.createdAt)} 提交"
+    val durationText = if (active) formatDuration(liveSeconds) else formatDuration(run.duration ?: 0.0)
+
+    GlassCard(
+        modifier = Modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(14.dp),
+    ) {
+        Row(verticalAlignment = Alignment.Top) {
+            Box(
+                Modifier
+                    .size(42.dp)
+                    .background(look.bg, RoundedCornerShape(14.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassIconView(look.icon, Modifier.size(21.dp), tint = look.tint)
+            }
+            Spacer(Modifier.width(11.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        run.templateName.ifBlank { "未命名工作流" },
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = GlassColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    IosPill(statusLabel(run.status), statusPillFg(run.status), statusPillBg(run.status))
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = if (run.status == "error") GlassColors.Danger else GlassColors.InkSoft,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (durationText.isNotEmpty()) {
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    durationText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = GlassColors.InkFaint,
+                )
+            }
+        }
+        if (active) {
+            Spacer(Modifier.height(12.dp))
+            TaskProgressBar()
+        }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                meta,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                color = GlassColors.InkSoft,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    active -> {
+                        MiniButton(
+                            label = "查看",
+                            color = GlassColors.BlueDeep,
+                            background = GlassColors.BlueSoft,
+                            onClick = { onOpenTemplate(run.templateName) },
+                        )
+                        MiniButton(
+                            label = "取消",
+                            color = Color(0xFFC62D25),
+                            background = GlassColors.RedSoft,
+                            onClick = onCancel,
+                        )
+                    }
+                    run.status == "done" -> {
+                        MiniButton(
+                            label = "看作品",
+                            color = GlassColors.BlueDeep,
+                            background = GlassColors.BlueSoft,
+                            onClick = onOpenGallery,
+                        )
+                    }
+                    else -> {
+                        MiniButton(
+                            label = if (run.status == "error") "调整参数" else "重新生成",
+                            color = GlassColors.BlueDeep,
+                            background = GlassColors.BlueSoft,
+                            onClick = { onOpenTemplate(run.templateName) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TaskProgressBar() {
+    val transition = rememberInfiniteTransition(label = "task-progress")
+    val progress by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1700, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "task-progress-slide",
+    )
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .height(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0xFFE8EDF5)),
+    ) {
+        val track = maxWidth
+        Box(
+            Modifier
+                .width(track * 0.38f)
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Brush.horizontalGradient(listOf(GlassColors.Blue, Color(0xFF67B7FF))))
+                .graphicsLayer {
+                    translationX = track.toPx() * (-0.38f + progress * 1.38f)
+                },
+        )
     }
 }
 

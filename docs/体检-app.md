@@ -234,7 +234,7 @@
 | P2-1 | 登录页改了服务器地址并登录后，首页状态条仍显示**旧地址**（`routeBase` 只在 ON_RESUME / 保存地址 / 切换账号时更新；**登录成功回调 L264–L276 只更新了 pairGate 与 isAdmin**） | AppRoot.kt L177/L201/L289 + 登录回调 L264–L276 | 真机首轮：条上 `100.x.y.z:8189`，实际 `192.168.x.x`（截图 05） ✅ 已修复（提交 `7823b77`） |
 | P2-2 | 普通账号专业模式下，长选项值（`LoRA 加载器（仅模型）· lora_name`）把标签压成竖排单字，锁图标也被挤压 | AppRoot.kt L1792 起（locked 分支 L1814） | 截图 59 |
 | P2-3 | 看图器展开提示词后，「复制正向/复制反向」的反馈文字被挤出屏幕且无 Toast → 点击无任何反馈 | AppRoot.kt L2709–L2716（列末 hint）+ L2564 | 截图 39 |
-| P2-4 | 密码与账号会话令牌**明文**存 SharedPreferences | Settings.kt L75–L79/L96–L105 | `run-as ... cat shared_prefs/workbench.xml`：`saved_password=<redacted>`、`known_accounts` 含 session |
+| P2-4 | 密码与账号会话令牌**明文**存 SharedPreferences | Settings.kt L75–L79/L96–L105 | `run-as ... cat shared_prefs/workbench.xml`：`saved_password=<已脱敏>`、`known_accounts` 含 session |
 | P2-5 | 每次冷启动必停在登录页并新建服务端会话（admin 已 20 条、30 天过期），退出登录不调 `/api/logout`（服务端会话仍有效） | AppRoot.kt L156/L400–L407 | 回放 `/api/accounts` → `sessions=20` ✅ 退出登录已修复（提交 `7823b77`）；冷启动仍会新建会话，服务端新增「踢下线 / 全部下线」可清理（提交 `2f6d25a`） |
 | P2-6 | 「切换账号」在只有一个已知账号时直接跳到登录页并清空密码（文案与行为不符）；登录/切换瞬间状态条会先渲染上一账号身份 | AppRoot.kt L2932；isAdmin 更新在 me() 返回后 | 真机：截图 52 过渡帧显示「管理员」而页签已 4 个 |
 

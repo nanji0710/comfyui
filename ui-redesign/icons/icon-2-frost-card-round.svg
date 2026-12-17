@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0.1" y1="0" x2="0.85" y2="1">
+      <stop offset="0" stop-color="#FBFDFF"/>
+      <stop offset="0.55" stop-color="#EDF5FF"/>
+      <stop offset="1" stop-color="#DCEAFF"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0.74" cy="0.76" r="0.7">
+      <stop offset="0" stop-color="#9BCBFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#9BCBFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="tilt" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#74C8FF"/>
+      <stop offset="0.52" stop-color="#1C89FF"/>
+      <stop offset="1" stop-color="#4A4FE5"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="0.9" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#F3F8FF"/>
+    </linearGradient>
+    <linearGradient id="spark" x1="0.15" y1="0.1" x2="0.85" y2="0.95">
+      <stop offset="0" stop-color="#48B5FF"/>
+      <stop offset="0.58" stop-color="#0A7CFF"/>
+      <stop offset="1" stop-color="#5A51EB"/>
+    </linearGradient>
+    <filter id="cardShadow" x="-35%" y="-35%" width="180%" height="190%">
+      <feDropShadow dx="0" dy="26" stdDeviation="30" flood-color="#2259B8" flood-opacity="0.22"/>
+    </filter>
+    <filter id="tiltShadow" x="-30%" y="-30%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="18" stdDeviation="22" flood-color="#2C54BE" flood-opacity="0.18"/>
+    </filter>
+    <filter id="sparkShadow" x="-40%" y="-40%" width="180%" height="180%">
+      <feDropShadow dx="0" dy="12" stdDeviation="14" flood-color="#2A64D8" flood-opacity="0.24"/>
+    </filter>
+    <clipPath id="clip">
+      <circle cx="512" cy="512" r="512"/>
+    </clipPath>
+  </defs>
+  <g clip-path="url(#clip)">
+    <rect width="1024" height="1024" fill="url(#bg)"/>
+    <rect width="1024" height="1024" fill="url(#halo)"/>
+    <g filter="url(#tiltShadow)" transform="rotate(11 512 512)">
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="url(#tilt)"/>
+      <rect x="218" y="252" width="548" height="530" rx="156" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="7"/>
+      <path d="M262 434 C344 354 466 296 646 278" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="16" stroke-linecap="round"/>
+    </g>
+    <g filter="url(#cardShadow)">
+      <rect x="268" y="306" width="492" height="476" rx="142" fill="url(#card)" stroke="#D7E8FF" stroke-width="7"/>
+      <rect x="284" y="322" width="460" height="444" rx="128" fill="none" stroke="#FFFFFF" stroke-width="3" opacity="0.9"/>
+    </g>
+    <g filter="url(#sparkShadow)">
+      <path d="M506 384 C536 492 576 532 686 562 C576 592 536 632 506 740 C476 632 436 592 326 562 C436 532 476 492 506 384 Z" fill="url(#spark)"/>
+    </g>
+    <rect x="632" y="400" width="42" height="42" rx="11" fill="#8DCBFF"/>
+    <rect x="682" y="448" width="24" height="24" rx="7" fill="#8E84FF" opacity="0.82"/>
+    <circle cx="352" cy="442" r="13" fill="#9FD4FF" opacity="0.75"/>
+    <circle cx="512" cy="512" r="509" fill="none" stroke="#FFFFFF" stroke-opacity="0.65" stroke-width="6"/>
+  </g>
+</svg>

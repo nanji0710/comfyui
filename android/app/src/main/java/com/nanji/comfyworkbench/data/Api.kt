@@ -9,6 +9,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
+import javax.net.ssl.HttpsURLConnection
 
 data class ImageRef(
     val filename: String,
@@ -59,6 +61,8 @@ data class RunInfo(
     val templateName: String,
     val status: String,
     val items: List<RunItem>,
+    /** 提交时保存的参数（包含正/反向提示词）：从任务页重进时用来恢复提示词展示。 */
+    val params: Map<String, Any?> = emptyMap(),
 )
 
 data class GalleryRun(
@@ -80,6 +84,8 @@ data class QueueRun(
     val createdAt: Double,
     val duration: Double?,
     val imageCount: Int,
+    /** 提交时选择的张数（batch）；进行中任务用它显示总数，imageCount 只有出图后才增长。 */
+    val batch: Int = 0,
     val error: String?,
     val addr: String = "",
     val token: String = "",
@@ -110,7 +116,46 @@ data class PromptItem(
         get() = kind.equals("negative", ignoreCase = true)
 }
 
-data class Me(val admin: Boolean, val remaining: Int?, val expired: Boolean)
+data class XhhPost(
+    val id: String,
+    val title: String,
+    val author: String,
+    val avatar: String,
+    val createdAt: Long,
+    val url: String,
+    val imageCount: Int = 0,
+)
+
+data class XhhExtractResult(
+    val post: XhhPost,
+    val positive: String,
+    val negative: String,
+    val method: String = "",
+)
+
+data class XhhQrStart(
+    val loggedIn: Boolean = false,
+    val image: String = "",
+    val qrId: String = "",
+    val expiresIn: Int = 120,
+)
+
+data class XhhQrPoll(
+    val status: String,
+    val error: String = "",
+)
+
+data class Me(
+    val admin: Boolean,
+    val remaining: Int?,
+    val expired: Boolean,
+    /** 账号本身的角色（admin / user）：管理权限只由账号角色决定，与线路无关。 */
+    val accountRole: String? = null,
+    val accountUsername: String? = null,
+) {
+    val isAdminAccount: Boolean
+        get() = admin || accountRole.equals("admin", ignoreCase = true)
+}
 
 data class AccountInfo(
     val id: String,
@@ -119,6 +164,7 @@ data class AccountInfo(
     val templates: List<String>?,
     val disabled: Boolean,
     val lastLogin: Double?,
+    val sessions: Int = 0,
 )
 
 data class DeviceInfo(
@@ -152,7 +198,7 @@ data class RemoteInfo(
     val enableUrl: String,
 )
 
-class ApiException(message: String, val code: Int = 0) : IOException(message)
+class ApiException(message: String, val code: Int = 0, val errorCode: String = "") : IOException(message)
 
 /**
  * 老版本缓存里没有 `random` 字段（升级前存的 TemplateDetail），
@@ -176,13 +222,11 @@ class WorkbenchApi(private val settings: Settings) {
     suspend fun sessionStatus(token: String): Int? = withContext(Dispatchers.IO) {
         if (token.isBlank()) return@withContext 401
         val conn = try {
-            URL("${base()}/workbench/api/me").openConnection() as HttpURLConnection
+            newConnection("${base()}/workbench/api/me", "GET", 5000, 5000)
         } catch (e: IOException) {
             return@withContext null
         }
         try {
-            conn.connectTimeout = 5000
-            conn.readTimeout = 5000
             conn.setRequestProperty("Cookie", "wb_session=$token")
             conn.responseCode
         } catch (e: IOException) {
@@ -194,24 +238,67 @@ class WorkbenchApi(private val settings: Settings) {
 
     suspend fun sessionStatus(): Int? = sessionStatus(settings.sessionToken)
 
-    private fun base(): String = Endpoints.activeBase(settings).trimEnd('/')
+    /**
+     * 只有当前已验证且 server_id 匹配固定值的线路才允许发请求。
+     * 没有任何已验证线路时抛出 unverified_route，绝不退回未验证的 settings.baseUrl。
+     */
+    private fun base(): String {
+        val target = Endpoints.activeBase(settings).trimEnd('/')
+        if (target.isBlank() || !Endpoints.isVerifiedTarget(target, settings)) {
+            throw ApiException("当前线路尚未通过服务器身份校验，请重新登录或检测线路", 0, "unverified_route")
+        }
+        return target
+    }
 
-    private fun open(path: String, method: String = "GET", body: String? = null): HttpURLConnection =
-        openAt(base(), path, method, body)
-
-    /** 指定线路发请求（兜底重试时用）。 */
-    private fun openAt(targetBase: String, path: String, method: String = "GET", body: String? = null): HttpURLConnection {
-        val conn = URL("${targetBase.trimEnd('/')}$path").openConnection() as HttpURLConnection
+    /** 所有连接入口：强制 HTTPS + 证书校验（系统 CA / 私网自签指纹固定）。 */
+    private fun newConnection(
+        url: String,
+        method: String,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): HttpURLConnection {
+        if (!UrlPolicy.isHttps(url)) throw IOException("仅允许 HTTPS 连接")
+        val conn = URL(url).openConnection() as HttpURLConnection
+        if (conn is HttpsURLConnection) {
+            TlsTrust.configure(conn, settings)
+        }
         conn.requestMethod = method
-        conn.connectTimeout = 8000
-        conn.readTimeout = 20000
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
+        // 绝不跟随 HTTP 重定向：手写 Cookie 头不能因 30x 被带到未验证的其他主机
+        conn.instanceFollowRedirects = false
+        return conn
+    }
+
+    private fun open(
+        path: String,
+        method: String = "GET",
+        body: String? = null,
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 20000,
+        cookieOverride: String? = null,
+    ): HttpURLConnection =
+        openAt(base(), path, method, body, connectTimeoutMs, readTimeoutMs, cookieOverride)
+
+    /** 指定线路发请求（兜底重试时用）。cookieOverride 必须在写出请求体之前设置。 */
+    private fun openAt(
+        targetBase: String,
+        path: String,
+        method: String = "GET",
+        body: String? = null,
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 20000,
+        cookieOverride: String? = null,
+    ): HttpURLConnection {
+        val normalizedBase = targetBase.trimEnd('/')
+        if (!Endpoints.isVerifiedTarget(normalizedBase, settings)) {
+            throw ApiException("目标线路尚未通过服务器身份校验，拒绝发送请求", 0, "unverified_route")
+        }
+        val conn = newConnection("$normalizedBase$path", method, connectTimeoutMs, readTimeoutMs)
         // 复用 TCP 连接：走 Tailscale 时每次新建连接都要多花一个 RTT
         conn.setRequestProperty("Connection", "keep-alive")
         conn.setRequestProperty("Accept", "application/json")
-        if (settings.accessToken.isNotBlank()) {
-            conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
-        }
-        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
+        (cookieOverride ?: cookieHeader())?.let { conn.setRequestProperty("Cookie", it) }
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -220,32 +307,67 @@ class WorkbenchApi(private val settings: Settings) {
         return conn
     }
 
-    private fun readJson(conn: HttpURLConnection): JSONObject {
+    private fun readJson(
+        conn: HttpURLConnection,
+        requestEpoch: Long,
+        consumeCookies: Boolean = true,
+    ): JSONObject {
         val code = conn.responseCode
         val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-        val text = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
-        conn.headerFields.entries.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
-            ?.value
-            ?.forEach { header ->
-                Regex("wb_device=([0-9a-fA-F]{16})").find(header)?.let { settings.deviceCookie = it.groupValues[1] }
-                Regex("wb_session=([0-9a-fA-F]+)").find(header)?.let { settings.sessionToken = it.groupValues[1] }
-            }
+        val text = stream?.use {
+            HttpLimits.readText(it, HttpLimits.JSON_MAX_BYTES, "服务器响应")
+        }.orEmpty()
         if (code !in 200..299) {
-            val message = runCatching { JSONObject(text).optString("error") }.getOrNull()
-            throw ApiException(message?.takeIf { it.isNotBlank() } ?: "HTTP $code", code)
+            val errorBody = runCatching { JSONObject(text) }.getOrNull()
+            val message = errorBody?.optString("error")
+            val errorCode = errorBody?.optString("code").orEmpty()
+            throw ApiException(message?.takeIf { it.isNotBlank() } ?: "HTTP $code", code, errorCode)
         }
-        return JSONObject(text.ifBlank { "{}" })
+        val parsed = JSONObject(text.ifBlank { "{}" })
+        // 账号/服务器已切换：丢弃旧响应，且绝不能把旧响应的 Set-Cookie 写回当前设置
+        if (WorkbenchStore.epoch != requestEpoch) {
+            throw ApiException("账号已切换，已忽略旧请求结果", 0, "stale_epoch")
+        }
+        // 响应体里带 server_id 的接口必须与已固定值一致；不一致时连 Set-Cookie 都不消费。
+        val returnedId = parsed.optString("server_id").trim()
+        val pinned = settings.serverId.trim()
+        if (returnedId.isNotBlank() && pinned.isNotBlank() && returnedId != pinned) {
+            throw ApiException("服务器身份与已固定记录不一致，已拒绝响应", 409, "server_id_mismatch")
+        }
+        if (consumeCookies) {
+            conn.headerFields.entries.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
+                ?.value
+                ?.forEach { header ->
+                    Regex("wb_device=([0-9a-fA-F]{16,64})").find(header)?.let { settings.deviceCookie = it.groupValues[1] }
+                    Regex("wb_session=([0-9a-fA-F]+)").find(header)?.let { settings.sessionToken = it.groupValues[1] }
+                }
+        }
+        return parsed
     }
 
     /**
      * 统一请求入口：当前线路（局域网 / Tailscale）网络出错时自动回退到主地址并重试一次。
      * 只对 GET 重试，避免 POST（生成 / 删除）被重复执行。
      */
-    private suspend fun call(path: String, method: String = "GET", body: String? = null): JSONObject {
+    private suspend fun call(
+        path: String,
+        method: String = "GET",
+        body: String? = null,
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 20000,
+    ): JSONObject {
+        val epoch = WorkbenchStore.epoch
+        fun ensureEpoch() {
+            if (epoch != WorkbenchStore.epoch) {
+                throw ApiException("账号已切换，已忽略旧请求结果", 0, "stale_epoch")
+            }
+        }
         // 等线路选完再发第一次请求，避免先打到慢线路上（最多等 1.5s）
         Endpoints.awaitReady()
         return try {
-            readJson(open(path, method, body))
+            val result = readJson(open(path, method, body, connectTimeoutMs, readTimeoutMs), epoch)
+            ensureEpoch()
+            result
         } catch (e: ApiException) {
             throw e
         } catch (e: IOException) {
@@ -253,7 +375,11 @@ class WorkbenchApi(private val settings: Settings) {
             if (method != "GET") throw e
             for (target in Endpoints.retryBases(settings)) {
                 try {
-                    return readJson(openAt(target, path, method, body))
+                    val result = readJson(openAt(target, path, method, body), epoch)
+                    ensureEpoch()
+                    return result
+                } catch (e2: ApiException) {
+                    if (e2.errorCode == "stale_epoch") throw e2
                 } catch (e2: IOException) {
                     // 这条也不通，试下一条
                 }
@@ -265,23 +391,47 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     /** 账号密码登录：成功后服务端会下发 wb_session，readJson 会自动存进 Settings。 */
-    suspend fun login(username: String, password: String) = withContext(Dispatchers.IO) {
+    suspend fun login(
+        username: String,
+        password: String,
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 20000,
+    ) = withContext(Dispatchers.IO) {
         val body = JSONObject().put("username", username).put("password", password).toString()
-        val json = call("/workbench/api/login", "POST", body)
+        val json = call(
+            "/workbench/api/login",
+            "POST",
+            body,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+        val serverId = json.optString("server_id").trim()
+        if (serverId.isNotBlank()) {
+            val pinned = settings.serverId.trim()
+            if (pinned.isNotBlank() && pinned != serverId) {
+                throw ApiException("服务器身份与已固定记录不一致，已停止登录", 409, "server_id_mismatch")
+            }
+            if (pinned.isBlank()) settings.serverId = serverId
+        }
         json.optJSONObject("account")
     }
 
     /**
      * 退出登录：让服务端把这个会话删掉（这样它不会在服务端挂 30 天）。
-     * session 显式传入：调用方会立刻清本地会话，不能指望发请求时 settings 里还有值。
-     * 网络失败也直接返回 —— 本地清理照常进行。
+     * session 显式传入并在请求体发送前写入 Cookie 头，不能依赖可能已被清空的 settings。
      */
     suspend fun logout(session: String = settings.sessionToken) = withContext(Dispatchers.IO) {
         if (session.isBlank()) return@withContext
+        val epoch = WorkbenchStore.epoch
         runCatching {
-            val conn = open("/workbench/api/logout", "POST", "{}")
-            conn.setRequestProperty("Cookie", "wb_session=$session")
-            readJson(conn)
+            val conn = open(
+                "/workbench/api/logout",
+                "POST",
+                "{}",
+                cookieOverride = "wb_session=$session",
+            )
+            // 退出登录的响应绝不写回 Set-Cookie（调用方可能已清空本地凭据）
+            readJson(conn, epoch, consumeCookies = false)
         }
         Unit
     }
@@ -359,17 +509,26 @@ class WorkbenchApi(private val settings: Settings) {
                 images = images,
             )
         }
+        val params: Map<String, Any?> = json.optJSONObject("params")?.let { obj ->
+            buildMap<String, Any?> {
+                obj.keys().forEach { key ->
+                    val value = obj.opt(key)
+                    put(key, if (value == JSONObject.NULL) null else value)
+                }
+            }
+        } ?: emptyMap()
         RunInfo(
             id = json.optString("id"),
             templateName = json.text("template_name"),
             status = json.text("status"),
             items = parsed,
+            params = params,
         )
     }
 
-    suspend fun cancel(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/runs/$id/cancel", "POST", "{}")
-        Unit
+    /** 取消生成：返回 true=确实取消了；false=服务端说任务已经结束。 */
+    suspend fun cancel(id: String): Boolean = withContext(Dispatchers.IO) {
+        call("/workbench/api/runs/$id/cancel", "POST", "{}").optBoolean("cancelled", true)
     }
 
     suspend fun gallery(limit: Int = 60): List<GalleryRun> = withContext(Dispatchers.IO) {
@@ -406,6 +565,7 @@ class WorkbenchApi(private val settings: Settings) {
                 createdAt = run.optDouble("created_at", 0.0),
                 duration = run.optDouble("duration", -1.0).takeIf { it >= 0 },
                 imageCount = run.optInt("image_count", 0),
+                batch = run.optInt("batch", 0),
                 error = run.optString("error").takeIf { it.isNotBlank() && it != "null" },
                 addr = run.optString("addr").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
@@ -479,6 +639,63 @@ class WorkbenchApi(private val settings: Settings) {
         Unit
     }
 
+    /* ───────────── 小黑盒帖子提示词导入 ───────────── */
+
+    suspend fun xhhStatus(): Boolean = withContext(Dispatchers.IO) {
+        call("/workbench/api/xhh/status").optBoolean("logged_in")
+    }
+
+    suspend fun xhhExtract(input: String): XhhExtractResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("input", input).toString()
+        val json = call("/workbench/api/xhh/extract", "POST", body, readTimeoutMs = 60000)
+        val post = json.optJSONObject("post")
+        XhhExtractResult(
+            post = XhhPost(
+                id = post?.optString("id").orEmpty(),
+                title = post?.optString("title").orEmpty(),
+                author = post?.optString("author").orEmpty(),
+                avatar = post?.optString("avatar").orEmpty(),
+                createdAt = post?.optLong("created_at", 0L) ?: 0L,
+                url = post?.optString("url").orEmpty(),
+                imageCount = post?.optInt("image_count", 0) ?: 0,
+            ),
+            positive = json.optString("positive"),
+            negative = json.optString("negative"),
+            method = json.optString("method"),
+        )
+    }
+
+    suspend fun xhhQrStart(force: Boolean = false): XhhQrStart = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply { if (force) put("force", true) }.toString()
+        val json = call("/workbench/api/xhh/login/qr", "POST", body, readTimeoutMs = 40000)
+        XhhQrStart(
+            loggedIn = json.optBoolean("logged_in"),
+            image = json.optString("image"),
+            qrId = json.optString("qr_id"),
+            expiresIn = json.optInt("expires_in", 120),
+        )
+    }
+
+    suspend fun xhhQrPoll(qrId: String): XhhQrPoll = withContext(Dispatchers.IO) {
+        val json = call("/workbench/api/xhh/login/qr/${enc(qrId)}")
+        XhhQrPoll(status = json.optString("status"), error = json.optString("error"))
+    }
+
+    suspend fun xhhSendCode(phone: String, force: Boolean = false): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("phone", phone).apply { if (force) put("force", true) }.toString()
+        call("/workbench/api/xhh/login/send_code", "POST", body, readTimeoutMs = 40000)
+            .optInt("remain_seconds", 60)
+    }
+
+    suspend fun xhhLoginCode(phone: String, code: String, force: Boolean = false): Boolean =
+        withContext(Dispatchers.IO) {
+            val body = JSONObject().put("phone", phone).put("code", code)
+                .apply { if (force) put("force", true) }
+                .toString()
+            call("/workbench/api/xhh/login/code", "POST", body, readTimeoutMs = 40000)
+                .optBoolean("logged_in")
+        }
+
     private fun parsePrompt(item: JSONObject): PromptItem {
         val created = item.optDouble("created_at", 0.0)
         val updated = item.optDouble("updated_at", 0.0)
@@ -495,12 +712,16 @@ class WorkbenchApi(private val settings: Settings) {
         )
     }
 
-    suspend fun me(): Me = withContext(Dispatchers.IO) {        val json = call("/workbench/api/me")
+    suspend fun me(): Me = withContext(Dispatchers.IO) {
+        val json = call("/workbench/api/me")
         val limit = json.optJSONObject("limit")
+        val account = json.optJSONObject("account")
         Me(
             admin = json.optBoolean("admin"),
             remaining = limit?.optInt("remaining", -1)?.takeIf { it >= 0 },
             expired = limit?.optBoolean("expired") ?: false,
+            accountRole = account?.optString("role")?.takeIf { it.isNotBlank() },
+            accountUsername = account?.optString("username")?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -521,6 +742,7 @@ class WorkbenchApi(private val settings: Settings) {
                 templates = tpl,
                 disabled = o.optBoolean("disabled"),
                 lastLogin = if (o.isNull("last_login")) null else o.optDouble("last_login"),
+                sessions = o.optInt("sessions", 0),
             )
         }
     }
@@ -542,6 +764,7 @@ class WorkbenchApi(private val settings: Settings) {
                 templates = emptyList(),
                 disabled = o.optBoolean("disabled"),
                 lastLogin = null,
+                sessions = 0,
             )
         }
 
@@ -567,6 +790,16 @@ class WorkbenchApi(private val settings: Settings) {
     suspend fun deleteAccount(id: String) = withContext(Dispatchers.IO) {
         call("/workbench/api/accounts/$id", "DELETE")
         Unit
+    }
+
+    /** 管理员把某个账号的所有会话踢下线；返回撤销的会话数。 */
+    suspend fun logoutAccount(id: String): Int = withContext(Dispatchers.IO) {
+        call("/workbench/api/accounts/$id/logout", "POST", "{}").optInt("revoked", 0)
+    }
+
+    /** 管理员让除当前会话外的所有会话失效（清理历史遗留会话）。 */
+    suspend fun adminLogoutAll(): Int = withContext(Dispatchers.IO) {
+        call("/workbench/api/accounts/logout-all", "POST", "{}").optInt("revoked", 0)
     }
 
     suspend fun devices(): List<DeviceInfo> = withContext(Dispatchers.IO) {
@@ -754,36 +987,49 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {
-        val boundary = "----wb${System.currentTimeMillis()}"
-        val conn = URL("${base()}/workbench/api/upload").openConnection() as HttpURLConnection
-        conn.requestMethod = "POST"
-        conn.connectTimeout = 8000
-        conn.readTimeout = 60000
+        if (bytes.size > HttpLimits.UPLOAD_MAX_BYTES) {
+            throw ApiException("图片太大（上限 32 MB）")
+        }
+        val random = ByteArray(18).also { SecureRandom().nextBytes(it) }
+        var boundary = "----wb" + random.joinToString("") { "%02x".format(it) }
+        while (containsBytes(bytes, boundary.toByteArray(StandardCharsets.UTF_8))) {
+            SecureRandom().nextBytes(random)
+            boundary = "----wb" + random.joinToString("") { "%02x".format(it) }
+        }
+        val safeFilename = filename
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace(Regex("[\\r\\n\"\\\\]"), "_")
+            .ifBlank { "image.png" }
+        // MIME 可能来自不可信 ContentProvider：只允许简单 image/* token，否则退回 image/jpeg
+        val safeMime = mime.trim().lowercase().takeIf {
+            Regex("^image/[a-z0-9.+-]{1,64}$").matches(it)
+        } ?: "image/jpeg"
+        val epoch = WorkbenchStore.epoch
+        val conn = newConnection("${base()}/workbench/api/upload", "POST", 8000, 60000)
         conn.doOutput = true
-        if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
         cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         val output = conn.outputStream
         output.write(("--$boundary\r\n" +
-            "Content-Disposition: form-data; name=\"image\"; filename=\"$filename\"\r\n" +
-            "Content-Type: $mime\r\n\r\n").toByteArray(StandardCharsets.UTF_8))
+            "Content-Disposition: form-data; name=\"image\"; filename=\"$safeFilename\"\r\n" +
+            "Content-Type: $safeMime\r\n\r\n").toByteArray(StandardCharsets.UTF_8))
         output.write(bytes)
         output.write("\r\n--$boundary\r\n".toByteArray(StandardCharsets.UTF_8))
         output.write("Content-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n".toByteArray(StandardCharsets.UTF_8))
         output.write("--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
         output.close()
-        val json = readJson(conn)
+        val json = readJson(conn, epoch)
         json.optString("name").ifBlank { throw ApiException("上传失败：服务器没有返回文件名") }
     }
 
     suspend fun download(image: ImageRef): ByteArray = withContext(Dispatchers.IO) {
-        val conn = URL(downloadUrl(image)).openConnection() as HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 60000
-        if (settings.accessToken.isNotBlank()) conn.setRequestProperty("X-Workbench-Token", settings.accessToken)
+        val conn = newConnection(downloadUrl(image), "GET", 8000, 60000)
         cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
         if (conn.responseCode !in 200..299) throw ApiException("下载失败（HTTP ${conn.responseCode}）")
-        conn.inputStream.use { it.readBytes() }
+        conn.inputStream.use {
+            HttpLimits.readLimited(it, HttpLimits.IMAGE_MAX_BYTES, "图片")
+        }
     }
 
     /** 加载图片时也要带的身份头：图片接口和 JSON 接口一样要鉴权。 */
@@ -794,18 +1040,25 @@ class WorkbenchApi(private val settings: Settings) {
     }.takeIf { it.isNotEmpty() }?.joinToString("; ")
 
     fun authHeaders(): Map<String, String> = buildMap {
-        if (settings.accessToken.isNotBlank()) put("X-Workbench-Token", settings.accessToken)
-        cookieHeader()?.let { put("Cookie", it) }
+        // 只有调用方即将访问的线路已经通过 server_id 验证时才附带凭据
+        val target = Endpoints.activeBase(settings)
+        if (target.isNotBlank() && Endpoints.isVerifiedTarget(target, settings)) {
+            cookieHeader()?.let { put("Cookie", it) }
+        }
     }
 
     /**
      * 当前线路 + 身份指纹：给 Coil 的 ImageRequest 当缓存 key。
      * 切局域网/Tailscale 或换服务器、换令牌以后，同一张缩略图必须按新地址重新请求。
      */
-    fun requestIdentity(): String =
-        "${base()}|${settings.accessToken}|${settings.deviceCookie}"
+    fun requestIdentity(): String {
+        val target = Endpoints.activeBase(settings)
+        return "$target|${settings.serverId}|${settings.sessionToken.hashCode()}|${settings.deviceCookie}"
+    }
 
     fun imageUrl(image: ImageRef, width: Int? = null): String {
+        val target = Endpoints.activeBase(settings)
+        if (target.isBlank() || !Endpoints.isVerifiedTarget(target, settings)) return ""
         val query = buildString {
             append("filename=").append(enc(image.filename))
             append("&subfolder=").append(enc(image.subfolder))
@@ -814,7 +1067,7 @@ class WorkbenchApi(private val settings: Settings) {
             // 与网页端一致的版本号：同名文件被重写后不会继续吃 Coil 的旧缓存
             if (image.mtime > 0) append("&v=").append(image.mtime)
         }
-        return "${base()}/workbench/api/image?$query"
+        return "$target/workbench/api/image?$query"
     }
 
     fun downloadUrl(image: ImageRef): String {
@@ -834,6 +1087,24 @@ class WorkbenchApi(private val settings: Settings) {
     )
 
     private fun enc(value: String) = URLEncoder.encode(value, "UTF-8")
+
+    /** 检查上传字节中是否包含随机 multipart boundary，确保客户端无法伪造分段。 */
+    private fun containsBytes(haystack: ByteArray, needle: ByteArray): Boolean {
+        if (needle.isEmpty()) return true
+        if (needle.size > haystack.size) return false
+        val first = needle[0]
+        val limit = haystack.size - needle.size
+        var i = 0
+        while (i <= limit) {
+            if (haystack[i] == first) {
+                var j = 1
+                while (j < needle.size && haystack[i + j] == needle[j]) j++
+                if (j == needle.size) return true
+            }
+            i++
+        }
+        return false
+    }
 
     /** JSONObject.optString 对 JSON null 会返回字面量 "null"，这里统一当成空串。 */
     private fun JSONObject.text(key: String): String =

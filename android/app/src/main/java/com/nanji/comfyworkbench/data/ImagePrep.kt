@@ -37,37 +37,73 @@ data class UploadImage(
  */
 suspend fun prepareImageForUpload(context: Context, uri: Uri): UploadImage = withContext(Dispatchers.IO) {
     val resolver = context.contentResolver
-    val originalMime = resolver.getType(uri) ?: "image/jpeg"
+    val originalMime = safeImageMime(resolver.getType(uri))
     val original = runCatching {
-        resolver.openInputStream(uri)?.use { it.readBytes() }
+        resolver.openInputStream(uri)?.use {
+            HttpLimits.readLimited(it, HttpLimits.UPLOAD_MAX_BYTES, "参考图")
+        }
     }.getOrElse { e ->
         throw IOException("读取图片失败：${e.message ?: "无法打开文件"}", e)
     } ?: throw IOException("读取图片失败：无法打开文件")
     if (original.isEmpty()) throw IOException("读取图片失败：文件是空的")
+    prepareImageBytesInternal(original, originalMime)
+}
 
-    fun original(): UploadImage = UploadImage(
+/** 已生成作品转成参考图时使用同一套压缩规则（长边 ≤1280、透明底铺白、失败回退原图）。 */
+suspend fun prepareImageBytesForUpload(bytes: ByteArray, filename: String): UploadImage = withContext(Dispatchers.IO) {
+    if (bytes.isEmpty()) throw IOException("读取图片失败：文件是空的")
+    prepareImageBytesInternal(bytes, safeImageMime(mimeOfFilename(filename, bytes)))
+}
+
+/** ContentResolver 返回的 MIME 是不可信字符串：只接受固定图片类型，避免 CR/LF 或奇怪类型进入请求头。 */
+private fun safeImageMime(raw: String?): String {
+    val mime = (raw.orEmpty()).trim().lowercase().substringBefore(';')
+    return when (mime) {
+        "image/png" -> "image/png"
+        "image/jpeg", "image/jpg" -> "image/jpeg"
+        "image/webp" -> "image/webp"
+        "image/gif" -> "image/gif"
+        "image/bmp", "image/x-ms-bmp" -> "image/bmp"
+        else -> "image/jpeg"
+    }
+}
+
+private fun mimeOfFilename(filename: String, bytes: ByteArray): String {
+    val lower = filename.lowercase()
+    return when {
+        lower.endsWith(".png") -> "image/png"
+        lower.endsWith(".webp") -> "image/webp"
+        lower.endsWith(".gif") -> "image/gif"
+        lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() -> "image/jpeg"
+        else -> "image/png"
+    }
+}
+
+private fun prepareImageBytesInternal(original: ByteArray, originalMime: String): UploadImage {
+    fun originalImage(): UploadImage = UploadImage(
         bytes = original,
         extension = extensionOf(originalMime),
         mime = originalMime,
         compressed = false,
     )
 
-    if (!originalMime.startsWith("image/") || originalMime == "image/gif") return@withContext original()
+    if (!originalMime.startsWith("image/") || originalMime == "image/gif") return originalImage()
 
     // 先读尺寸：只有 1x1 的 bounds 解码，不占大内存
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(original, 0, original.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext original()
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return originalImage()
 
     val longest = max(bounds.outWidth, bounds.outHeight)
     val scale = if (longest > MAX_SIDE) MAX_SIDE.toFloat() / longest else 1f
     // 网页端：本来就不大且不超过 2MB 就原样上传
-    if (scale >= 1f && original.size <= 2 * 1024 * 1024) return@withContext original()
+    if (scale >= 1f && original.size <= 2 * 1024 * 1024) return originalImage()
 
     val bitmap = runCatching { decodeSampled(original, bounds) }.getOrNull()
-        ?: return@withContext original()
-    runCatching { compress(bitmap, original, originalMime) }
-        .getOrElse { return@withContext original() }
+        ?: return originalImage()
+    return runCatching { compress(bitmap, original, originalMime) }
+        .getOrElse { originalImage() }
 }
 
 private const val MAX_SIDE = 1280
