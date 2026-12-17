@@ -295,7 +295,7 @@ private fun TaskCard(
     onOpenTemplate: (String) -> Unit,
 ) {
     val look = statusLook(run.status)
-    val active = run.status == "queued" || run.status == "running"
+    val active = run.isActive
     var liveSeconds by remember(run.id) { mutableStateOf(0.0) }
     LaunchedEffect(run.id, active) {
         if (!active) return@LaunchedEffect
@@ -308,13 +308,10 @@ private fun TaskCard(
         run.addr.takeIf { it.isNotBlank() },
         run.token.takeIf { it.isNotBlank() }?.let { "令牌 $it" },
     ).joinToString(" · ").ifBlank { "本机管理" }
-    val totalCount = if ((run.status == "queued" || run.status == "running") && run.batch > 0) {
-        run.batch
-    } else {
-        run.imageCount.coerceAtLeast(1)
-    }
+    val totalCount = run.totalCount
     val subtitle = when {
         run.status == "error" && !run.error.isNullOrBlank() -> run.error.orEmpty()
+        active -> "剩余 ${run.remainingCount} 张 / 共 $totalCount 张 · $source"
         else -> "$totalCount 张 · $source"
     }
     val meta = "${sentClock(run.createdAt)} 提交"

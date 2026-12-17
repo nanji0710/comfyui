@@ -24,6 +24,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -208,16 +210,25 @@ internal fun HomeScreen(
         }
     }
 
-    val activeRun = queueRuns?.firstOrNull { it.status == "running" || it.status == "queued" }
-    LaunchedEffect(activeRun?.id) {
-        if (activeRun == null) return@LaunchedEffect
+    val activeRuns = remember(queueRuns) {
+        queueRuns.orEmpty().filter { it.status == "queued" || it.status == "running" }
+    }
+    val hasActiveRuns = activeRuns.isNotEmpty()
+    val livePagerState = rememberPagerState(pageCount = { activeRuns.size })
+    LaunchedEffect(activeRuns.size) {
+        if (activeRuns.isNotEmpty() && livePagerState.currentPage > activeRuns.lastIndex) {
+            livePagerState.scrollToPage(activeRuns.lastIndex)
+        }
+    }
+    LaunchedEffect(hasActiveRuns) {
+        if (!hasActiveRuns) return@LaunchedEffect
         while (true) {
             nowMs = System.currentTimeMillis()
             delay(1000)
         }
     }
-    LaunchedEffect(activeRun?.id) {
-        if (activeRun == null) return@LaunchedEffect
+    LaunchedEffect(hasActiveRuns) {
+        if (!hasActiveRuns) return@LaunchedEffect
         while (true) {
             delay(2000)
             val epoch = WorkbenchStore.epoch
@@ -306,14 +317,23 @@ internal fun HomeScreen(
                     )
                 }
 
-                if (activeRun != null) {
+                if (activeRuns.isNotEmpty()) {
                     item(key = "home-live") {
-                        LiveTaskCard(
-                            run = activeRun,
-                            elapsedSeconds = ((nowMs - (activeRun.createdAt * 1000).toLong()) / 1000).coerceAtLeast(0),
-                            onOpenTasks = onOpenTasks,
-                            onCancel = { cancelRun(activeRun) },
-                        )
+                        HorizontalPager(
+                            state = livePagerState,
+                            modifier = Modifier.fillMaxWidth(),
+                            pageSpacing = 6.dp,
+                            key = { index -> activeRuns.getOrNull(index)?.id ?: index },
+                        ) { page ->
+                            val run = activeRuns.getOrNull(page) ?: return@HorizontalPager
+                            LiveTaskCard(
+                                run = run,
+                                elapsedSeconds = ((nowMs - (run.createdAt * 1000).toLong()) / 1000).coerceAtLeast(0),
+                                pageLabel = if (activeRuns.size > 1) "${page + 1}/${activeRuns.size}" else null,
+                                onOpenTasks = onOpenTasks,
+                                onCancel = { cancelRun(run) },
+                            )
+                        }
                     }
                 }
 
@@ -516,6 +536,7 @@ private fun ServiceCard(
 private fun LiveTaskCard(
     run: QueueRun,
     elapsedSeconds: Long,
+    pageLabel: String? = null,
     onOpenTasks: () -> Unit,
     onCancel: () -> Unit,
 ) {
@@ -545,12 +566,18 @@ private fun LiveTaskCard(
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Text(
-                "已运行 ${formatElapsed(elapsedSeconds)}",
+                buildString {
+                    if (pageLabel != null) append(pageLabel).append(" · ")
+                    append("已运行 ${formatElapsed(elapsedSeconds)}")
+                },
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = Color.White.copy(alpha = 0.76f),
+                maxLines = 1,
             )
         }
         Spacer(Modifier.height(13.dp))
@@ -571,7 +598,7 @@ private fun LiveTaskCard(
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
-                    "${run.templateName.ifBlank { "未命名工作流" }} · ${if (run.batch > 0) run.batch else run.imageCount.coerceAtLeast(1)} 张",
+                    "${run.templateName.ifBlank { "未命名工作流" }} · 剩余 ${run.remainingCount} 张",
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -580,7 +607,7 @@ private fun LiveTaskCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 Text(
-                    if (run.status == "queued") "排队中…" else "正在生成…",
+                    "${if (run.status == "queued") "排队中…" else "正在生成…"} · 共 ${run.totalCount} 张",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = Color.White.copy(alpha = 0.76f),
                     maxLines = 1,

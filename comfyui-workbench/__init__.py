@@ -941,6 +941,11 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
     for row in rows:
         items = json.loads(row["items_json"])
         images = _dedupe_images([img for item in items for img in item.get("images") or []])
+        remaining = (
+            sum(1 for item in items if item.get("status") in ("queued", "running"))
+            if row["status"] in ("queued", "running")
+            else 0
+        )
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
@@ -955,6 +960,7 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             "duration": round(finished - created, 1) if finished and created else None,
             "image_count": len(images),
             "batch": len(items),
+            "remaining": remaining,
             "error": (error or "")[:200] or None,
             "owner": owner,
             "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
@@ -5007,6 +5013,18 @@ def _attach_image_facts(images: list) -> None:
             image.update(_image_facts(image))
 
 
+def _gallery_images(items: list) -> list:
+    """批量生成按新图在前排列：后提交的 item、单条内后出的图优先，再去重。"""
+    images: list = []
+    for item in reversed(items):
+        if not isinstance(item, dict):
+            continue
+        item_images = item.get("images") or []
+        if isinstance(item_images, list):
+            images.extend(reversed(item_images))
+    return _dedupe_images(images)
+
+
 @routes.get("/workbench/api/gallery")
 async def api_gallery(request: web.Request) -> web.Response:
     try:
@@ -5063,7 +5081,7 @@ async def api_gallery(request: web.Request) -> web.Response:
         except ValueError:
             continue
         # 同一张图在多个 batch 里被引用时只算一次（缓存命中会产生这种记录）
-        images = _dedupe_images([image for item in run_items for image in (item.get("images") or [])])
+        images = _gallery_images(run_items)
         images = [image for image in images if _fav_key(image) not in seen_images]
         if not images:
             continue

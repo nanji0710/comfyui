@@ -89,7 +89,23 @@ data class QueueRun(
     val error: String?,
     val addr: String = "",
     val token: String = "",
-)
+    /** 服务端实时计算的剩余待生成张数；-1 表示旧服务端未返回，按 batch - imageCount 兜底。 */
+    val remaining: Int = -1,
+) {
+    val isActive: Boolean
+        get() = status == "queued" || status == "running"
+
+    val totalCount: Int
+        get() = if (isActive && batch > 0) batch else imageCount.coerceAtLeast(1)
+
+    val remainingCount: Int
+        get() = when {
+            !isActive -> 0
+            remaining >= 0 -> remaining
+            batch > 0 -> (batch - imageCount).coerceAtLeast(0)
+            else -> 0
+        }
+}
 
 /**
  * 提示词库一条。
@@ -569,6 +585,7 @@ class WorkbenchApi(private val settings: Settings) {
                 error = run.optString("error").takeIf { it.isNotBlank() && it != "null" },
                 addr = run.optString("addr").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+                remaining = run.optInt("remaining", -1),
             )
         }
     }

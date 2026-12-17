@@ -7,12 +7,12 @@
 python comfyui-workbench\selftest\run_all.py
 ```
 
-覆盖的回归项（40 条）：
+覆盖的核心回归组（当前共 128 项全部通过）：
 
 | 组 | 验证内容 |
 |---|---|
 | 基础 | health / info / status；status 第二次 <100ms（进程内缓存生效） |
-| 运行 | `/api/runs` 的 `owner` / `owner_name` / `template_id` |
+| 运行 | `/api/runs` 的 `owner` / `owner_name` / `template_id` / 实时 `remaining`；批量图片最新优先（DCBA） |
 | 收藏 | 读写、`owner` 落库 |
 | 配置 | `GET/PATCH /api/config` 白名单（只允许 `auto_sync`） |
 | 磁盘 | `/api/disk` 分组、`dry_run` 不删、拒绝 `..`、删图后清理 runs |
