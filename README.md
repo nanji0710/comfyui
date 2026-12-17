@@ -103,6 +103,11 @@ android/build/ComfyWorkbench-latest.apk
 
 ## 版本日志
 
+### 1.0.1（2026-12-17）
+
+- App 新增检查更新、下载安装与历史更新日志
+- 新增 GitHub Actions 自动发版流程：自动递增版本号、更新日志并发布 Release
+
 ### 1.0.0（2026-12-17）
 
 - 发布首个正式版，Android 版本号升级为 `1.0.0`（versionCode 80）。
