@@ -10,7 +10,9 @@
 - 版本基准取以下两者的较大值：仓库里的 versionName、已有的最新 v* tag，
   防止重跑或漏改时生成重复/倒退的版本号。
 - versionCode 取 build.gradle.kts 与 version.json 的较大值再加 1，保证 App 能收到更新提示。
-- 更新日志取上一个版本 tag 之后到当前 HEAD 的非合并提交标题（排除 release 提交）。
+- 更新日志取上一个版本 tag 之后到当前 HEAD 的非合并提交（排除 release 提交）：
+  优先读取提交正文里的 `- ` / `* ` 分点作为更新日志；没有分点正文时，再把提交标题按
+  中文顿号 / 分号拆成多条，确保每一条更新日志是独立、清晰的一点。
 """
 import json
 import os
@@ -84,27 +86,68 @@ def update_gradle(text, version, code):
     return new_text
 
 
+def clean_changelog_item(text):
+    item = re.sub(r"^\s*(?:[-*•]\s+|\d+[.、)）]\s*)", "", str(text or "")).strip()
+    return re.sub(r"\s+", " ", item)
+
+
+def split_changelog_subject(subject):
+    subject = clean_changelog_item(subject)
+    if not subject:
+        return []
+    parts = [part.strip() for part in re.split(r"[、；;]+", subject) if part.strip()]
+    return parts or [subject]
+
+
 def collect_changelog(base_tag):
     if base_tag:
-        log = run(["git", "log", f"{base_tag}..HEAD", "--no-merges", "--pretty=format:%s"])
+        log = run([
+            "git", "log", f"{base_tag}..HEAD", "--no-merges",
+            "--pretty=format:%s%x1f%b%x1e",
+        ])
     else:
-        log = run(["git", "log", "-20", "--no-merges", "--pretty=format:%s"])
+        log = run([
+            "git", "log", "-20", "--no-merges",
+            "--pretty=format:%s%x1f%b%x1e",
+        ])
     bullets = []
     seen = set()
-    for subject in log.splitlines():
-        s = subject.strip()
-        if not s or s in seen:
+
+    def add(item):
+        item = clean_changelog_item(item)
+        if not item or item in seen:
+            return
+        seen.add(item)
+        bullets.append(item)
+
+    for record in log.split("\x1e"):
+        record = record.strip("\r\n")
+        if not record:
             continue
-        if "[skip ci]" in s.lower():
+        subject, _, body = record.partition("\x1f")
+        subject = subject.strip()
+        if not subject:
             continue
-        if re.match(r"^(Docs?:|chore\()", s, re.I):
+        if "[skip ci]" in subject.lower():
             continue
-        if re.match(r"^Release \d+\.\d+\.\d+", s, re.I):
+        if re.match(r"^(Docs?:|chore\()", subject, re.I):
             continue
-        if s.lower().startswith("merge "):
+        if re.match(r"^Release \d+\.\d+\.\d+", subject, re.I):
             continue
-        seen.add(s)
-        bullets.append(s)
+        if subject.lower().startswith("merge "):
+            continue
+        body_items = []
+        for line in body.splitlines():
+            if re.match(r"^\s*[-*•]\s+", line):
+                item = clean_changelog_item(line)
+                if item:
+                    body_items.append(item)
+        if body_items:
+            for item in body_items:
+                add(item)
+        else:
+            for item in split_changelog_subject(subject):
+                add(item)
     if not bullets:
         bullets = ["常规更新与稳定性优化"]
     return bullets

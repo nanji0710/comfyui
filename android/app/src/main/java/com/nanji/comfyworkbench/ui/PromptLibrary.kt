@@ -78,6 +78,8 @@ fun PromptInputRow(
     minLines: Int,
     maxLines: Int,
     onOpenPicker: () -> Unit,
+    onDraw: (() -> Unit)? = null,
+    drawing: Boolean = false,
 ) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -109,6 +111,36 @@ fun PromptInputRow(
                     color = Color(0xFF5149D2),
                     maxLines = 1,
                 )
+            }
+            if (onDraw != null) {
+                Spacer(Modifier.width(6.dp))
+                Row(
+                    Modifier
+                        .heightIn(min = 40.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(GlassColors.BlueSoft)
+                        .clickable(enabled = !drawing, interactionSource = null, indication = null, onClick = onDraw)
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (drawing) {
+                        CircularProgressIndicator(
+                            Modifier.size(12.dp),
+                            strokeWidth = 1.8.dp,
+                            color = GlassColors.BlueDeep,
+                        )
+                    } else {
+                        GlassIconView(GlassIcon.Dice, Modifier.size(13.dp), tint = GlassColors.BlueDeep)
+                    }
+                    Text(
+                        if (drawing) "抽卡中" else "抽卡",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = GlassColors.BlueDeep,
+                        maxLines = 1,
+                    )
+                }
             }
         }
         Spacer(Modifier.height(6.dp))

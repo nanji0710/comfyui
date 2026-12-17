@@ -39,6 +39,7 @@ fake = web.Application()
 # ── 假的 ComfyUI 本体：记录提交的 prompt，回一份「已完成」的历史 ──
 SUBMITTED: list[dict] = []
 HISTORY: dict[str, dict] = {}
+RUNNING: list[str] = []
 _counter = {"n": 0}
 
 
@@ -67,7 +68,23 @@ fake.router.add_post("/prompt", fake_prompt)
 fake.router.add_get("/history/{pid}", fake_history)
 fake.router.add_get("/__submitted", lambda request: web.json_response({"prompts": SUBMITTED}))
 fake.router.add_get("/__history", lambda request: web.json_response(HISTORY))
-fake.router.add_get("/queue", lambda request: web.json_response({"queue_running": [], "queue_pending": []}))
+
+
+async def fake_queue(request: web.Request) -> web.Response:
+    return web.json_response({
+        "queue_running": [[i, pid, {}, {}, []] for i, pid in enumerate(RUNNING)],
+        "queue_pending": [],
+    })
+
+
+async def fake_set_running(request: web.Request) -> web.Response:
+    body = await request.json()
+    RUNNING[:] = [str(item) for item in (body.get("ids") or [])]
+    return web.json_response({"ok": True, "running": RUNNING})
+
+
+fake.router.add_get("/queue", fake_queue)
+fake.router.add_post("/__running", fake_set_running)
 fake.router.add_get(
     "/system_stats",
     lambda request: web.json_response(

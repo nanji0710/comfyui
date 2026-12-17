@@ -118,6 +118,8 @@ internal fun TemplateFormScreen(
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
     var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
+    var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
+    val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
     var xhhImport by remember(template.id) { mutableStateOf(false) }
     var viewMode by remember(template.id) { mutableStateOf(FormView.Form) }
     // 只有从本页表单主动进入生成页时才把「返回」当回表单；从任务页直接查看进度时返回应回到任务页。
@@ -165,6 +167,53 @@ internal fun TemplateFormScreen(
     fun showGeneratingFromForm() {
         enteredGeneratingFromForm = true
         viewMode = FormView.Generating
+    }
+
+    /** 从提示词库按正/反向随机抽一条；每次点击都尽量换一条，且不重复上一次抽到的内容。 */
+    fun drawRandomPrompt(spec: ParamSpec, negative: Boolean) {
+        if (drawingField != null) return
+        drawingField = spec.key
+        scope.launch {
+            try {
+                val epoch = WorkbenchStore.epoch
+                val fetched = try {
+                    api.prompts()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (fetched != null && epoch == WorkbenchStore.epoch) {
+                    WorkbenchStore.savePrompts(fetched)
+                }
+                val library = fetched ?: WorkbenchStore.prompts.orEmpty()
+                val candidates = library.filter {
+                    it.text.isNotBlank() && (if (negative) it.isNegative else !it.isNegative)
+                }
+                if (candidates.isEmpty()) {
+                    Toast.makeText(
+                        context,
+                        if (negative) "反向提示词库还是空的" else "正向提示词库还是空的",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return@launch
+                }
+                val current = values[spec.key]?.toString().orEmpty().trim()
+                val last = lastDrawnPrompts[spec.key].orEmpty().trim()
+                val pool = candidates.filter {
+                    val text = it.text.trim()
+                    text.isNotEmpty() && text != current && text != last
+                }.ifEmpty {
+                    candidates.filter { it.text.trim() != current }
+                }.ifEmpty { candidates }
+                val picked = pool.random()
+                values[spec.key] = picked.text
+                lastDrawnPrompts[spec.key] = picked.text
+                Toast.makeText(context, "抽到：${picked.title}", Toast.LENGTH_SHORT).show()
+            } finally {
+                drawingField = null
+            }
+        }
     }
 
     val pollRun: suspend (String, Long) -> Unit = poll@{ id, started ->
@@ -515,6 +564,8 @@ internal fun TemplateFormScreen(
                                             minLines = if (spec.multiline) 4 else 2,
                                             maxLines = 8,
                                             onOpenPicker = { picker = spec },
+                                            onDraw = { drawRandomPrompt(spec, negative = false) },
+                                            drawing = drawingField == spec.key,
                                         )
                                     }
                                     negatives.forEachIndexed { index, spec ->
@@ -527,6 +578,8 @@ internal fun TemplateFormScreen(
                                             minLines = 2,
                                             maxLines = 6,
                                             onOpenPicker = { picker = spec },
+                                            onDraw = { drawRandomPrompt(spec, negative = true) },
+                                            drawing = drawingField == spec.key,
                                         )
                                     }
                                     Spacer(Modifier.height(10.dp))

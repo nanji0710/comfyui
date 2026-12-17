@@ -918,7 +918,11 @@ def _run_visible(row: sqlite3.Row | None, owner: str | None) -> bool:
     return bool(row["owner"]) and row["owner"] == owner
 
 
-def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
+def _list_runs(
+    limit: int = 20,
+    owner: str | None = None,
+    running_prompts: set[str] | None = None,
+) -> list[dict]:
     where = ""
     params: tuple = ()
     if owner is not None:
@@ -946,6 +950,17 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             if row["status"] in ("queued", "running")
             else 0
         )
+        if row["status"] == "running":
+            if running_prompts is None:
+                executing = True
+            else:
+                executing = any(
+                    item.get("status") == "running"
+                    and str(item.get("prompt_id") or "") in running_prompts
+                    for item in items
+                )
+        else:
+            executing = False
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
@@ -961,6 +976,7 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             "image_count": len(images),
             "batch": len(items),
             "remaining": remaining,
+            "executing": executing,
             "error": (error or "")[:200] or None,
             "owner": owner,
             "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
@@ -4893,15 +4909,35 @@ async def api_status(request: web.Request) -> web.Response:
     return web.json_response(status)
 
 
+async def _queue_running_prompts() -> set[str] | None:
+    """当前 ComfyUI 真正在执行（queue_running）的 prompt_id；读不到返回 None 走兼容兜底。"""
+    timeout = aiohttp.ClientTimeout(total=3, connect=2, sock_read=2)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{_base_url()}/queue") as resp:
+                if resp.status != 200:
+                    return None
+                data = await resp.json()
+    except Exception:  # noqa: BLE001 - 队列读取失败不能拖垮任务列表
+        LOGGER.debug("workbench: read queue running failed", exc_info=True)
+        return None
+    out: set[str] = set()
+    for entry in data.get("queue_running") or []:
+        if isinstance(entry, (list, tuple)) and len(entry) > 1 and entry[1]:
+            out.add(str(entry[1]))
+    return out
+
+
 @routes.get("/workbench/api/runs")
 async def api_runs(request: web.Request) -> web.Response:
     try:
         limit = int(request.rel_url.query.get("limit", 20))
     except ValueError:
         limit = 20
+    running_prompts = await _queue_running_prompts()
     return web.json_response({
         "ok": True,
-        "runs": _list_runs(limit, _view_owner(request)),
+        "runs": _list_runs(limit, _view_owner(request), running_prompts),
     })
 
 

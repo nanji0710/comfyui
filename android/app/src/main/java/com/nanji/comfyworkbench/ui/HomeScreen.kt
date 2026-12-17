@@ -37,7 +37,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -211,13 +213,34 @@ internal fun HomeScreen(
     }
 
     val activeRuns = remember(queueRuns) {
-        queueRuns.orEmpty().filter { it.status == "queued" || it.status == "running" }
+        queueRuns.orEmpty().filter { it.isActive }
     }
     val hasActiveRuns = activeRuns.isNotEmpty()
-    val livePagerState = rememberPagerState(pageCount = { activeRuns.size })
-    LaunchedEffect(activeRuns.size) {
-        if (activeRuns.isNotEmpty() && livePagerState.currentPage > activeRuns.lastIndex) {
-            livePagerState.scrollToPage(activeRuns.lastIndex)
+    var liveRunId by remember { mutableStateOf<String?>(null) }
+    val activeRunsNow by rememberUpdatedState(activeRuns)
+    val livePagerState = rememberPagerState(
+        initialPage = 0,
+        pageCount = { if (activeRunsNow.size > 1) Int.MAX_VALUE else activeRunsNow.size.coerceAtLeast(1) },
+    )
+    val activeRunIds = activeRuns.map { it.id }
+    LaunchedEffect(livePagerState) {
+        snapshotFlow { livePagerState.settledPage }.collect { page ->
+            val list = activeRunsNow
+            if (list.isNotEmpty()) liveRunId = list[page % list.size].id
+        }
+    }
+    LaunchedEffect(activeRunIds) {
+        if (activeRuns.isEmpty()) {
+            liveRunId = null
+            return@LaunchedEffect
+        }
+        if (activeRuns.size > 1) {
+            val desired = activeRuns.indexOfFirst { it.id == liveRunId }.let { if (it >= 0) it else 0 }
+            val base = (Int.MAX_VALUE / 2 / activeRuns.size) * activeRuns.size
+            val target = base + desired
+            if (livePagerState.currentPage != target) livePagerState.scrollToPage(target)
+        } else if (livePagerState.currentPage != 0) {
+            livePagerState.scrollToPage(0)
         }
     }
     LaunchedEffect(hasActiveRuns) {
@@ -323,13 +346,14 @@ internal fun HomeScreen(
                             state = livePagerState,
                             modifier = Modifier.fillMaxWidth(),
                             pageSpacing = 6.dp,
-                            key = { index -> activeRuns.getOrNull(index)?.id ?: index },
                         ) { page ->
-                            val run = activeRuns.getOrNull(page) ?: return@HorizontalPager
+                            if (activeRuns.isEmpty()) return@HorizontalPager
+                            val runIndex = page % activeRuns.size
+                            val run = activeRuns[runIndex]
                             LiveTaskCard(
                                 run = run,
                                 elapsedSeconds = ((nowMs - (run.createdAt * 1000).toLong()) / 1000).coerceAtLeast(0),
-                                pageLabel = if (activeRuns.size > 1) "${page + 1}/${activeRuns.size}" else null,
+                                pageLabel = if (activeRuns.size > 1) "${runIndex + 1}/${activeRuns.size}" else null,
                                 onOpenTasks = onOpenTasks,
                                 onCancel = { cancelRun(run) },
                             )
@@ -347,12 +371,7 @@ internal fun HomeScreen(
 
                 item(key = "home-start") {
                     Column(Modifier.padding(horizontal = 16.dp)) {
-                        SectionHead(
-                            title = "开始创作",
-                            actionLabel = "刷新",
-                            actionIcon = GlassIcon.Refresh,
-                            onAction = { if (!loading) reload += 1 },
-                        )
+                        SectionHead(title = "开始创作")
                         if (list.isEmpty()) {
                             GlassCard(Modifier.fillMaxWidth()) {
                                 Text(
@@ -528,7 +547,32 @@ private fun ServiceCard(
                 )
             }
         }
-        CircleRefreshButton(loading = loading, onClick = onRefresh)
+        Row(
+            Modifier
+                .height(44.dp)
+                .liquidGlass(RoundedCornerShape(50), GlassTone.Frost, elevation = 4.dp)
+                .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onRefresh)
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            if (loading) {
+                androidx.compose.material3.CircularProgressIndicator(
+                    Modifier.size(16.dp),
+                    strokeWidth = 2.dp,
+                    color = GlassColors.Blue,
+                )
+            } else {
+                GlassIconView(GlassIcon.Refresh, Modifier.size(17.dp), tint = GlassColors.BlueDeep)
+            }
+            Text(
+                if (loading) "刷新中…" else "全局刷新",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.BlueDeep,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -541,6 +585,7 @@ private fun LiveTaskCard(
     onCancel: () -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
+    val generating = run.isActuallyGenerating
     Column(
         Modifier
             .fillMaxWidth()
@@ -558,11 +603,11 @@ private fun LiveTaskCard(
             Box(
                 Modifier
                     .size(7.dp)
-                    .background(Color(0xFF8FF2BA), CircleShape),
+                    .background(if (generating) Color(0xFF8FF2BA) else Color(0xFFFFD27A), CircleShape),
             )
             Spacer(Modifier.width(6.dp))
             Text(
-                "实况 · 正在生成",
+                if (generating) "实况 · 正在生成" else "实况 · 排队中",
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = Color.White,
@@ -573,7 +618,8 @@ private fun LiveTaskCard(
             Text(
                 buildString {
                     if (pageLabel != null) append(pageLabel).append(" · ")
-                    append("已运行 ${formatElapsed(elapsedSeconds)}")
+                    append(if (generating) "已运行" else "已等待")
+                    append(" ${formatElapsed(elapsedSeconds)}")
                 },
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = Color.White.copy(alpha = 0.76f),
@@ -588,12 +634,16 @@ private fun LiveTaskCard(
                     .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    Modifier.size(24.dp),
-                    strokeWidth = 2.5.dp,
-                    color = Color.White,
-                    trackColor = Color.White.copy(alpha = 0.27f),
-                )
+                if (generating) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        Modifier.size(24.dp),
+                        strokeWidth = 2.5.dp,
+                        color = Color.White,
+                        trackColor = Color.White.copy(alpha = 0.27f),
+                    )
+                } else {
+                    GlassIconView(GlassIcon.Clock, Modifier.size(24.dp), tint = Color.White)
+                }
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -606,8 +656,13 @@ private fun LiveTaskCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(3.dp))
+                val statusLine = when {
+                    generating -> "正在生成…"
+                    run.status == "queued" -> "准备提交到队列…"
+                    else -> "排队中，等待前序任务完成…"
+                }
                 Text(
-                    "${if (run.status == "queued") "排队中…" else "正在生成…"} · 共 ${run.totalCount} 张",
+                    "$statusLine · 共 ${run.totalCount} 张",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                     color = Color.White.copy(alpha = 0.76f),
                     maxLines = 1,

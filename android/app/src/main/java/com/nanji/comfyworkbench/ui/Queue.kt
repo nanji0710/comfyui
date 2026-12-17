@@ -66,11 +66,17 @@ private fun sentClock(seconds: Double): String =
 
 private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
-    "running" -> "生成中"
+    "running" -> "正在生成"
     "queued" -> "排队中"
     "error" -> "失败"
     "cancelled" -> "已取消"
     else -> status
+}
+
+private fun activeStatusText(run: QueueRun): String = when {
+    run.isActuallyGenerating -> "正在生成"
+    run.status == "queued" -> "排队等待"
+    else -> "等待前序任务"
 }
 
 private data class StatusLook(val tint: Color, val bg: Color, val icon: GlassIcon)
@@ -294,7 +300,8 @@ private fun TaskCard(
     onOpenGallery: () -> Unit,
     onOpenTemplate: (String) -> Unit,
 ) {
-    val look = statusLook(run.status)
+    val displayStatus = run.displayStatus
+    val look = statusLook(displayStatus)
     val active = run.isActive
     var liveSeconds by remember(run.id) { mutableStateOf(0.0) }
     LaunchedEffect(run.id, active) {
@@ -311,7 +318,7 @@ private fun TaskCard(
     val totalCount = run.totalCount
     val subtitle = when {
         run.status == "error" && !run.error.isNullOrBlank() -> run.error.orEmpty()
-        active -> "剩余 ${run.remainingCount} 张 / 共 $totalCount 张 · $source"
+        active -> "剩余 ${run.remainingCount} 张 / 共 $totalCount 张 · ${activeStatusText(run)} · $source"
         else -> "$totalCount 张 · $source"
     }
     val meta = "${sentClock(run.createdAt)} 提交"
@@ -343,7 +350,7 @@ private fun TaskCard(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(6.dp))
-                    IosPill(statusLabel(run.status), statusPillFg(run.status), statusPillBg(run.status))
+                    IosPill(statusLabel(displayStatus), statusPillFg(displayStatus), statusPillBg(displayStatus))
                 }
                 Spacer(Modifier.height(3.dp))
                 Text(
