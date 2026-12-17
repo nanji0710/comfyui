@@ -241,6 +241,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
             routeFallback = Endpoints.activeIsFallback
             routeLabel = Endpoints.activeLabel(settings)
+            // 公网兜底只是最后手段：每隔一段时间重新选路，Tailscale 恢复后自动切回
+            if (Endpoints.activeIsFallback && System.currentTimeMillis() - Endpoints.lastResolvedAt > 30_000) {
+                runCatching { Endpoints.resolve(context, settings) }
+                routeFallback = Endpoints.activeIsFallback
+                routeLabel = Endpoints.activeLabel(settings)
+                routeBase = Endpoints.displayBase(settings)
+            }
             kotlinx.coroutines.delay(15000)
         }
     }
@@ -700,7 +707,7 @@ private fun LoginScreen(
 
                 // 固定服务器身份：serverId 为空时只从主地址 health 建立；已有固定值绝不覆盖。
                 if (settings.serverId.isBlank()) {
-                    val id = Endpoints.establishPrimaryIdentity(settings, 3000)
+                    val id = Endpoints.establishPrimaryIdentity(settings, 8000)
                     if (id.isNullOrBlank()) {
                         status = "无法连接主地址，未能确认服务器身份"
                         return@launch
@@ -708,29 +715,32 @@ private fun LoginScreen(
                 } else {
                     // 主地址可达且一致就标记 verified；不一致/不可达则不覆盖原固定值，
                     // 后续只允许通过独立 health 校验且匹配该固定值的候选线路登录。
-                    Endpoints.establishPrimaryIdentity(settings, 3000)
+                    Endpoints.establishPrimaryIdentity(settings, 8000)
                 }
 
                 val lan = settings.lanUrl
-                val preferLan = lan.isNotBlank() &&
-                    (Endpoints.isOnWifi(context) || Endpoints.isPrivateBase(lan))
-                // 同 Wi-Fi 或手动填了局域网地址时优先走局域网，避免先等 Tailscale 超时再掉到公网兜底
+                // 只有当前确实在 Wi-Fi 上才尝试局域网；室外移动网络直接跳过，避免白等 2.5s 超时
+                val onWifi = Endpoints.isOnWifi(context)
+                val preferLan = lan.isNotBlank() && onWifi
                 val candidates = buildList {
                     if (preferLan) add(lan)
                     add(settings.baseUrl)
-                    if (!preferLan) add(lan)
+                    if (onWifi && !preferLan) add(lan)
                     add(settings.fallbackUrl)
                 }.map { normalizeUrl(it) }.filter { it.isNotBlank() }.distinct()
 
                 // 每个候选（包括主/备用地址本身）都必须用无凭据 health 拿出与固定 server_id
                 // 一致的证明，验证通过后 forceBase/api.login 才会发送密码。
+                // Tailscale 可能经 DERP 中转，握手耗时可达数秒，超时不能按局域网标准卡死。
+                val lanBase = normalizeUrl(settings.lanUrl)
+                val fallbackBase = normalizeUrl(settings.fallbackUrl)
                 val verifiedCandidates = mutableListOf<String>()
                 for (base in candidates) {
-                    val ok = Endpoints.verifyRoute(
-                        base,
-                        settings,
-                        if (base == normalizeUrl(settings.fallbackUrl)) 3000 else 2500,
-                    )
+                    val timeout = when (base) {
+                        lanBase -> 2500
+                        else -> 8000
+                    }
+                    val ok = Endpoints.verifyRoute(base, settings, timeout)
                     if (ok) verifiedCandidates.add(base)
                 }
                 if (verifiedCandidates.isEmpty()) {
