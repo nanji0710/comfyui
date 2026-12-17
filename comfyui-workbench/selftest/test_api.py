@@ -279,6 +279,61 @@ def main():
         and runs[0].get("template_id") == "tpl1",
         str(runs[:1]),
     )
+    check("runs: 已结束任务 remaining 为 0", runs and runs[0].get("remaining") == 0, str(runs[:1]))
+
+    # ---- 图库 / 运行列表：批量 4 张按最新优先（DCBA）返回；进行中任务实时剩余张数 ----
+    order_items = [
+        {"index": i, "status": "done", "prompt_id": f"p{i}", "images": [
+            {"filename": f"{name}.png", "subfolder": "order-test", "type": "output"}
+        ], "error": None}
+        for i, name in enumerate(("a", "b", "c", "d"))
+    ]
+    active_items = [
+        {"index": 0, "status": "done", "prompt_id": "a0", "images": [], "error": None},
+        {"index": 1, "status": "running", "prompt_id": "a1", "images": [], "error": None},
+        {"index": 2, "status": "queued", "prompt_id": None, "images": [], "error": None},
+        {"index": 3, "status": "done", "prompt_id": "a3", "images": [], "error": None},
+    ]
+    now = time.time()
+    conn = sqlite3.connect(DB)
+    for rid, status, items, created in (
+        ("run-order-test", "done", order_items, now + 3),
+        ("run-remaining-test", "running", active_items, now + 2),
+        ("run-finished-test", "partial", active_items, now + 1),
+    ):
+        conn.execute(
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr,token_id)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                rid, "tpl1", "zimage", "{}", status, json.dumps(items),
+                created, None if status in ("queued", "running") else created + 1,
+                None, None, None,
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+    status, gallery = jcall(f"{BASE}/workbench/api/gallery?limit=10")
+    order_run = next((row for row in gallery.get("runs") or [] if row.get("id") == "run-order-test"), None)
+    order_names = [image.get("filename") for image in (order_run or {}).get("images") or []]
+    check("gallery: 批量新图在前（DCBA）", order_names == ["d.png", "c.png", "b.png", "a.png"], str(order_names))
+
+    status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
+    by_id = {row.get("id"): row for row in listed.get("runs") or []}
+    active_run = by_id.get("run-remaining-test") or {}
+    check(
+        "runs: 进行中任务实时 remaining 张数",
+        active_run.get("batch") == 4 and active_run.get("remaining") == 2,
+        str(active_run),
+    )
+    finished_run = by_id.get("run-finished-test") or {}
+    check("runs: 已结束任务忽略残留 queued 项", finished_run.get("remaining") == 0, str(finished_run))
+    check("runs: 批量最新在前由 gallery 负责，列表计数不变", (by_id.get("run-order-test") or {}).get("image_count") == 4)
+
+    conn = sqlite3.connect(DB)
+    conn.execute("DELETE FROM runs WHERE id IN ('run-order-test','run-remaining-test','run-finished-test')")
+    conn.commit()
+    conn.close()
 
     status, data = jcall(f"{BASE}/workbench/api/favorites")
     check("favorites: 列表", status == 200 and isinstance(data.get("favorites"), list))

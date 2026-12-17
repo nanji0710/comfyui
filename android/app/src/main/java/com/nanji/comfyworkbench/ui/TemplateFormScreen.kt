@@ -238,11 +238,6 @@ internal fun TemplateFormScreen(
                 else -> spec.default ?: ""
             }
         }
-        val savedPrompt = restored?.prompt.orEmpty()
-        if (savedPrompt.isNotBlank()) {
-            val target = prompts.firstOrNull { values[it.key]?.toString().isNullOrBlank() }
-            if (target != null) values[target.key] = savedPrompt
-        }
     }
 
     LaunchedEffect(template.id) {
@@ -290,11 +285,10 @@ internal fun TemplateFormScreen(
             }
         }
         val info = first ?: return@LaunchedEffect
-        hydratePromptValues(info.params)
         checking = false
         val active = info.status == "queued" || info.status == "running"
         if (!active) {
-            // 已经完成/取消/失败：只清掉 activeRun 留在表单页，不再进入生成页
+            // 已经完成/取消/失败：只清掉 activeRun 留在表单页，不再进入生成页；也不要回填旧提示词
             WorkbenchStore.clearActiveRun(template.id)
             busy = false
             run = null
@@ -302,7 +296,8 @@ internal fun TemplateFormScreen(
             viewMode = FormView.Form
             return@LaunchedEffect
         }
-        // 确认任务仍在进行：恢复生成页并继续轮询
+        // 确认任务仍在进行：恢复生成页并继续轮询（只有进行中任务才把参数回填给后续调整/重试）
+        hydratePromptValues(info.params)
         run = info
         busy = true
         currentRunId = saved.runId

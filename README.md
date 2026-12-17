@@ -75,7 +75,7 @@ cd comfyui-workbench
 python selftest\run_all.py
 ```
 
-当前自检结果：**123 项全部通过**。
+当前自检结果：**128 项全部通过**。
 
 Android App 构建（release 签名包）：
 
