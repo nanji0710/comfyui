@@ -929,6 +929,29 @@ private fun LoginScreen(
                         placeholder = Settings.DEFAULT_FALLBACK.ifBlank { "https://xxx.ts.net" },
                         keyboardType = KeyboardType.Uri,
                     )
+                    LoginDivider()
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "服务器轮换自签证书后，需要重置证书信任再登录",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = GlassColors.InkFaint,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        MiniButton(
+                            label = "重置证书信任",
+                            color = GlassColors.InkSoft,
+                            background = GlassColors.Surface3,
+                            onClick = {
+                                settings.resetCertPins()
+                                Endpoints.resetVerification()
+                                status = "证书信任已重置，请重新登录"
+                            },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(14.dp))
                 GlassButton(

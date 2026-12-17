@@ -6992,10 +6992,10 @@ def _lan_tls_names() -> tuple[list[str], list[str]]:
                 continue
             try:
                 ipaddress.ip_address(text)
-                if text not in ips:
+                if _canonical_ip_text(text) not in {_canonical_ip_text(v) for v in ips}:
                     ips.append(text)
             except ValueError:
-                if text not in dns:
+                if text.lower() not in {v.lower() for v in dns}:
                     dns.append(text)
     return dns, ips
 
@@ -7078,8 +7078,21 @@ def _generate_lan_certificate(cert_path: str, key_path: str) -> None:
                 pass
 
 
+def _canonical_ip_text(value: str) -> str:
+    """把 IP 文本规范成可比较的形式（OpenSSL 会把 ::1 解码成 0:0:0:0:0:0:0:1）。"""
+    text = str(value or "").strip().strip("[]")
+    try:
+        return str(ipaddress.ip_address(text))
+    except ValueError:
+        return text.lower()
+
+
 def _lan_certificate_needs_rotation(cert_path: str, key_path: str) -> bool:
-    """证书缺失、临近过期（30 天内）或 SAN 已不覆盖当前 LAN/Tailscale 地址时需要重签。"""
+    """证书缺失、临近过期（30 天内）或 SAN 已不覆盖当前 LAN/Tailscale 地址时需要重签。
+
+    注意：同一地址在证书 SAN 里的文本形式可能不同（IPv6 压缩/展开），必须先规范化再比较，
+    否则每次启动都会误判 SAN 缺失并重签，导致已固定证书的客户端全部连不上。
+    """
     if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
         return True
     try:
@@ -7090,14 +7103,14 @@ def _lan_certificate_needs_rotation(cert_path: str, key_path: str) -> bool:
         san = info.get("subjectAltName") or ()
         have_dns = {str(value).lower() for kind, value in san if str(kind).lower() == "dns"}
         have_ip = {
-            str(value).lower()
+            _canonical_ip_text(value)
             for kind, value in san
             if str(kind).lower() in ("ip address", "ip")
         }
         dns, ips = _lan_tls_names()
         if any(item.lower() not in have_dns for item in dns):
             return True
-        if any(item.lower() not in have_ip for item in ips):
+        if any(_canonical_ip_text(item) not in have_ip for item in ips):
             return True
         return False
     except Exception:  # noqa: BLE001 - 解析失败按需要重签处理
@@ -7108,6 +7121,7 @@ def _lan_ssl_context() -> ssl.SSLContext | None:
     cert_path, key_path = _lan_tls_paths()
     if _lan_certificate_needs_rotation(cert_path, key_path):
         try:
+            LOGGER.info("workbench: LAN TLS 证书缺失/过期或 SAN 变化，重新生成证书")
             _generate_lan_certificate(cert_path, key_path)
         except Exception:  # noqa: BLE001
             LOGGER.exception("workbench: 生成/轮换 LAN TLS 证书失败，拒绝启动明文 LAN 入口")

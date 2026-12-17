@@ -941,6 +941,23 @@ def main():
     _xhh_spec = importlib.util.spec_from_file_location("wb_xhh_guard", os.path.join(HERE, "..", "xhh.py"))
     _xhh = importlib.util.module_from_spec(_xhh_spec)
     _xhh_spec.loader.exec_module(_xhh)
+    # 证书轮换判断：SAN 中 IPv6 可能被解码成展开形式（0:0:0:0:0:0:0:1），不能误判为缺失并重签
+    try:
+        import ssl as _ssl
+
+        _info = _ssl._ssl._test_decode_cert(os.path.join(HOME, "user", "workbench", "lan-cert.pem"))
+        _san = _info.get("subjectAltName") or ()
+        _have_ip = {str(v).lower() for k, v in _san if str(k).lower() in ("ip address", "ip")}
+        _canon = lambda v: str(__import__("ipaddress").ip_address(str(v).strip("[]")))
+        _have_canon = {_canon(v) for v in _have_ip}
+        check(
+            "tls: SAN IPv6 规范化后覆盖 ::1",
+            "::1" in _have_canon,
+            str(_have_canon),
+        )
+    except Exception as _exc:  # noqa: BLE001
+        check("tls: SAN IPv6 规范化后覆盖 ::1", False, str(_exc))
+
     check(
         "xhh: 放行小黑盒及静态 CDN 资源",
         _xhh._allowed_xhh_url("https://www.xiaoheihe.cn/app/bbs/link/abc")
