@@ -90,6 +90,17 @@ android/build/ComfyWorkbench-1.0.0.apk
 android/build/ComfyWorkbench-latest.apk
 ```
 
+### 自动发布（GitHub Actions）
+
+推送到 `main` 后会自动完成：
+
+- 递增版本号和 `versionCode`
+- 更新 `version.json` 与本文件的版本日志
+- 构建并校验签名的 Release APK
+- 提交版本变更、打 Tag、发布 GitHub Release 并上传 APK
+
+手机 App 打开「我的 → 检查更新」即可检查新版本、查看更新说明并下载安装。
+
 ## 版本日志
 
 ### 1.0.0（2026-12-17）
