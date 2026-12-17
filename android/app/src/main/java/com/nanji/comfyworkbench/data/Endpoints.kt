@@ -32,11 +32,12 @@ import javax.net.ssl.HttpsURLConnection
  */
 object Endpoints {
 
-    private const val PROBE_TIMEOUT_MS = 2500
+    /** Tailscale 可能走 DERP 中转（单程 300~1200ms），探测要给足 TCP+TLS 握手时间 */
+    private const val PROBE_TIMEOUT_MS = 8000
+    /** 局域网直连应当很快，超时短一点，避免家里网络异常时拖慢整体选路 */
+    private const val LAN_TIMEOUT_MS = 2500
     /** 公网兜底要过 Tailscale ingress，给更长的探测时间 */
     private const val FALLBACK_TIMEOUT_MS = 8000
-    /** 主线路超过这个耗时就算「很慢」，如果兜底明显更快就切过去 */
-    private const val SLOW_PRIMARY_MS = 2500L
 
     @Volatile
     var activeLatencyMs: Long = -1
@@ -319,6 +320,7 @@ object Endpoints {
         return mutex.withLock {
             val lanPermitted = LocalNetworkPermission.isGranted(context)
             lanPermissionDenied = !lanPermitted
+            val onWifi = isOnWifi(context)
             val fallback = norm(settings.fallbackUrl)
             val primaryBase = norm(settings.baseUrl)
             val hasSession = settings.sessionToken.isNotBlank()
@@ -346,7 +348,7 @@ object Endpoints {
                 settings.setDiscoveredLanUrl("")
                 lanUrl = ""
             }
-            if (autoRoute && lanUrl.isBlank() && hasSession) {
+            if (autoRoute && onWifi && lanUrl.isBlank() && hasSession) {
                 discoverLanUrl(settings)?.let {
                     settings.setDiscoveredLanUrl(it)
                     lanUrl = norm(it)
@@ -356,25 +358,30 @@ object Endpoints {
             suspend fun probeAll(includeFallback: Boolean): List<ProbeResult> {
                 val urls = buildList {
                     if (primaryBase.isNotBlank() && UrlPolicy.isHttps(primaryBase)) add(primaryBase)
-                    if (autoRoute && lanUrl.isNotBlank() && UrlPolicy.isHttps(lanUrl)) add(lanUrl)
+                    if (autoRoute && onWifi && lanUrl.isNotBlank() && UrlPolicy.isHttps(lanUrl)) add(lanUrl)
                     if (includeFallback && fallback.isNotBlank() && UrlPolicy.isHttps(fallback)) add(fallback)
                 }.distinct()
                 return coroutineScope {
                     urls.map { url ->
                         async {
-                            probe(url, settings, if (url == fallback) FALLBACK_TIMEOUT_MS else PROBE_TIMEOUT_MS)
+                            val timeout = when (url) {
+                                lanUrl -> LAN_TIMEOUT_MS
+                                fallback -> FALLBACK_TIMEOUT_MS
+                                else -> PROBE_TIMEOUT_MS
+                            }
+                            probe(url, settings, timeout)
                         }
                     }.map { it.await() }
                 }
             }
 
             var results = probeAll(includeFallback = settings.routeMode == "fallback")
-            var lanResult = if (autoRoute && lanUrl.isNotBlank()) results.firstOrNull { it.url == lanUrl } else null
+            var lanResult = if (autoRoute && onWifi && lanUrl.isNotBlank()) results.firstOrNull { it.url == lanUrl } else null
 
-            if (autoRoute && lanResult?.probe == null && lanUrl.isNotBlank() && hasSession) {
+            if (autoRoute && onWifi && lanResult?.probe == null && lanUrl.isNotBlank() && hasSession) {
                 val alt = discoverLanUrl(settings)?.let { norm(it) }
                 if (!alt.isNullOrBlank() && alt != lanUrl) {
-                    val altResult = probe(alt, settings, PROBE_TIMEOUT_MS)
+                    val altResult = probe(alt, settings, LAN_TIMEOUT_MS)
                     if (altResult.probe != null) {
                         settings.setDiscoveredLanUrl(alt)
                         lanUrl = alt
@@ -390,13 +397,14 @@ object Endpoints {
                 val probe = result.probe
                 if (probe != null && probe.serverId != pinnedId) result.copy(probe = null) else result
             }
-            lanResult = if (autoRoute && lanUrl.isNotBlank()) results.firstOrNull { it.url == lanUrl } else null
+            lanResult = if (autoRoute && onWifi && lanUrl.isNotBlank()) results.firstOrNull { it.url == lanUrl } else null
 
             val primaryProbeNow = results.firstOrNull { it.url == primaryBase }?.probe
             val primaryDown = primaryProbeNow == null
-            val primarySlow = primaryProbeNow != null && primaryProbeNow.latency > SLOW_PRIMARY_MS
-            val lanUsable = autoRoute && lanResult?.probe != null
-            val needFallback = settings.routeMode == "fallback" || primaryDown || primarySlow
+            val lanUsable = autoRoute && onWifi && lanResult?.probe != null
+            // 规则：家里（同一 Wi-Fi）走局域网；室外走 Tailscale；Tailscale 完全不可达时才用公网兜底。
+            // 不再因为 Tailscale 较慢就切公网（DERP 中转 300~1200ms 属于正常范围）。
+            val needFallback = settings.routeMode == "fallback" || primaryDown
             if (needFallback && !lanUsable && fallback.isNotBlank() && UrlPolicy.isHttps(fallback) &&
                 results.none { it.url == fallback }
             ) {
@@ -407,16 +415,16 @@ object Endpoints {
                 }
             }
 
-            if (autoRoute && lanResult != null && lanResult.probe == null &&
+            if (autoRoute && onWifi && lanResult != null && lanResult.probe == null &&
                 lanResult.code == 403 && lanResult.url.isNotBlank()
             ) {
                 pairLan(lanResult.url, settings)
                 lanPairPending = true
                 lanAuthRequired = false
-            } else if (autoRoute && lanResult?.probe != null) {
+            } else if (autoRoute && onWifi && lanResult?.probe != null) {
                 lanPairPending = false
                 lanAuthRequired = false
-            } else if (autoRoute && lanResult != null && lanResult.code == 401) {
+            } else if (autoRoute && onWifi && lanResult != null && lanResult.code == 401) {
                 lanAuthRequired = true
             } else {
                 lanPairPending = false
@@ -429,15 +437,8 @@ object Endpoints {
             val chosen: ProbeResult? = when {
                 !autoRoute && settings.routeMode != "fallback" -> primary?.takeIf { it.probe != null }
                 settings.routeMode == "fallback" && fb?.probe != null -> fb
-                autoRoute && lanResult?.probe != null -> lanResult
-                primary?.probe != null -> {
-                    val verySlow = primary.probe.latency > SLOW_PRIMARY_MS
-                    if (autoRoute && verySlow && fb?.probe != null && fb.probe.latency * 2 < primary.probe.latency) {
-                        fb
-                    } else {
-                        primary
-                    }
-                }
+                autoRoute && onWifi && lanResult?.probe != null -> lanResult
+                primary?.probe != null -> primary
                 fb?.probe != null -> fb
                 else -> null
             }
@@ -468,7 +469,11 @@ object Endpoints {
         ).filter { it.isNotBlank() && UrlPolicy.isHttps(it) }
             .distinct()
         for (base in candidates) {
-            val timeoutMs = if (base == fallback) FALLBACK_TIMEOUT_MS else PROBE_TIMEOUT_MS
+            val timeoutMs = when (base) {
+                fallback -> FALLBACK_TIMEOUT_MS
+                norm(settings.lanUrl) -> LAN_TIMEOUT_MS
+                else -> PROBE_TIMEOUT_MS
+            }
             val info = runCatching { fetchInfo(base, settings, pinnedId, timeoutMs) }.getOrNull() ?: continue
             val reportedId = info.optString("server_id").trim()
             if (reportedId.isBlank() || reportedId != pinnedId) continue
@@ -534,7 +539,7 @@ object Endpoints {
         if (!UrlPolicy.isHttps(target) || !isVerifiedTarget(target, settings)) return
         runCatching {
             val conn = connect(
-                target, "/workbench/api/pair", "POST", "{}", settings, PROBE_TIMEOUT_MS,
+                target, "/workbench/api/pair", "POST", "{}", settings, LAN_TIMEOUT_MS,
                 withCredentials = true,
             )
             try {
