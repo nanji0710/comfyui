@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.3",
-  "versionCode": 83,
+  "versionName": "1.0.4",
+  "versionCode": 84,
   "updateDate": "2026-12-17",
-  "updateLog": "v1.0.3 更新\n- 任务剩余张数实时显示、作品新图优先排序与首页多任务滑动",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.3/ComfyWorkbench-1.0.3.apk"
+  "updateLog": "v1.0.4 更新\n- 首页实况支持多任务左右循环滑动，1-2-1-2 无缝切换\n- 正向与反向提示词新增独立抽卡，每次点击随机换一条\n- 首页实况与任务列表区分正在生成和排队，文案更清晰\n- 创作页移除开始创作旁小刷新，保留全局刷新按钮\n- 自动发版更新日志改为分点输出，每点说明更详细",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.4/ComfyWorkbench-1.0.4.apk"
 }
