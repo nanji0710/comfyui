@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.1",
-  "versionCode": 81,
+  "versionName": "1.0.2",
+  "versionCode": 82,
   "updateDate": "2026-12-17",
-  "updateLog": "v1.0.1 更新\n- App 新增检查更新、下载安装与历史更新日志\n- 新增 GitHub Actions 自动发版流程：自动递增版本号、更新日志并发布 Release",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.1/ComfyWorkbench-1.0.1.apk"
+  "updateLog": "v1.0.2 更新\n- 完善公开文档与 Gradle 启动脚本，确保全新克隆按说明配置即可构建",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.2/ComfyWorkbench-1.0.2.apk"
 }
