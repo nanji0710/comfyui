@@ -172,7 +172,7 @@
 |---|---|---|---|---|---|---|
 | 8189 局域网 | — | 未登录打开 `/workbench` | 登录页 401 | 登录页「工作台 · 登录」，表单 POST `/workbench/_auth`；`GET /workbench` **401** | 401 Document；manifest 也 401（登录前） | P3（manifest 401） |
 | 8189 局域网 | — | 未登录打开 `/workbench/admin` | 登录页，不出现管理页 | 登录页「请先登录」；无管理卡片 | `GET /workbench/admin` **401** | — |
-| 8189 局域网 | 登录 | admin / <redacted> | 登录成功进工作台 | 302→`/workbench` 200；4 张模板；底部「⚙️ 管理」可见（管理员） | `POST /workbench/_auth` 302；随后 GET 200 | — |
+| 8189 局域网 | 登录 | admin / <已脱敏> | 登录成功进工作台 | 302→`/workbench` 200；4 张模板；底部「⚙️ 管理」可见（管理员） | `POST /workbench/_auth` 302；随后 GET 200 | — |
 | 8189 局域网 | 管理入口 | 管理员打开 `/workbench/admin` | 正常管理页 | 200；13 个 `section.card`（2 个废弃卡隐藏）；账号 1 行、提示词 2 行、模板 4 行 | 首页请求 200 | — |
 | 8189 局域网 | 退出 | 点无（POST `/api/logout`） | 回到登录页 | `POST /api/logout` 200；再访问 `/workbench` 401，页面「请先登录」 | 200 → 401 | — |
 | 8490（沙箱 LAN） | — | 未登录打开 `/workbench` | 登录页 | 登录页 401 | 401 Document | — |

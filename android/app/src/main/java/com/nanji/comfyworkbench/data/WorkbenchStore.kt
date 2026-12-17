@@ -11,7 +11,12 @@ import org.json.JSONObject
  * 正在轮询的生成任务（按模板 id 记一条）。
  * App 被杀掉 / 切走页面后，重新进入同一个模板时用它恢复轮询、继续显示进度。
  */
-data class ActiveRun(val runId: String, val templateId: String, val startedAt: Long)
+data class ActiveRun(
+    val runId: String,
+    val templateId: String,
+    val startedAt: Long,
+    val prompt: String = "",
+)
 
 /**
  * 进程内 + 磁盘缓存（0.9.1 内存版 / 0.9.2 加磁盘持久化）。
@@ -39,8 +44,16 @@ object WorkbenchStore {
     private const val KEY_SERVER = "server"
     private var prefs: SharedPreferences? = null
 
-    /** 当前缓存对应的服务器；每次落盘都写回去，避免 clear() 后下次启动又误判“换服务器”再清一次。 */
+    /** 当前缓存对应的服务器 + 账号；每次落盘都写回去，避免 clear() 后下次启动又误判“换服务器”再清一次。 */
     private var server: String? = null
+
+    /**
+     * 账号/服务器世代号：clear() 时递增。所有异步请求在发起前记录它，
+     * 回来时若世代已变化就丢弃结果，避免旧账号的在途响应回填到新账号缓存。
+     */
+    @Volatile
+    var epoch: Long = 0L
+        private set
 
     var templates: List<TemplateInfo>? = null
         private set
@@ -113,9 +126,11 @@ object WorkbenchStore {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = sp
         this.server = server
-        // 服务器变了（换电脑 / 换地址）就丢弃旧缓存，避免串台
+        // 服务器或账号变了就丢弃旧缓存，避免串台
         if (sp.getString(KEY_SERVER, null) != server) {
             sp.edit().clear().putString(KEY_SERVER, server).apply()
+            resetMemory()
+            epoch += 1
             return
         }
         runCatching {
@@ -131,6 +146,8 @@ object WorkbenchStore {
                     admin = obj.optBoolean("admin"),
                     remaining = if (obj.isNull("remaining")) null else obj.optInt("remaining"),
                     expired = obj.optBoolean("expired"),
+                    accountRole = obj.optString("account_role").takeIf { it.isNotBlank() },
+                    accountUsername = obj.optString("account_username").takeIf { it.isNotBlank() },
                 )
                 meAt = obj.optLong("at")
             }
@@ -166,6 +183,7 @@ object WorkbenchStore {
                                         runId = runId,
                                         templateId = o.optString("template_id", templateId),
                                         startedAt = o.optLong("started_at"),
+                                        prompt = o.optString("prompt"),
                                     ),
                                 )
                             }
@@ -247,8 +265,13 @@ object WorkbenchStore {
     fun activeRun(templateId: String): ActiveRun? = activeRuns[templateId]
 
     /** 提交成功后立刻落盘：页面被销毁 / App 被杀，重新进模板还能接着轮询。 */
-    fun saveActiveRun(runId: String, templateId: String, startedAt: Long = System.currentTimeMillis()) {
-        activeRuns = activeRuns + (templateId to ActiveRun(runId, templateId, startedAt))
+    fun saveActiveRun(
+        runId: String,
+        templateId: String,
+        startedAt: Long = System.currentTimeMillis(),
+        prompt: String = "",
+    ) {
+        activeRuns = activeRuns + (templateId to ActiveRun(runId, templateId, startedAt, prompt))
         persistActiveRuns()
     }
 
@@ -265,6 +288,7 @@ object WorkbenchStore {
                     put("run_id", run.runId)
                     put("template_id", run.templateId)
                     put("started_at", run.startedAt)
+                    put("prompt", run.prompt)
                 })
             }
         })
@@ -278,6 +302,8 @@ object WorkbenchStore {
             put("admin", value.admin)
             put("remaining", value.remaining ?: JSONObject.NULL)
             put("expired", value.expired)
+            put("account_role", value.accountRole ?: "")
+            put("account_username", value.accountUsername ?: "")
         })
     }
 
@@ -298,7 +324,7 @@ object WorkbenchStore {
         adminAt = System.currentTimeMillis()
     }
 
-    fun clear() {
+    private fun resetMemory() {
         templates = null
         templatesAdmin = false
         templatesAt = 0
@@ -320,6 +346,12 @@ object WorkbenchStore {
         adminRuns = null
         remote = null
         adminAt = 0
+        status = null
+    }
+
+    fun clear() {
+        epoch += 1
+        resetMemory()
         // 保留当前服务器标记：缓存可以清空，但不该让下次启动误以为“换过服务器”
         prefs?.edit()?.clear()?.putString(KEY_SERVER, server)?.apply()
     }
@@ -442,7 +474,10 @@ object WorkbenchStore {
                 put("created_at", r.createdAt)
                 put("duration", r.duration ?: JSONObject.NULL)
                 put("image_count", r.imageCount)
+                put("batch", r.batch)
                 put("error", r.error ?: JSONObject.NULL)
+                put("addr", r.addr)
+                put("token", r.token)
             })
         }
     }
@@ -456,7 +491,10 @@ object WorkbenchStore {
             createdAt = o.optDouble("created_at", 0.0),
             duration = if (o.isNull("duration")) null else o.optDouble("duration"),
             imageCount = o.optInt("image_count"),
+            batch = o.optInt("batch", 0),
             error = if (o.isNull("error")) null else o.optString("error"),
+            addr = o.optString("addr"),
+            token = o.optString("token"),
         )
     }
 
@@ -477,6 +515,7 @@ object WorkbenchStore {
                     put("options", JSONArray(p.options))
                     put("multiline", p.multiline)
                     put("integer", p.integer)
+                    put("random", p.random)
                 })
             }
         })

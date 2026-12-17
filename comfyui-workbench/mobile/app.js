@@ -310,6 +310,120 @@ async function compressImage(file, maxSide = 1280, quality = 0.92) {
   }
 }
 
+async function uploadReferenceFile(param, fieldId, file) {
+  const hint = document.getElementById(`${fieldId}-hint`);
+  if (hint) hint.textContent = "处理中…";
+  const prepared = await compressImage(file);
+  if (hint) {
+    hint.textContent =
+      prepared === file ? "上传中…" : `已压缩 ${fileSizeLabel(prepared.size)}，上传中…`;
+  }
+  const form = new FormData();
+  form.append("image", prepared);
+  form.append("type", "input");
+  const response = await fetch("/workbench/api/upload", { method: "POST", body: form });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.name) throw new Error(data.error || "上传失败");
+  state.values[param.key] = data.name;
+  if (hint) hint.textContent = data.name;
+  const thumb = document.getElementById(`${fieldId}-thumb`);
+  if (thumb) {
+    thumb.src = `${imageUrl({ filename: data.name, type: "input" }, 160)}&t=${Date.now()}`;
+    thumb.style.display = "";
+  }
+  return data.name;
+}
+
+function closeReferenceGallery() {
+  const modal = document.getElementById("ref-gallery-modal");
+  if (modal) modal.remove();
+}
+
+async function openReferenceGallery(param, fieldId) {
+  closeReferenceGallery();
+  const modal = document.createElement("div");
+  modal.id = "ref-gallery-modal";
+  modal.className = "lib-modal";
+  modal.innerHTML = `
+    <div class="lib-panel">
+      <div class="lib-head">
+        <h2>从作品选择</h2>
+        <button class="mini-btn" type="button" data-ref-close aria-label="关闭">✕</button>
+      </div>
+      <div class="ref-gallery-err" id="ref-gallery-err" hidden></div>
+      <div class="ref-gallery-list" id="ref-gallery-list"><div class="lib-empty">加载中…</div></div>
+    </div>`;
+  document.body.appendChild(modal);
+
+  const list = modal.querySelector("#ref-gallery-list");
+  const errEl = modal.querySelector("#ref-gallery-err");
+  let items = [];
+  let busy = false;
+
+  try {
+    const data = await request("/workbench/api/gallery?limit=120");
+    const seen = new Set();
+    for (const run of data.runs || []) {
+      for (const image of run.images || []) {
+        const key = imageKey(image);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        items.push({ image, run });
+      }
+    }
+    if (!items.length) {
+      list.innerHTML = '<div class="lib-empty">还没有作品<br />先去生成一张图</div>';
+    } else {
+      list.classList.add("ref-gallery-grid");
+      list.innerHTML = items
+        .map(
+          (item, index) =>
+            `<button class="ref-gallery-item" type="button" data-ref-pick="${index}" aria-label="选择作品 ${escapeHtml(item.image.filename || "")}"><img src="${imageUrl(item.image, 360)}" loading="lazy" alt="" /></button>`,
+        )
+        .join("");
+    }
+  } catch (error) {
+    list.innerHTML = "";
+    errEl.hidden = false;
+    errEl.textContent = `读取作品失败：${error.message}`;
+  }
+
+  modal.addEventListener("click", async (event) => {
+    if (event.target === modal || event.target.closest("[data-ref-close]")) {
+      if (!busy) closeReferenceGallery();
+      return;
+    }
+    const pick = event.target.closest("[data-ref-pick]");
+    if (!pick || busy) return;
+    const item = items[Number(pick.dataset.refPick)];
+    if (!item) return;
+    busy = true;
+    errEl.hidden = true;
+    list.querySelectorAll("button").forEach((node) => {
+      node.disabled = true;
+    });
+    pick.classList.add("busy");
+    try {
+      const response = await fetch(imageUrl(item.image));
+      if (!response.ok) throw new Error(`读取图片失败（HTTP ${response.status}）`);
+      const blob = await response.blob();
+      const filename = item.image.filename || `ref_${Date.now()}.png`;
+      const file = new File([blob], filename, { type: blob.type || "image/png" });
+      await uploadReferenceFile(param, fieldId, file);
+      closeReferenceGallery();
+      toast("已设为参考图");
+    } catch (error) {
+      errEl.hidden = false;
+      errEl.textContent = `设置参考图失败：${error.message}`;
+      busy = false;
+      list.querySelectorAll("button").forEach((node) => {
+        node.disabled = false;
+      });
+      pick.classList.remove("busy");
+    }
+  });
+}
+
 function downloadUrl(image, name) {
   const params = new URLSearchParams({
     filename: image.filename,
@@ -1311,6 +1425,7 @@ async function showSettings() {
   }
   const account = me.account || null;
   const admin = me.admin === true;
+  // 权限只看账号角色，与公网/局域网/Tailscale 线路无关。
   const who = account
     ? `${escapeHtml(account.username)} · ${admin ? "管理员" : "普通账号"}`
     : "未登录";
@@ -1382,9 +1497,19 @@ function fieldMarkup(param, index) {
   }
 
   if (param.type === "number") {
-    const min = param.min ?? "";
-    const max = param.max ?? "";
-    const step = param.step ?? (param.integer ? 1 : "any");
+    const numberAttr = (raw, fallback = "") => {
+      if (raw === null || raw === undefined || raw === "") return fallback;
+      const num = Number(raw);
+      return Number.isFinite(num) ? String(num) : fallback;
+    };
+    const min = escapeHtml(numberAttr(param.min, ""));
+    const max = escapeHtml(numberAttr(param.max, ""));
+    const rawStep = param.step ?? (param.integer ? 1 : "any");
+    const step = escapeHtml(
+      String(rawStep).trim().toLowerCase() === "any"
+        ? "any"
+        : numberAttr(rawStep, param.integer ? "1" : "any"),
+    );
     if (param.random) {
       // 种子锁定后仍然保留「每次随机」，否则每次都是同一张图
       return `
@@ -1451,6 +1576,7 @@ function fieldMarkup(param, index) {
         <label><span>${label}</span><span class="value" id="${id}-hint">${value ? "已上传" : "未选择"}</span></label>
         <div class="file-row">
           <input id="${id}" type="file" accept="image/*" data-key="${escapeHtml(param.key)}" />
+          <button class="mini-btn ref-gallery-btn" type="button" data-ref-gallery="${index}">从作品选择</button>
           <img id="${id}-thumb" class="thumb" alt="" ${value ? `src="${imageUrl({ filename: value, type: "input" }, 160)}"` : 'style="display:none"'} />
         </div>
       </div>`;
@@ -1684,31 +1810,17 @@ function bindFields(params) {
       el.addEventListener("change", async () => {
         const file = el.files?.[0];
         if (!file) return;
-        const hint = document.getElementById(`${id}-hint`);
-        if (hint) hint.textContent = "处理中…";
         try {
-          const prepared = await compressImage(file);
-          if (hint) {
-            hint.textContent =
-              prepared === file ? "上传中…" : `已压缩 ${fileSizeLabel(prepared.size)}，上传中…`;
-          }
-          const form = new FormData();
-          form.append("image", prepared);
-          form.append("type", "input");
-          const response = await fetch("/workbench/api/upload", { method: "POST", body: form });
-          const data = await response.json();
-          if (!response.ok || !data.name) throw new Error(data.error || "上传失败");
-          state.values[param.key] = data.name;
-          if (hint) hint.textContent = data.name;
-          const thumb = document.getElementById(`${id}-thumb`);
-          if (thumb) {
-            thumb.src = `${imageUrl({ filename: data.name, type: "input" }, 160)}&t=${Date.now()}`;
-            thumb.style.display = "";
-          }
+          await uploadReferenceFile(param, id, file);
         } catch (error) {
+          const hint = document.getElementById(`${id}-hint`);
           if (hint) hint.textContent = `失败：${error.message}`;
         }
       });
+      const galleryButton = document.querySelector(`[data-ref-gallery="${index}"]`);
+      if (galleryButton) {
+        galleryButton.addEventListener("click", () => openReferenceGallery(param, id));
+      }
       return;
     }
 

@@ -1,23 +1,32 @@
 """comfyui-workbench 后端回归（配合 selftest/run.py 或 selftest/run_all.py 使用）。
 
 覆盖：健康检查、状态缓存、运行归属、收藏归属、配置白名单、磁盘统计/清理、
-日志尾部、备份往返、口令门限流、跨站拦截、公网入口降权、提示词库（正/反向、
+日志尾部、备份往返、口令门限流、跨站拦截、公网入口按账户角色判权限、提示词库（正/反向、
 共享、按 owner 的改删权限、旧客户端默认正向）、会话管理（踢下线 / 全部下线、
 受影响的会话立刻 401）、数据库索引。
 """
+import base64
+import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import ssl
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 TOKEN = os.environ.get("WB_TEST_TOKEN", "selftest-token")
 PORT = os.environ.get("WB_TEST_PORT", "8199")
 BASE = f"http://127.0.0.1:{PORT}"
-LAN = "http://127.0.0.1:8190"
+LAN = "https://127.0.0.1:8190"
 PUB = "http://127.0.0.1:8191"
+ADMIN_PASSWORD = ""
+LOCAL_SESSION = ""
+LOCAL_ADMIN_USER = "localadmin"
+LOCAL_ADMIN_PASSWORD = "local-selftest-pw"
+SSL_CONTEXT = ssl._create_unverified_context()
 
 
 def _lan_ip():
@@ -31,7 +40,7 @@ def _lan_ip():
         sock.close()
 
 
-EXT = f"http://{_lan_ip()}:8190"
+EXT = f"https://{_lan_ip()}:8190"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.environ.get("WB_TEST_HOME") or os.path.join(HERE, ".sandbox")
@@ -42,22 +51,35 @@ passed = []
 failed = []
 
 
+def _urlopen(request, timeout):
+    if request.full_url.startswith("https://"):
+        return urllib.request.urlopen(request, timeout=timeout, context=SSL_CONTEXT)
+    return urllib.request.urlopen(request, timeout=timeout)
+
+
 def check(name, condition, detail=""):
     (passed if condition else failed).append(name)
     print(("PASS " if condition else "FAIL ") + name + (f"  [{detail}]" if detail and not condition else ""))
 
 
-def call(url, method="GET", body=None, headers=None, origin=None):
+def call(url, method="GET", body=None, headers=None, origin=None, local_auth=True):
     hdrs = dict(headers or {})
     if origin:
         hdrs["Origin"] = origin
+    if (
+        local_auth
+        and LOCAL_SESSION
+        and url.startswith(BASE)
+        and not any(key.lower() == "cookie" for key in hdrs)
+    ):
+        hdrs["Cookie"] = f"wb_session={LOCAL_SESSION}"
     payload = None
     if body is not None:
         payload = json.dumps(body).encode()
         hdrs["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=payload, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=15) as response:
+        with _urlopen(request, 15) as response:
             return response.status, response.read()
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read()
@@ -71,15 +93,22 @@ def jcall(*args, **kwargs):
         return status, {"raw": raw[:200]}
 
 
-def call_full(url, method="GET", body=None, headers=None):
+def call_full(url, method="GET", body=None, headers=None, local_auth=True):
     hdrs = dict(headers or {})
+    if (
+        local_auth
+        and LOCAL_SESSION
+        and url.startswith(BASE)
+        and not any(key.lower() == "cookie" for key in hdrs)
+    ):
+        hdrs["Cookie"] = f"wb_session={LOCAL_SESSION}"
     payload = None
     if body is not None:
         payload = json.dumps(body).encode()
         hdrs["Content-Type"] = "application/json"
     request = urllib.request.Request(url, data=payload, headers=hdrs, method=method)
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with _urlopen(request, 20) as response:
             return response.status, response.read(), dict(response.headers)
     except urllib.error.HTTPError as exc:
         return exc.code, exc.read(), dict(exc.headers)
@@ -106,9 +135,12 @@ def seed():
                     pass
     os.makedirs(os.path.join(OUT, "image", "2026-12-08"), exist_ok=True)
     os.makedirs(os.path.join(OUT, "image", "2026-12-09"), exist_ok=True)
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
     for day, name in (("2026-12-08", "a.png"), ("2026-12-09", "b.png")):
         with open(os.path.join(OUT, "image", day, name), "wb") as handle:
-            handle.write(b"\x89PNG\r\n\x1a\n" + b"0" * 2048)
+            handle.write(tiny_png if name == "b.png" else b"\x89PNG\r\n\x1a\n" + b"0" * 2048)
     with open(os.path.join(HOME, "user", "comfyui.log"), "w", encoding="utf-8") as handle:
         for index in range(300):
             handle.write(f"line {index}\n")
@@ -153,20 +185,80 @@ def seed():
         (now,),
     )
     conn.execute("DELETE FROM favorites")
+    # 本机直连测试专用的管理员账号：本机 8188 也必须先登录账号，不再有免登录超管
+    local_salt = b"local-selftest-salt"
+    local_digest = hashlib.pbkdf2_hmac(
+        "sha256", LOCAL_ADMIN_PASSWORD.encode("utf-8"), local_salt, 120_000
+    )
+    local_hash = "pbkdf2_sha256$120000${}${}".format(
+        base64.b64encode(local_salt).decode("ascii"),
+        base64.b64encode(local_digest).decode("ascii"),
+    )
+    conn.execute(
+        "INSERT OR REPLACE INTO accounts(id, username, password_hash, role, templates, created_at,"
+        " disabled, password_source, password_is_initial) VALUES(?,?,?,?,NULL,?,0,'generated',0)",
+        ("localadmin001", LOCAL_ADMIN_USER, local_hash, "admin", now),
+    )
+    conn.execute("DELETE FROM sessions WHERE account_id='localadmin001'")
     conn.commit()
     conn.close()
 
 
 def main():
+    global ADMIN_PASSWORD, LOCAL_SESSION
     seed()
+    pw_file = os.path.join(HOME, "user", "workbench", "admin-initial-password.txt")
+    try:
+        with open(pw_file, encoding="utf-8") as handle:
+            ADMIN_PASSWORD = handle.read().strip()
+    except OSError:
+        ADMIN_PASSWORD = TOKEN
 
     status, data = jcall(f"{BASE}/workbench/api/health")
     check("health", status == 200 and data.get("ok"))
+    check("health: 返回 server_id", bool((data or {}).get("server_id")), str(data))
+    check("account: 初始管理员密码不是配置 token", bool(ADMIN_PASSWORD) and ADMIN_PASSWORD != TOKEN)
+    status, data = jcall(
+        f"{BASE}/workbench/api/login",
+        "POST",
+        {"username": LOCAL_ADMIN_USER, "password": LOCAL_ADMIN_PASSWORD},
+        headers={"X-Forwarded-For": "203.0.113.9"},
+        local_auth=False,
+    )
+    check("https: 非本机直连的明文 HTTP 登录被拒绝", status == 403, str(status))
+    status_anon, data_anon = jcall(f"{BASE}/workbench/api/status", local_auth=False)
+    check(
+        "gate: 本机直连未登录也被要求账号会话",
+        status_anon == 401,
+        f"{status_anon} {data_anon}",
+    )
+    status, raw, headers = call_full(
+        f"{BASE}/workbench/api/login",
+        "POST",
+        {"username": LOCAL_ADMIN_USER, "password": LOCAL_ADMIN_PASSWORD},
+        local_auth=False,
+    )
+    LOCAL_SESSION = session_of(headers)
+    check(
+        "account: 本机直连 HTTP 账号登录成功",
+        status == 200 and bool(LOCAL_SESSION),
+        f"{status} {raw[:80]}",
+    )
 
     status, data = jcall(f"{BASE}/workbench/api/status")
     check("status: load/queue/system", status == 200 and {"load", "queue", "system"} <= set(data))
     check("status: 队列来自桩", data.get("queue") == {"running": 0, "pending": 0}, str(data.get("queue")))
     check("status: GPU 负载有值", (data.get("load") or {}).get("gpu", {}).get("util") is not None)
+    status_proxy, data_proxy = jcall(
+        f"{BASE}/workbench/api/status",
+        headers={"X-Forwarded-For": "203.0.113.9"},
+        local_auth=False,
+    )
+    check(
+        "gate: 带转发头且无会话的本机请求被拒",
+        status_proxy in (401, 403),
+        f"{status_proxy} {data_proxy}",
+    )
     started = time.time()
     jcall(f"{BASE}/workbench/api/status")
     second = time.time() - started
@@ -174,6 +266,7 @@ def main():
 
     status, data = jcall(f"{BASE}/workbench/api/info")
     check("info", status == 200 and data.get("ok"))
+    check("info: 返回 https LAN 方案与 server_id", data.get("lan_scheme") == "https" and bool(data.get("server_id")))
 
     status, data = jcall(f"{BASE}/workbench/api/runs")
     runs = data.get("runs") or []
@@ -332,11 +425,12 @@ def main():
     check("fixed: 显式种子保持不变", seeds == [777], str(seeds))
 
     # ---- 账户体系（走 8190 门口，才会真正过闸门） ----
+    initial_admin_password = ADMIN_PASSWORD
     status, raw, headers = call_full(
-        f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN}
+        f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": initial_admin_password}
     )
     admin_session = session_of(headers)
-    check("account: 管理员登录", status == 200 and bool(admin_session), f"{status} {raw[:80]}")
+    check("account: 管理员初始密码首次登录", status == 200 and bool(admin_session), f"{status} {raw[:80]}")
     admin_h = {"Cookie": f"wb_session={admin_session}"}
 
     status, data = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
@@ -349,6 +443,31 @@ def main():
 
     status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
     check("account: 管理员能列账户", status == 200 and len(data.get("accounts") or []) >= 1)
+    admin_id = next(
+        (item.get("id") for item in data.get("accounts") or [] if item.get("username") == "admin"), ""
+    )
+
+    # 初始密码是一次性凭据：首次登录后立即失效，明文文件必须被清理。
+    status_old, _ = jcall(
+        f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": initial_admin_password}
+    )
+    check("account: 初始密码只能使用一次（再次登录 401）", status_old == 401, str(status_old))
+    check(
+        "account: 首次登录后删除明文初始密码文件",
+        not os.path.exists(os.path.join(HOME, "user", "workbench", "admin-initial-password.txt")),
+    )
+    new_admin_password = "selftest-admin-new-9876"
+    status, _ = jcall(
+        f"{EXT}/workbench/api/accounts/{admin_id}", "PATCH", {"password": new_admin_password}, headers=admin_h
+    )
+    check("account: 管理员设置新密码", status == 200, str(status))
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": new_admin_password}
+    )
+    admin_session = session_of(headers)
+    check("account: 新密码重新登录成功", status == 200 and bool(admin_session), f"{status} {raw[:80]}")
+    ADMIN_PASSWORD = new_admin_password
+    admin_h = {"Cookie": f"wb_session={admin_session}"}
 
     status, data = jcall(
         f"{EXT}/workbench/api/accounts",
@@ -413,6 +532,35 @@ def main():
     check("account: 别的账户看不到 alice 的图", all(row.get("id") != alice_run for row in data.get("runs") or []))
     status, data = jcall(f"{EXT}/workbench/api/runs/{alice_run}", headers=bob_h)
     check("account: 越权读别人的 run 403", status == 403, str(status))
+
+    # ---- 管理员降级为普通账号且未指定 templates：不能继续 NULL=全部模板 ----
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "demote1", "password": "demote123", "role": "admin"},
+        headers=admin_h,
+    )
+    demote_id = (data.get("account") or {}).get("id") or ""
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts/{demote_id}", "PATCH", {"role": "user"}, headers=admin_h
+    )
+    demote_account = data.get("account") or {}
+    check(
+        "account: 管理员降级未给模板时收紧为空集",
+        status == 200 and demote_id and demote_account.get("role") == "user" and demote_account.get("templates") == [],
+        f"{status} {demote_account}",
+    )
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "demote1", "password": "demote123"}
+    )
+    demote_h = {"Cookie": f"wb_session={session_of(headers)}"}
+    status, data = jcall(f"{EXT}/workbench/api/templates", headers=demote_h)
+    check(
+        "account: 降级后普通账号看不到未授权模板",
+        status == 200 and (data.get("templates") or []) == [],
+        f"{status} {data.get('templates')}",
+    )
+    jcall(f"{EXT}/workbench/api/accounts/{demote_id}", "DELETE", headers=admin_h)
 
     # ---- 提示词库：正/反向、共享、按 owner 的改删权限 ----
     with sqlite3.connect(DB) as conn:
@@ -524,10 +672,26 @@ def main():
     status, data = jcall(f"{EXT}/workbench/api/prompts", "POST", {"text": "老客户端存的词"}, headers=admin_h)
     legacy = data.get("prompt") or {}
     check(
-        "prompts: 旧客户端不带 kind 默认正向",
-        status in (200, 201) and legacy.get("kind") == "positive",
+        "prompts: 旧客户端不带 kind/shared 默认正向且不共享",
+        status in (200, 201) and legacy.get("kind") == "positive" and legacy.get("shared") is False,
         f"{status} {str(data)[:120]}",
     )
+
+    # 本机管理员创建的提示词 owner 落库为 NULL：普通账号不能拿空 owner 匹配并改写它。
+    status, data = jcall(f"{BASE}/workbench/api/prompts", "POST", {"text": "本机管理员私有提示词"})
+    local_prompt_id = (data.get("prompt") or {}).get("id") or ""
+    check(
+        "prompts: 本机管理员默认不共享且 owner 为空",
+        status in (200, 201) and bool(local_prompt_id) and (data.get("prompt") or {}).get("shared") is False,
+        f"{status} {str(data)[:120]}",
+    )
+    status, _ = jcall(
+        f"{EXT}/workbench/api/prompts/{local_prompt_id}",
+        "PATCH",
+        {"text": "越权修改"},
+        headers=alice_h,
+    )
+    check("prompts: 普通账号不能改本机管理员 NULL-owner 提示词", status == 403, str(status))
 
     status, data = jcall(
         f"{EXT}/workbench/api/prompts",
@@ -547,6 +711,54 @@ def main():
 
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
     check("account: 管理员能删账户", status == 200, str(status))
+
+    # ---- HTML 表单登录也必须把旧设备绑定到账号，账号撤销时才不会遗留 legacy 权限 ----
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "formuser", "password": "formpass1", "role": "user", "templates": []},
+        headers=admin_h,
+    )
+    form_account_id = (data.get("account") or {}).get("id") or ""
+    form_secret = "ab" * 16
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM devices WHERE id='formdev000000001'")
+        conn.execute(
+            "INSERT INTO devices(id,name,ua,status,created_at,approved_at,templates,secret,account_id)"
+            " VALUES('formdev000000001','form-device','', 'approved',?,?,'[]',?,NULL)",
+            (time.time(), time.time(), form_secret),
+        )
+        conn.commit()
+    form_body = urllib.parse.urlencode({"username": "formuser", "password": "formpass1"}).encode()
+    form_req = urllib.request.Request(
+        f"{EXT}/workbench/_auth",
+        data=form_body,
+        headers={
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cookie": f"wb_device={form_secret}",
+        },
+        method="POST",
+    )
+    form_status = 0
+    try:
+        with _urlopen(form_req, 15) as form_resp:
+            form_status = form_resp.status
+            form_resp.read()
+    except urllib.error.HTTPError as exc:
+        form_status = exc.code
+    with sqlite3.connect(DB) as conn:
+        linked = conn.execute(
+            "SELECT account_id FROM devices WHERE id='formdev000000001'"
+        ).fetchone()
+    check(
+        "form-login: HTML 表单登录绑定当前旧设备",
+        bool(form_account_id) and linked is not None and linked[0] == form_account_id,
+        f"{form_status} {linked}",
+    )
+    jcall(f"{EXT}/workbench/api/accounts/{form_account_id}", "DELETE", headers=admin_h)
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM devices WHERE id='formdev000000001'")
+        conn.commit()
 
     # ---- 会话管理：管理员踢下线 / 全部下线（App 每次冷启动都会新建会话，需要有地方清） ----
     status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
@@ -620,13 +832,13 @@ def main():
     jcall(f"{EXT}/workbench/api/accounts/{sess_id}", "DELETE", headers=admin_h)
 
     # 收尾：清掉失败计数，后面的口令限流用例才有干净状态
-    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD})
 
     # ---- 单设备登录 + 本人全部下线 ----
-    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD})
     first_session = session_of(headers)
     check("session: 第一次登录成功", status == 200 and bool(first_session))
-    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD})
     second_session = session_of(headers)
     check("session: 第二次登录成功", status == 200 and bool(second_session))
     status, _, _ = call_full(f"{EXT}/workbench/api/me", headers={"Cookie": f"wb_session={first_session}"})
@@ -646,6 +858,8 @@ def main():
     check("gate: 未登录访问接口 401", status == 401, str(status))
     status, raw, _ = call_full(f"{EXT}/workbench")
     check("gate: 未登录打开页面给登录表单", status == 401 and b"username" in raw, str(status))
+    status, _ = jcall(f"{EXT}/workbench/api/templates", headers={"X-Workbench-Token": TOKEN})
+    check("gate: 静态访问口令不再作为免登录凭据", status == 401, str(status))
 
     # 跨站 POST 仍然拦（登录接口除外）
     status, _ = jcall(
@@ -662,10 +876,188 @@ def main():
     status, _ = jcall(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": "wrong"})
     check("gate: 连续错密码 429", status == 429, str(status))
     # 清掉失败计数
-    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": TOKEN})
+    call_full(f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD})
 
     status, data = jcall(f"{PUB}/workbench/api/me")
-    check("public: admin=false", status == 200 and data.get("admin") is False, str(data)[:120])
+    check("public: 匿名 admin=false", status == 200 and data.get("admin") is False, str(data)[:120])
+
+    # 公网入口同样只按账号角色判断权限：管理员账号在公网仍是管理员
+    status, raw, headers = call_full(
+        f"{PUB}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD}
+    )
+    pub_admin_session = session_of(headers)
+    pub_admin_h = {"Cookie": f"wb_session={pub_admin_session}"}
+    check("public: 管理员账号登录成功", status == 200 and bool(pub_admin_session), f"{status} {raw[:80]}")
+    status, data = jcall(f"{PUB}/workbench/api/me", headers=pub_admin_h)
+    check(
+        "public: 管理员账号 admin=true",
+        status == 200
+        and data.get("admin") is True
+        and (data.get("account") or {}).get("role") == "admin",
+        str(data)[:120],
+    )
+    status, data = jcall(f"{PUB}/workbench/api/accounts", headers=pub_admin_h)
+    check("public: 管理员账号可访问账户接口", status == 200 and "accounts" in data, str(data)[:120])
+    status, raw, _ = call_full(f"{PUB}/workbench/admin", headers=pub_admin_h)
+    check("public: 管理员账号可打开管理页", status == 200 and b"<!doctype html>" in raw.lower(), str(status))
+
+    # 小黑盒导入接口：未登录拒绝；不触发浏览器就能校验的输入错误直接返回
+    status, data = jcall(f"{PUB}/workbench/api/xhh/status")
+    check("xhh: 匿名访问被拒 401", status == 401, f"{status} {data}")
+    status, data = jcall(
+        f"{PUB}/workbench/api/xhh/extract",
+        "POST",
+        {"input": "https://evil.example/app/bbs/link/123"},
+        headers=pub_admin_h,
+    )
+    check(
+        "xhh: 非小黑盒链接被拒",
+        status == 400 and data.get("code") == "bad_input",
+        f"{status} {data}",
+    )
+    status, data = jcall(
+        f"{PUB}/workbench/api/xhh/extract",
+        "POST",
+        {"input": ""},
+        headers=pub_admin_h,
+    )
+    check("xhh: 空链接被拒", status == 400 and data.get("code") == "bad_input", f"{status} {data}")
+    status, data = jcall(
+        f"{PUB}/workbench/api/xhh/login/send_code",
+        "POST",
+        {"phone": "123"},
+        headers=pub_admin_h,
+    )
+    check("xhh: 手机号格式校验", status == 400 and data.get("code") == "bad_input", f"{status} {data}")
+    status, data = jcall(
+        f"{PUB}/workbench/api/xhh/login/qr/not-a-real-qr",
+        headers=pub_admin_h,
+    )
+    check("xhh: 无效二维码状态返回 expired", status == 200 and data.get("status") == "expired", f"{status} {data}")
+
+    # 小黑盒浏览器请求守卫：SPA 的 JS/CSS 在 max-c.com CDN，必须放行；其它主机一律阻断
+    import importlib.util
+
+    _xhh_spec = importlib.util.spec_from_file_location("wb_xhh_guard", os.path.join(HERE, "..", "xhh.py"))
+    _xhh = importlib.util.module_from_spec(_xhh_spec)
+    _xhh_spec.loader.exec_module(_xhh)
+    check(
+        "xhh: 放行小黑盒及静态 CDN 资源",
+        _xhh._allowed_xhh_url("https://www.xiaoheihe.cn/app/bbs/link/abc")
+        and _xhh._allowed_xhh_url("https://static.max-c.com/js/app.js")
+        and _xhh._allowed_xhh_url("https://imgheybox1.max-c.com/a.jpg"),
+    )
+    check(
+        "xhh: 请求守卫阻断第三方/内网地址",
+        not any(
+            _xhh._allowed_xhh_url(u)
+            for u in (
+                "http://127.0.0.1/",
+                "http://169.254.169.254/latest/meta-data/",
+                "https://evil.example/",
+                "https://xiaoheihe.cn.evil.example/",
+                "file:///etc/passwd",
+            )
+        ),
+    )
+    check(
+        "xhh: owner 键归一化（空串/local 同 profile）",
+        _xhh.XhhService.profile_id("") == _xhh.XhhService.profile_id("local"),
+    )
+    _huge_text = "a," * 100000 + "low quality, blurry, watermark"
+    _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"
+    _parsed = _xhh.extract_prompt_fields(_huge_text)
+    check(
+        "xhh: 超长正文/HTML 限量解析",
+        len(_xhh.html_to_text(_huge_html)) <= _xhh.MAX_RAW_HTML
+        and len(_parsed["positive"]) <= _xhh.MAX_PROMPT
+        and len(_parsed["negative"]) <= _xhh.MAX_PROMPT,
+        f"{len(_parsed['positive'])}/{len(_parsed['negative'])}",
+    )
+    _t0 = time.time()
+    _xhh.html_to_text("<" * 100000)
+    _xhh._strip_media_noise("a/" * 4000)
+    _t_pathological = time.time() - _t0
+    check(
+        "xhh: 病态 HTML/路径输入线性解析",
+        _t_pathological < 0.5,
+        f"{_t_pathological:.3f}s",
+    )
+
+    # ---- 限流：账户级失败桶只用于观察/退避，绝不能在验密前拦住正确密码 ----
+    for source_ip in ("203.0.113.10", "203.0.113.11"):
+        for index in range(5):
+            jcall(
+                f"{PUB}/workbench/api/login",
+                "POST",
+                {"username": "admin", "password": "wrong-cross-source"},
+                # 公网反代把真实地址追加在 X-Forwarded-For 末尾；客户端伪造的前缀不能换来源桶
+                headers={"X-Forwarded-For": f"198.51.100.{index}, {source_ip}"},
+            )
+        status_extra, _ = jcall(
+            f"{PUB}/workbench/api/login",
+            "POST",
+            {"username": "admin", "password": "wrong-cross-source"},
+            headers={"X-Forwarded-For": f"198.51.100.200, {source_ip}"},
+        )
+        check(
+            f"auth: 伪造 XFF 前缀不绕过来源限流 {source_ip}",
+            status_extra == 429,
+            str(status_extra),
+        )
+    status, raw, headers = call_full(
+        f"{PUB}/workbench/api/login",
+        "POST",
+        {"username": "admin", "password": ADMIN_PASSWORD},
+        headers={"X-Forwarded-For": "198.51.100.201, 203.0.113.12"},
+    )
+    fresh_admin_session = session_of(headers)
+    check(
+        "auth: 多来源失败后正确密码仍可登录并清除计数",
+        status == 200 and bool(fresh_admin_session),
+        f"{status} {raw[:80]}",
+    )
+
+    # 不存在的用户名也必须记录账户级失败桶并进入同样的退避，不能靠耗时枚举真实账号
+    for source_ip in ("203.0.113.20", "203.0.113.21"):
+        for _ in range(5):
+            jcall(
+                f"{PUB}/workbench/api/login",
+                "POST",
+                {"username": "ghost-user-not-exist", "password": "wrong-ghost"},
+                headers={"X-Forwarded-For": source_ip},
+            )
+    started = time.time()
+    status, _ = jcall(
+        f"{PUB}/workbench/api/login",
+        "POST",
+        {"username": "ghost-user-not-exist", "password": "wrong-ghost"},
+        headers={"X-Forwarded-For": "203.0.113.22"},
+    )
+    ghost_elapsed = time.time() - started
+    check(
+        "auth: 不存在用户名同样进入账户级退避",
+        status == 401 and ghost_elapsed >= 0.5,
+        f"{status} {ghost_elapsed:.2f}s",
+    )
+
+    # ---- 私有图片响应必须是 private/no-store，不能被共享缓存标成 public ----
+    fresh_admin_h = {"Cookie": f"wb_session={fresh_admin_session}"}
+    query = "filename=b.png&subfolder=image/2026-12-09&type=output"
+    status, raw, headers = call_full(f"{EXT}/workbench/api/image?{query}&w=128", headers=fresh_admin_h)
+    cc = {key.lower(): value for key, value in headers.items()}.get("cache-control", "")
+    check(
+        "image: 私有图片响应 no-store 且不是 public",
+        "private" in cc and "no-store" in cc and "public" not in cc,
+        f"{status} {cc}",
+    )
+    status, raw, headers = call_full(f"{EXT}/workbench/api/download?{query}", headers=fresh_admin_h)
+    cc = {key.lower(): value for key, value in headers.items()}.get("cache-control", "")
+    check(
+        "download: 私有下载响应 no-store 且不是 public",
+        "private" in cc and "no-store" in cc and "public" not in cc,
+        f"{status} {cc}",
+    )
 
     print()
     print(f"passed={len(passed)} failed={len(failed)}")

@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 16+ 本地网络保护：Android 17 上访问 192.168.x.x 等局域网地址必须授予 -->
+    <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Android 13+ 生成完成/失败通知；用户拒绝时静默降级（只发本地通知，不用前台服务） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -31,7 +33,8 @@
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
-        android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:usesCleartextTraffic="false"
         android:theme="@style/Theme.ComfyWorkbench">
 
         <!-- singleTop：从 Tailscale 回前台、或重复点桌面图标时复用同一个实例，不会被重建出第二份 MainActivity -->

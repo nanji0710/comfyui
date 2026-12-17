@@ -253,7 +253,61 @@ body {
 .field input:focus,
 .field select:focus { border-color: var(--accent); }
 
-.field .file-row { display: flex; align-items: center; gap: 10px; }
+.field .file-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+
+.ref-gallery-btn {
+  width: auto;
+  height: 34px;
+  padding: 0 10px;
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.ref-gallery-err {
+  padding: 8px 16px 0;
+  color: #ff9d9d;
+  font-size: 12px;
+}
+
+.ref-gallery-list {
+  flex: 1;
+  min-height: 160px;
+  overflow-y: auto;
+  padding: 10px 16px 16px;
+}
+
+.ref-gallery-list.ref-gallery-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  align-content: start;
+}
+
+.ref-gallery-item {
+  position: relative;
+  aspect-ratio: 1;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+
+.ref-gallery-item img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.ref-gallery-item.busy { opacity: .55; }
+.ref-gallery-item.busy::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, .25);
+}
 
 /* 试用额度提醒（临期 / 只剩 1 张 / 已结束） */
 .limit-banner {

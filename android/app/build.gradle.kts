@@ -12,8 +12,8 @@ android {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
         targetSdk = 36
-        versionCode = 60
-        versionName = "0.12.5"
+        versionCode = 77
+        versionName = "0.14.4"
     }
 
     buildTypes {
@@ -23,6 +23,9 @@ android {
             isShrinkResources = false
         }
         release {
+            // 项目没有独立 release 证书；用本机 debug 证书签名 release（非 debuggable、R8 混淆、
+            // 资源压缩），这样可以直接覆盖安装之前同签名的旧版本。
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

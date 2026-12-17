@@ -14,21 +14,28 @@ import asyncio
 import atexit
 import base64
 import copy
+import getpass
 import hashlib
 import hmac
+import ipaddress
 import json
 import logging
+import math
 import os
 import random
 import re
+import secrets
 import shutil
 import signal
 import sqlite3
+import ssl
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from typing import Any
 from urllib.parse import quote
@@ -39,6 +46,11 @@ from yarl import URL
 
 import folder_paths
 from server import PromptServer
+
+try:
+    from .xhh import XhhError, XhhService
+except ImportError:  # 兼容直接作为普通模块加载
+    from xhh import XhhError, XhhService
 
 try:
     import psutil as _psutil
@@ -119,6 +131,9 @@ def _verify_password(password: str, stored: str) -> bool:
         return False
 
 
+_DUMMY_PASSWORD_HASH = _hash_password(secrets.token_urlsafe(16))
+
+
 def _account_public(row: sqlite3.Row) -> dict:
     return {
         "id": row["id"],
@@ -165,20 +180,51 @@ def _session_account(token: str) -> sqlite3.Row | None:
     return row
 
 
-def _session_create(account_id: str) -> str:
+def _session_create(account_id: str, verified_hash: str | None = None) -> str:
+    """创建会话；传入 verified_hash 时在同一写事务里复核密码仍未被修改。
+
+    初始管理员密码（password_is_initial=1）是一次性凭据：首次成功登录在事务内
+    立即把它换成不可知的随机哈希并清标记，确保它不能再次用于登录。
+
+    返回空字符串表示账号被删除、禁用或密码已变化，调用方应让用户重新登录。
+    """
     token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
     now = time.time()
     with closing(_connect()) as conn:
-        # 单设备策略：同一账号只保留最新一个会话，旧设备/旧页面立刻失效
-        conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
-        conn.execute(
-            "INSERT INTO sessions(token, account_id, created_at, last_seen, expires_at)"
-            " VALUES(?,?,?,?,?)",
-            (token, account_id, now, now, now + SESSION_DAYS * 86400),
-        )
-        conn.execute("UPDATE accounts SET last_login=? WHERE id=?", (now, account_id))
-        conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute(
+                "SELECT password_hash, disabled, password_is_initial FROM accounts WHERE id=?",
+                (account_id,),
+            ).fetchone()
+            if (
+                row is None
+                or row["disabled"]
+                or (
+                    verified_hash is not None
+                    and not hmac.compare_digest(str(row["password_hash"]), str(verified_hash))
+                )
+            ):
+                conn.rollback()
+                return ""
+            if row["password_is_initial"]:
+                conn.execute(
+                    "UPDATE accounts SET password_hash=?, password_is_initial=0 WHERE id=?",
+                    (_hash_password(secrets.token_urlsafe(32)), account_id),
+                )
+            # 单设备策略：同一账号只保留最新一个会话，旧设备/旧页面立刻失效
+            conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+            conn.execute(
+                "INSERT INTO sessions(token, account_id, created_at, last_seen, expires_at)"
+                " VALUES(?,?,?,?,?)",
+                (token, account_id, now, now, now + SESSION_DAYS * 86400),
+            )
+            conn.execute("UPDATE accounts SET last_login=? WHERE id=?", (now, account_id))
+            conn.execute("DELETE FROM sessions WHERE expires_at < ?", (now,))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     return token
 
 
@@ -197,42 +243,163 @@ def _find_account(username: str) -> sqlite3.Row | None:
 
 def _login_account(username: str, password: str) -> sqlite3.Row | None:
     row = _find_account(username)
-    if row is None or row["disabled"]:
+    if row is None:
+        # 用户名不存在也做一次同轮数 PBKDF2，避免用响应时间枚举有效用户名
+        _verify_password(password or "", _DUMMY_PASSWORD_HASH)
         return None
-    if _verify_password(password or "", row["password_hash"]):
-        return row
-    # 兼容：admin 账号额外接受 config.json 里的访问口令（老口令当应急入口，改密码也不会把自己锁在外面）
-    legacy = _workbench_token()
-    if (
-        _compat_devices_enabled()
-        and legacy
-        and password
-        and str(row["username"]).lower() == "admin"
-        and hmac.compare_digest(password.encode("utf-8"), legacy.encode("utf-8"))
-    ):
-        LOGGER.info("workbench: admin 用访问口令登录（兼容模式）")
-        return row
-    return None
+    if not _verify_password(password or "", row["password_hash"]):
+        return None
+    if row["disabled"]:
+        return None
+    return row
+
+
+def _initial_password_path() -> str:
+    return os.path.join(_DATA_DIR, "admin-initial-password.txt")
+
+
+def _harden_private_file(path: str) -> None:
+    """把初始密码文件收紧为仅当前用户可读（Windows 额外用 icacls 去继承 ACL）。"""
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    if os.name != "nt":
+        return
+    try:
+        user = (os.environ.get("USERNAME") or getpass.getuser() or "").strip()
+        if not user:
+            return
+        domain = (os.environ.get("USERDOMAIN") or "").strip()
+        principal = f"{domain}\\{user}" if domain and "\\" not in user else user
+        subprocess.run(
+            ["icacls", path, "/inheritance:r", "/grant:r", f"{principal}:F"],
+            check=False,
+            timeout=5,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError):
+        LOGGER.debug("workbench: 收紧初始密码文件 ACL 失败", exc_info=True)
+
+
+def _write_initial_password(password: str) -> None:
+    """把随机生成的初始管理员密码写入仅本机当前用户可读的文件（创建时即 0600）。"""
+    path = _initial_password_path()
+    tmp = path + "." + secrets.token_hex(4) + ".tmp"
+    try:
+        os.makedirs(_DATA_DIR, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(password + "\n")
+        _harden_private_file(tmp)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        LOGGER.warning("workbench: 写入初始管理员密码文件失败", exc_info=True)
+    LOGGER.warning("workbench: 已生成一次性管理员初始密码，请查看 %s", path)
+
+
+def _retire_initial_password_file() -> None:
+    """首次登录、改密、停用或删除账户后立刻擦除明文初始密码文件。"""
+    path = _initial_password_path()
+    try:
+        with open(path, "wb") as handle:
+            handle.write(os.urandom(64))
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        # 至少覆盖内容，避免旧明文继续留在磁盘上
+        try:
+            with open(path, "wb") as handle:
+                handle.write(b"\n")
+        except OSError:
+            pass
+        LOGGER.warning("workbench: 清理初始管理员密码文件失败", exc_info=True)
 
 
 def _seed_admin_account(conn: sqlite3.Connection) -> None:
     count = conn.execute("SELECT COUNT(*) AS n FROM accounts").fetchone()["n"]
     if count:
         return
-    try:
-        with open(os.path.join(_DATA_DIR, "config.json"), encoding="utf-8-sig") as handle:
-            initial = str((json.load(handle) or {}).get("token") or "").strip()
-    except (OSError, ValueError):
-        initial = ""
-    if not initial:
-        initial = uuid.uuid4().hex[:12]
-        LOGGER.warning("workbench: 初始管理员密码（随机生成，请尽快修改）: %s", initial)
+    # 初始管理员密码必须是随机值，绝不能复用 config.json 里的访问口令（旧口令轮换后仍可登录）
+    initial = secrets.token_urlsafe(12)
     conn.execute(
-        "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled)"
-        " VALUES(?,?,?,?,NULL,?,0)",
+        "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled,"
+        " password_source, password_is_initial) VALUES(?,?,?,?,NULL,?,0,'generated',1)",
         (uuid.uuid4().hex[:12], "admin", _hash_password(initial), "admin", time.time()),
     )
-    LOGGER.info("workbench: 已创建默认管理员账户 admin（初始密码 = 访问口令）")
+    _write_initial_password(initial)
+    LOGGER.info("workbench: 已创建默认管理员账户 admin（一次性随机初始密码，非访问口令）")
+
+
+def _mark_existing_initial_password(conn: sqlite3.Connection) -> None:
+    """旧库如果还留着与 admin 哈希匹配的明文初始密码文件，把它标成一次性凭据。"""
+    path = _initial_password_path()
+    try:
+        with open(path, encoding="utf-8") as handle:
+            password = handle.read().strip()
+    except OSError:
+        return
+    if not password:
+        return
+    rows = conn.execute(
+        "SELECT id, password_hash FROM accounts"
+        " WHERE lower(username)='admin' AND password_source='generated'"
+    ).fetchall()
+    for row in rows:
+        if _verify_password(password, row["password_hash"]):
+            conn.execute("UPDATE accounts SET password_is_initial=1 WHERE id=?", (row["id"],))
+
+
+def _rotate_legacy_admin_password(conn: sqlite3.Connection) -> None:
+    """旧版本把 config.json 的 token 哈希成 admin 密码：升级后一次性强制重置。
+
+    即使运营者已经轮换/删除了旧 token，旧密码哈希仍可能有效，所以这里对所有标记为
+    legacy 的 admin 账户重新生成随机密码、注销其会话并撤销已关联的旧设备。
+    """
+    rows = conn.execute(
+        "SELECT id, username FROM accounts WHERE lower(username)='admin' AND password_source='legacy'"
+    ).fetchall()
+    if not rows:
+        return
+    initial = secrets.token_urlsafe(12)
+    for row in rows:
+        conn.execute(
+            "UPDATE accounts SET password_hash=?, password_source='generated',"
+            " password_is_initial=1 WHERE id=?",
+            (_hash_password(initial), row["id"]),
+        )
+        conn.execute("DELETE FROM sessions WHERE account_id=?", (row["id"],))
+        # _revoke_account_devices 在本函数下方定义，启动迁移阶段直接内联同一撤销逻辑
+        conn.execute(
+            "UPDATE access_tokens SET device_id=NULL WHERE device_id IN"
+            " (SELECT id FROM devices WHERE account_id=?)",
+            (row["id"],),
+        )
+        conn.execute(
+            "UPDATE devices SET status='rejected', is_admin=0, templates='[]' WHERE account_id=?",
+            (row["id"],),
+        )
+        # 旧凭据持有者可能也登录过小黑盒：一并清掉该账号和关联设备的浏览器档案
+        try:
+            profile = os.path.join(
+                _DATA_DIR, "xhh-profiles", XhhService.profile_id(f"acct:{row['id']}")
+            )
+            shutil.rmtree(profile, ignore_errors=True)
+        except Exception:  # noqa: BLE001
+            pass
+    _write_initial_password(initial)
+    LOGGER.warning(
+        "workbench: 检测到旧版由访问口令派生的管理员密码，已强制重置（%s 个账户）",
+        len(rows),
+    )
 
 
 def _init_db() -> None:
@@ -290,7 +457,8 @@ def _init_db() -> None:
                 templates TEXT,
                 created_at REAL NOT NULL,
                 last_login REAL,
-                disabled INTEGER NOT NULL DEFAULT 0
+                disabled INTEGER NOT NULL DEFAULT 0,
+                password_source TEXT NOT NULL DEFAULT 'generated'
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
@@ -306,6 +474,10 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 last_used REAL,
                 device_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
             );
             """
         )
@@ -340,17 +512,23 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE devices ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
         if "templates" not in device_columns:
             conn.execute("ALTER TABLE devices ADD COLUMN templates TEXT")
+        # 仅升级前就已批准的设备保留 NULL=全部模板的旧语义；升级时还在 pending/rejected 的
+        # 设备默认一个模板都不给，避免管理员后来点批准时意外放行全部模板。
+        conn.execute(
+            "UPDATE devices SET templates='[]' WHERE templates IS NULL AND status <> 'approved'"
+        )
         run_columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
         if "owner" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
-        for column in ("addr", "token_id"):
-            if column not in run_columns:
-                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
-            # 升级前的图都是当时唯一那台已授权设备出的，归给它，免得手机看不到自己的图
+            # 升级前的图都是当时唯一那台已授权设备出的，归给它，免得手机看不到自己的图。
+            # 只能随 owner 列新增执行一次：绝不能每次启动都把本机管理员的 NULL owner 重新分配。
             conn.execute(
                 "UPDATE runs SET owner=(SELECT id FROM devices"
                 " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
             )
+        for column in ("addr", "token_id"):
+            if column not in run_columns:
+                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
         token_columns = [row[1] for row in conn.execute("PRAGMA table_info(access_tokens)")]
         if "link" not in token_columns:
             conn.execute("ALTER TABLE access_tokens ADD COLUMN link TEXT")
@@ -377,6 +555,26 @@ def _init_db() -> None:
                 " SELECT id FROM access_tokens WHERE access_tokens.device_id = devices.id"
                 ") WHERE invite_token IS NULL"
             )
+        if "secret" not in device_columns:
+            # 旧设备 id 曾被当作 wb_device 的 bearer 凭据，还通过共享提示词 owner 泄露；
+            # 现在拆成两个值：id 只做展示/归属键，cookie 里只放不可猜测的 secret。
+            conn.execute("ALTER TABLE devices ADD COLUMN secret TEXT")
+        conn.execute(
+            "UPDATE devices SET secret=lower(hex(randomblob(16)))"
+            " WHERE secret IS NULL OR secret=''"
+        )
+        if "account_id" not in device_columns:
+            conn.execute("ALTER TABLE devices ADD COLUMN account_id TEXT")
+        account_columns = [row[1] for row in conn.execute("PRAGMA table_info(accounts)")]
+        if "password_source" not in account_columns:
+            # 迁移前已有的 admin 是由旧代码用 config token 哈希出来的，升级后必须强制重置。
+            conn.execute(
+                "ALTER TABLE accounts ADD COLUMN password_source TEXT NOT NULL DEFAULT 'legacy'"
+            )
+        if "password_is_initial" not in account_columns:
+            conn.execute(
+                "ALTER TABLE accounts ADD COLUMN password_is_initial INTEGER NOT NULL DEFAULT 0"
+            )
         # 常用查询的索引（幂等）。owner 列来自上面的升级迁移，所以统一放在迁移之后建。
         conn.executescript(
             """
@@ -385,6 +583,8 @@ def _init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_runs_owner ON runs(owner);
             CREATE INDEX IF NOT EXISTS idx_prompts_owner ON prompts(owner);
             CREATE INDEX IF NOT EXISTS idx_favorites_owner ON favorites(owner);
+            CREATE INDEX IF NOT EXISTS idx_devices_secret ON devices(secret);
+            CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
             """
         )
         # 启动时清掉过期会话：平时只在登录 / 使用会话时顺手清，长期不重启会攒一堆
@@ -392,13 +592,106 @@ def _init_db() -> None:
         if expired:
             LOGGER.info("workbench: 启动清理了 %s 个过期会话", expired)
         _seed_admin_account(conn)
+        _rotate_legacy_admin_password(conn)
+        _mark_existing_initial_password(conn)
+        _migrate_legacy_inputs(conn)
         conn.commit()
         # WAL 是库级设置，写一次就持久生效；必须在事务外执行，否则 SQLite 会拒绝
         conn.execute("PRAGMA journal_mode=WAL")
         conn.commit()
 
 
+def _prune_stale_xhh_profiles() -> None:
+    """启动时清掉已删除/停用账号和已撤销设备遗留的小黑盒浏览器档案。"""
+    root = os.path.join(_DATA_DIR, "xhh-profiles")
+    if not os.path.isdir(root):
+        return
+    try:
+        with closing(_connect()) as conn:
+            accounts = {
+                row["id"] for row in conn.execute("SELECT id FROM accounts WHERE disabled=0")
+            }
+            devices = {
+                row["id"] for row in conn.execute("SELECT id FROM devices WHERE status='approved'")
+            }
+        allowed = {XhhService.profile_id("local")}
+        allowed.update(XhhService.profile_id(f"acct:{item}") for item in accounts)
+        allowed.update(XhhService.profile_id(item) for item in devices)
+        for name in os.listdir(root):
+            full = os.path.join(root, name)
+            if os.path.isdir(full) and name not in allowed:
+                shutil.rmtree(full, ignore_errors=True)
+    except Exception:  # noqa: BLE001 - 清理失败不影响启动，访问仍由鉴权拦住
+        LOGGER.debug("workbench: prune xhh profiles failed", exc_info=True)
+
+
+def _meta_get(conn: sqlite3.Connection, key: str) -> str | None:
+    row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return str(row["value"]) if row is not None else None
+
+
+def _meta_set(conn: sqlite3.Connection, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO meta(key, value) VALUES(?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+
+
+def _migrate_legacy_inputs(conn: sqlite3.Connection) -> None:
+    """把升级前已存在、但没有归属记录的 input 文件明确标成 legacy 共享资产。
+
+    之后新上传/查询如果找不到归属记录就一律拒绝（fail closed），不再把任意缺失记录当共享。
+    """
+    if _meta_get(conn, "legacy_inputs_v1") is not None:
+        return
+    try:
+        base = folder_paths.get_input_directory()
+    except Exception:  # noqa: BLE001
+        base = ""
+    extensions = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+    if base and os.path.isdir(base):
+        for dirpath, _dirs, names in os.walk(base):
+            for name in names:
+                if os.path.splitext(name)[1].lower() not in extensions:
+                    continue
+                full = os.path.join(dirpath, name)
+                rel = os.path.relpath(full, base).replace("\\", "/")
+                parts = rel.split("/")
+                if any(part.rstrip(" .") in ("", ".", "..") or part != part.rstrip(" .") for part in parts):
+                    continue
+                subfolder = "/".join(parts[:-1])
+                key = f"input/{subfolder}/{parts[-1]}"
+                conn.execute(
+                    "INSERT OR IGNORE INTO input_owners(key, owner, created_at) VALUES(?,?,?)",
+                    (key, "legacy", time.time()),
+                )
+    _meta_set(conn, "legacy_inputs_v1", "1")
+
+
+_SERVER_ID_CACHE: dict[str, str | None] = {"value": None}
+
+
+def _server_id() -> str:
+    """稳定但不敏感的服务器标识：供客户端确认不同线路指向同一台服务。"""
+    cached = _SERVER_ID_CACHE["value"]
+    if cached:
+        return cached
+    with closing(_connect()) as conn:
+        value = _meta_get(conn, "server_id")
+        if not value:
+            conn.execute("BEGIN IMMEDIATE")
+            value = _meta_get(conn, "server_id")
+            if not value:
+                value = uuid.uuid4().hex[:24]
+                _meta_set(conn, "server_id", value)
+            conn.commit()
+    _SERVER_ID_CACHE["value"] = value
+    return value
+
+
 _init_db()
+_prune_stale_xhh_profiles()
 
 
 def _normalize_param_labels(prompt: dict, params: list[dict]) -> None:
@@ -661,6 +954,7 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
             "finished_at": finished,
             "duration": round(finished - created, 1) if finished and created else None,
             "image_count": len(images),
+            "batch": len(items),
             "error": (error or "")[:200] or None,
             "owner": owner,
             "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
@@ -675,14 +969,11 @@ def _list_runs(limit: int = 20, owner: str | None = None) -> list[dict]:
 # --------------------------------------------------------------------------
 
 def _compat_devices_enabled() -> bool:
-    """兼容旧版 App：默认 true，旧设备/旧口令照旧能进；账户登录优先。
-
-    想彻底只留账号登录，在 config.json 里写 {"compat_devices": false}。
-    """
+    """旧设备免登录兼容开关：默认关闭，必须由管理员显式 opt-in 才启用。"""
     config = _workbench_config()
     if "compat_devices" in config:
         return bool(config["compat_devices"])
-    return True
+    return False
 
 
 def _pairing_enabled() -> bool:
@@ -708,22 +999,48 @@ def _is_loopback(address: str) -> bool:
     return (address or "").strip() in {"127.0.0.1", "::1", "localhost"}
 
 
+def _device_id_from_secret(value: str) -> str:
+    """把客户端 Cookie/头里不可猜测的 secret 解析成设备展示 id；不再把 id 本身当凭据。"""
+    value = (value or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", value):
+        return ""
+    with closing(_connect()) as conn:
+        row = conn.execute(
+            "SELECT id FROM devices WHERE secret=?", (value.lower(),)
+        ).fetchone()
+    return str(row["id"]) if row is not None else ""
+
+
+def _device_secret(device_id: str) -> str:
+    if not device_id:
+        return ""
+    with closing(_connect()) as conn:
+        row = conn.execute("SELECT secret FROM devices WHERE id=?", (device_id,)).fetchone()
+    return str(row["secret"] or "") if row is not None else ""
+
+
 def _device_key(request: web.Request, public: bool = False) -> str:
-    """Tailscale 地址就是设备身份：同一台手机换浏览器、换网络都还是这个地址。
+    """解析请求对应的（内部）设备 id。
 
-    8189 / 公网入口转发到本机时来源变成回环地址，靠 X-Workbench-Device 头把真实身份带过来，
-    否则代理看到的是 ts-xxx、后端看到的是 Cookie，两边会互相对不上。
-
-    public=True 时只认 Cookie 里的 16 位 hex：公网访客能自己改 Cookie 和请求头，
-    绝不能让他们拿 ts-<别人手机 IP> 冒充已授权设备。
+    Cookie `wb_device` 只承载服务端签发、不可猜测的 32 位 hex secret；
+    展示用设备 id 不再是 bearer 凭据。Tailscale 源地址本身也不是凭据：
+    必须像其他设备一样携带配对时签发的 secret，避免地址复用后新节点继承旧身份。
+    代理转发时 `X-Workbench-Device` 携带的是代理已验证后的设备 id，只用于核心侧。
     """
-    address = (request.remote or "").strip()
+    cookie_id = _device_id_from_secret(request.cookies.get("wb_device", ""))
+    if cookie_id:
+        return cookie_id
     if public:
-        cookie = request.cookies.get("wb_device", "")
-        return cookie if re.fullmatch(r"[0-9a-f]{16}", cookie) else ""
+        return ""
+    address = (request.remote or "").strip()
     if _is_tailscale_ip(address):
-        return "ts-" + address
+        return ""
     if _is_loopback(address):
+        # 只有从代理转发进核心的请求才接受内部 X-Workbench-Device；入口监听器本身不信任该头
+        if request.get("_wb_lan_listener") or request.get("_wb_public_listener"):
+            return ""
+        if request.headers.get("X-Workbench-Proxied") != "1":
+            return ""
         forwarded = (request.headers.get("X-Workbench-Device") or "").strip()
         if forwarded == "public":
             return ""
@@ -732,19 +1049,37 @@ def _device_key(request: web.Request, public: bool = False) -> str:
                 return forwarded
         elif re.fullmatch(r"[0-9a-f]{16}", forwarded):
             return forwarded
-    # 局域网 / 回环一律只认 16 位 hex 的设备 id。
-    # 绝不能信任 Cookie 里的 "ts-<IP>"：Tailscale 设备 id 是可推算的（100.64/10），
-    # 局域网里的人只要把 Cookie 改成 ts-100.x.x.x 就能冒充那台（可能是管理员的）设备。
-    cookie = request.cookies.get("wb_device", "")
-    return cookie if re.fullmatch(r"[0-9a-f]{16}", cookie) else ""
+    return ""
 
 
 def _public_client_addr(request: web.Request) -> str:
-    """隧道后面的真实访客地址，管理页用它区分是哪个人。"""
-    for header in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"):
-        value = (request.headers.get(header) or "").strip()
+    """隧道后面的真实访客地址。
+
+    只信任当前隧道服务商自己写入/追加的那个头：
+    - Cloudflare Tunnel：CF-Connecting-IP（Cloudflare 设置）；
+    - Tailscale Funnel / localhost.run 等标准反代：X-Forwarded-For 的**最后一项**
+      （Go/常见反代把真实对端追加在末尾；第一项可能被客户端伪造）。
+    非 IP 的值一律丢弃，解析失败返回统一 "公网" 桶，绝不接受客户端随意填的字符串。
+    """
+    def clean(candidate: str) -> str:
+        value = (candidate or "").strip().strip('"').strip()
+        if not value:
+            return ""
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            return ""
+
+    snapshot = _remote_snapshot()
+    provider = str(snapshot.get("provider") or "").strip().lower()
+    if provider == "cloudflare":
+        value = clean((request.headers.get("CF-Connecting-IP") or "").split(",")[-1])
+        return value or "公网"
+    forwarded = request.headers.get("X-Forwarded-For") or ""
+    if forwarded:
+        value = clean(forwarded.split(",")[-1])
         if value:
-            return value.split(",")[0].strip()[:40]
+            return value
     return "公网"
 
 
@@ -763,23 +1098,58 @@ def _guess_device_name(ua: str) -> str:
     return "设备"
 
 
-def _create_device(device_id: str, name: str, ua: str, invite: str = "") -> None:
-    """新设备默认一个工作流都不给，管理页勾选后才可见（老库里已授权的设备是 NULL = 全部）。"""
+def _create_device(device_id: str, name: str, ua: str, invite: str = "") -> bool:
+    """新设备默认一个工作流都不给，管理页勾选后才可见（老库里已授权的设备是 NULL = 全部）。
+    创建前在写事务里再次检查 pending 上限，防止并发配对绕过全局上限。返回是否创建/存在。"""
+    now = time.time()
     with closing(_connect()) as conn:
-        conn.execute(
-            "INSERT OR IGNORE INTO devices(id, name, ua, status, created_at, templates, invite_token)"
-            " VALUES(?,?,?,?,?,?,?)",
-            (device_id, name[:60], (ua or "")[:400], "pending", time.time(), "[]", invite or None),
-        )
-        conn.commit()
-        cutoff = time.time() - 86400
-        conn.execute(
-            "UPDATE access_tokens SET device_id=NULL WHERE device_id IN ("
-            " SELECT id FROM devices WHERE status='rejected' AND created_at < ?)",
-            (cutoff,),
-        )
-        conn.execute("DELETE FROM devices WHERE status='rejected' AND created_at < ?", (cutoff,))
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            exists = conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone()
+            if exists is None:
+                pending_cutoff = now - _PAIR_PENDING_TTL
+                conn.execute(
+                    "UPDATE access_tokens SET device_id=NULL WHERE device_id IN ("
+                    " SELECT id FROM devices WHERE status='pending' AND created_at < ?)",
+                    (pending_cutoff,),
+                )
+                conn.execute(
+                    "DELETE FROM devices WHERE status='pending' AND created_at < ?",
+                    (pending_cutoff,),
+                )
+                pending = conn.execute(
+                    "SELECT COUNT(*) AS n FROM devices WHERE status='pending'"
+                ).fetchone()["n"]
+                if int(pending) >= _PAIR_PENDING_LIMIT:
+                    conn.rollback()
+                    return False
+                conn.execute(
+                    "INSERT INTO devices"
+                    "(id, name, ua, status, created_at, templates, invite_token, secret)"
+                    " VALUES(?,?,?,?,?,?,?,?)",
+                    (
+                        device_id,
+                        (name or "设备")[:60],
+                        (ua or "")[:400],
+                        "pending",
+                        now,
+                        "[]",
+                        invite or None,
+                        secrets.token_hex(16),
+                    ),
+                )
+            cutoff = now - 86400
+            conn.execute(
+                "UPDATE access_tokens SET device_id=NULL WHERE device_id IN ("
+                " SELECT id FROM devices WHERE status='rejected' AND created_at < ?)",
+                (cutoff,),
+            )
+            conn.execute("DELETE FROM devices WHERE status='rejected' AND created_at < ?", (cutoff,))
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def _device_row(device_id: str) -> sqlite3.Row | None:
@@ -818,6 +1188,21 @@ def _remember_device_addr(device_id: str, address: str) -> None:
         _DEVICE_ADDR[device_id] = address
 
 
+def _forget_xhh_owner(owner_key: str) -> None:
+    """注销外部小黑盒登录态：关闭内存上下文并删除磁盘上的持久化浏览器档案。"""
+    if not owner_key:
+        return
+    try:
+        service = globals().get("_XHH_SERVICE")
+        if service is not None:
+            service.forget(owner_key)
+        else:
+            path = os.path.join(_DATA_DIR, "xhh-profiles", XhhService.profile_id(owner_key))
+            shutil.rmtree(path, ignore_errors=True)
+    except Exception:  # noqa: BLE001 - 外站清理失败不能阻断工作台撤销本地权限
+        LOGGER.warning("workbench: 清理小黑盒档案失败 owner=%s", owner_key, exc_info=True)
+
+
 def _set_device_status(device_id: str, status: str) -> bool:
     with closing(_connect()) as conn:
         cur = conn.execute(
@@ -825,7 +1210,11 @@ def _set_device_status(device_id: str, status: str) -> bool:
             (status, time.time() if status == "approved" else None, device_id),
         )
         conn.commit()
-        return cur.rowcount > 0
+        changed = cur.rowcount > 0
+    if changed and status == "rejected":
+        _cancel_runs_for_owner(device_id)
+        _forget_xhh_owner(device_id)
+    return changed
 
 
 def _unbind_tokens_for_device(device_id: str) -> None:
@@ -841,7 +1230,42 @@ def _delete_device(device_id: str) -> bool:
         # 撤销设备时把绑在它身上的邀请令牌松开，方便重新邀请或换人用
         conn.execute("UPDATE access_tokens SET device_id=NULL WHERE device_id=?", (device_id,))
         conn.commit()
-        return cur.rowcount > 0
+        changed = cur.rowcount > 0
+    if changed:
+        _cancel_runs_for_owner(device_id)
+        _forget_xhh_owner(device_id)
+    return changed
+
+
+def _revoke_account_devices(conn: sqlite3.Connection, account_id: str) -> list[str]:
+    """账号禁用/删除/改密/角色变化时，在同一事务里撤销它关联的旧设备身份。"""
+    if not account_id:
+        return []
+    device_ids = [
+        row["id"]
+        for row in conn.execute("SELECT id FROM devices WHERE account_id=?", (account_id,))
+    ]
+    conn.execute(
+        "UPDATE access_tokens SET device_id=NULL WHERE device_id IN"
+        " (SELECT id FROM devices WHERE account_id=?)",
+        (account_id,),
+    )
+    conn.execute(
+        "UPDATE devices SET status='rejected', is_admin=0, templates='[]' WHERE account_id=?",
+        (account_id,),
+    )
+    return device_ids
+
+
+def _sync_account_devices_templates(
+    conn: sqlite3.Connection, account_id: str, templates_raw: str | None
+) -> None:
+    if not account_id:
+        return
+    conn.execute(
+        "UPDATE devices SET templates=? WHERE account_id=?",
+        (templates_raw, account_id),
+    )
 
 
 def _set_device_admin(device_id: str, admin: bool) -> bool:
@@ -883,50 +1307,117 @@ def _device_access(device_id: str) -> dict:
     return {"admin": False, "templates": _parse_device_templates(row["templates"])}
 
 
-def _is_local_admin(request: web.Request) -> bool:
-    """电脑本机（127.0.0.1）且不是 8189 / 公网代理转发来的请求，等于超级管理员。
+def _local_admin_host_ok(request: web.Request) -> bool:
+    """本机超管只信任 Host 为预期回环地址 + 核心端口，挡住 DNS rebinding。"""
+    host_header = (request.headers.get("Host") or "").strip()
+    if not host_header:
+        return False
+    try:
+        parsed = URL("http://" + host_header)
+        hostname = (parsed.host or "").lower().strip("[]")
+        port = parsed.port
+    except ValueError:
+        return False
+    if hostname not in {"127.0.0.1", "localhost", "::1"}:
+        return False
+    expected = int(getattr(PromptServer.instance, "port", None) or 8188)
+    return port == expected
 
-    代理转发一定会带 X-Workbench-Device（哪怕是个占位身份），带了这个头就说明是外部设备。
-    X-Workbench-Proxied 是第二道保险：万一以后哪个代理忘了带设备头，也不会被当成超管。
+
+# 常见反向代理会附带这些头；本机超管免登录只适用于直接访问 127.0.0.1:8188，
+# 带代理痕迹或跨站 Origin 的请求一律按普通远程请求走账号鉴权。
+_LOCAL_ADMIN_PROXY_HEADERS = (
+    "forwarded",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-real-ip",
+    "via",
+    "cf-connecting-ip",
+    "true-client-ip",
+    "x-original-forwarded-for",
+    "x-workbench-addr",
+    "x-workbench-public",
+    "x-workbench-https",
+)
+
+
+def _is_local_direct(request: web.Request) -> bool:
+    """电脑本机直连核心 8188（回环且 Host 为预期回环地址+端口，非代理转发、非跨站）。
+
+    这个判断本身不授予任何权限：本机直连同样必须登录账号；它只决定
+    “允许在本机回环上使用明文 HTTP 登录/下发非 Secure 会话 Cookie”以及
+    本机管理员账号沿用旧的空 owner / local 小黑盒档案。
     """
+    headers = request.headers
+    if any(name in headers for name in _LOCAL_ADMIN_PROXY_HEADERS):
+        return False
     return (
         _is_loopback(request.remote)
-        and not request.headers.get("X-Workbench-Device")
-        and not request.headers.get("X-Workbench-Proxied")
+        and _local_admin_host_ok(request)
+        and not headers.get("X-Workbench-Device")
+        and not headers.get("X-Workbench-Proxied")
+        and not _cross_site(request)
     )
 
 
 def _is_public_entry(request: web.Request) -> bool:
-    """请求是不是从公网入口（8186 / 隧道）转发进来的。
+    """请求是不是从公网入口（8186 / 隧道）转发进来的。"""
+    return request.headers.get("X-Workbench-Public") == "1" or bool(request.get("_wb_public_listener"))
 
-    `_public_proxy` 会加 `X-Workbench-Public: 1`，而 `_core_headers` 转发前会剥掉客户端自带的
-    这个头，所以局域网/本机伪造不了。
-    """
-    return request.headers.get("X-Workbench-Public") == "1"
+
+def _link_device_to_account(request: web.Request, account_id: str) -> None:
+    """把当前请求携带的旧设备身份绑定到账号，便于账号禁用/改密时同步撤销。"""
+    if not account_id:
+        return
+    device_id = _device_key(request, public=_is_public_entry(request))
+    if not device_id:
+        return
+    with closing(_connect()) as conn:
+        conn.execute(
+            "UPDATE devices SET account_id=? WHERE id=? AND (account_id IS NULL OR account_id='')",
+            (account_id, device_id),
+        )
+        conn.commit()
+
+
+def _raise_session_invalid() -> None:
+    """请求在闸门放行后、读完请求体前会话被撤销：必须 401，绝不降级成匿名/空 owner。"""
+    raise web.HTTPUnauthorized(
+        text=json.dumps({"ok": False, "error": "会话已失效，请重新登录"}, ensure_ascii=False),
+        content_type="application/json",
+    )
 
 
 def _request_access(request: web.Request) -> dict:
     cached = request.get("_wb_access")
     if cached is not None:
+        account = cached.get("account")
+        if account is not None and _session_account(request.cookies.get(SESSION_COOKIE, "")) is None:
+            _raise_session_invalid()
         return cached
-    if _is_local_admin(request):
-        # 只有电脑本机（127.0.0.1，且不是代理转发）才是超级管理员：这是防锁死的兜底入口
-        access = {"admin": True, "templates": None, "account": None}
-    else:
-        account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
-        if account is not None:
-            access = _access_from_account(account)
-        elif _compat_devices_enabled():
-            # 兼容旧版 App：只恢复「能看到哪些模板 / 旧图」，绝不恢复管理权限。
-            # 管理权限必须来自账号（本机回环除外，另走 _is_local_admin）。
-            access = _device_access(_device_key(request))
-            access["admin"] = False
-            access["account"] = None
+    session_cookie = request.cookies.get(SESSION_COOKIE, "")
+    account = _session_account(session_cookie)
+    if account is not None:
+        _link_device_to_account(request, account["id"])
+        access = _access_from_account(account)
+    elif session_cookie:
+        # 闸门放行后会话被撤销（例如慢请求体读取期间被踢下线）：直接 401，
+        # 不能回退到匿名身份或空 owner 继续执行。
+        _raise_session_invalid()
+    elif _compat_devices_enabled():
+        # 兼容旧版 App：只恢复「能看到哪些模板 / 旧图」，绝不恢复管理权限。
+        device_id = _device_key(request)
+        if device_id and _device_approved(device_id) and not _device_limit_reason(device_id):
+            access = _device_access(device_id)
         else:
-            access = {"admin": False, "templates": set(), "account": None}
-    if access["admin"] and _is_public_entry(request):
-        # 公网入口只给访客用：就算是管理员账户，也不在公网授予管理权限
-        access = {"admin": False, "templates": access["templates"], "account": access.get("account")}
+            access = {"admin": False, "templates": set()}
+        access["admin"] = False
+        access["account"] = None
+    else:
+        access = {"admin": False, "templates": set(), "account": None}
+    # 管理权限只由账号角色决定：公网、局域网、Tailscale、本机直连对所有账号一视同仁。
     request["_wb_access"] = access
     return access
 
@@ -938,20 +1429,33 @@ def _require_admin(request: web.Request) -> web.Response | None:
 
 
 def _request_owner(request: web.Request) -> str:
-    """数据归属：本机空串、账户 `acct:<id>`、旧设备用设备 id。"""
+    """数据归属：本机管理员沿用空串、账户 `acct:<id>`、旧设备用设备 id。"""
     cached = request.get("_wb_owner")
     if cached is not None:
+        token = request.cookies.get(SESSION_COOKIE, "")
+        if token and _session_account(token) is None:
+            _raise_session_invalid()
         return cached
-    if _is_local_admin(request):
-        owner = ""
-    else:
-        account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
-        if account is not None:
-            owner = f"acct:{account['id']}"
-        elif _compat_devices_enabled():
-            owner = _device_key(request)
-        else:
+    session_cookie = request.cookies.get(SESSION_COOKIE, "")
+    account = _session_account(session_cookie)
+    if account is not None:
+        # 本机直连的管理员账号沿用旧的空 owner，保持本地历史图片/提示词归属不变；
+        # 远程管理员仍按 acct:<id> 归属。
+        if account["role"] == "admin" and _is_local_direct(request):
             owner = ""
+        else:
+            owner = f"acct:{account['id']}"
+    elif session_cookie:
+        _raise_session_invalid()
+    elif _compat_devices_enabled():
+        device_id = _device_key(request)
+        owner = (
+            device_id
+            if device_id and _device_approved(device_id) and not _device_limit_reason(device_id)
+            else ""
+        )
+    else:
+        owner = ""
     request["_wb_owner"] = owner
     return owner
 
@@ -959,10 +1463,24 @@ def _request_owner(request: web.Request) -> str:
 def _request_addr(request: web.Request) -> str:
     """队列页显示“从哪来”：本机 / 局域网 IP / Tailscale IP / 公网访客地址。"""
     if _is_public_entry(request):
+        forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
+        if forwarded and forwarded != "public":
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                pass
         return _public_client_addr(request)
     forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
-    if forwarded and not _is_loopback(forwarded):
-        return forwarded
+    if (
+        forwarded
+        and not _is_loopback(forwarded)
+        and _is_loopback(request.remote)
+        and request.headers.get("X-Workbench-Proxied") == "1"
+    ):
+        try:
+            return str(ipaddress.ip_address(forwarded))
+        except ValueError:
+            pass
     remote = (request.remote or "").strip()
     if _is_loopback(remote):
         return "本机"
@@ -1032,15 +1550,14 @@ def _list_devices() -> list[dict]:
 # --------------------------------------------------------------------------
 
 def _current_public_link() -> str:
-    """当前公网地址。Funnel 是固定地址，就算这次会话还没点「开启」，也按它算。"""
+    """当前公网地址只来自已验证处于 running 的隧道。"""
     state = _remote_snapshot()
-    if state.get("status") == "running":
-        return str(state.get("url") or "").strip()
-    if str(_remote_config().get("provider") or "") == "tailscale":
-        host = _tailnet_dns_name()
-        if host:
-            return f"https://{host}"
-    return ""
+    if state.get("status") != "running":
+        return ""
+    url = str(state.get("url") or "").strip()
+    if state.get("provider") == "tailscale" and not _funnel_configured():
+        return ""
+    return url
 
 
 def _link_host(link: str) -> str:
@@ -1081,19 +1598,47 @@ def _token_for_device(device_id: str) -> sqlite3.Row | None:
     return row
 
 
-def _add_token_usage(token_id: str, count: int) -> None:
+def _consume_token_quota(token_id: str, batch: int) -> tuple[bool, str]:
+    """在单个写事务里原子校验并扣减试用额度，防止并发提交超过张数上限。"""
+    count = int(batch)
     with closing(_connect()) as conn:
-        conn.execute(
-            "UPDATE access_tokens SET used=COALESCE(used, 0) + ? WHERE id=?", (int(count), token_id)
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT * FROM access_tokens WHERE id=?", (token_id,)).fetchone()
+            if row is None:
+                conn.rollback()
+                return True, ""
+            info = _token_limits(row)
+            if info["expired"]:
+                conn.rollback()
+                return False, "试用已过期，找管理员续期"
+            if info["remaining"] is not None and count > info["remaining"]:
+                conn.rollback()
+                return False, f"张数不够：还剩 {info['remaining']} 张，你选了 {count} 张"
+            cur = conn.execute(
+                "UPDATE access_tokens SET used=COALESCE(used, 0) + ?"
+                " WHERE id=? AND (quota IS NULL OR COALESCE(used, 0) + ? <= quota)",
+                (count, token_id, count),
+            )
+            if cur.rowcount <= 0:
+                conn.rollback()
+                return False, "张数不够，请减少数量或找管理员加额度"
+            conn.commit()
+            return True, ""
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def _device_limit_reason(device_id: str) -> str:
-    """设备绑的令牌到期/用完 → 返回原因；正常或不限额返回空字符串。"""
+    """设备绑的令牌到期/用完/公网链接已更换 → 返回原因；正常或不限额返回空字符串。"""
     row = _token_for_device(device_id)
     if row is None:
         return ""
+    stored_link = str(row["link"] or "").strip()
+    current_link = _current_public_link()
+    if (stored_link or current_link) and stored_link != current_link:
+        return "公网地址已更换，旧邀请令牌已失效，请找管理员重新邀请"
     info = _token_limits(row)
     if info["expired"]:
         return "试用已过期，找管理员续期后才能继续用"
@@ -1243,20 +1788,60 @@ def _token_row(token_id: str) -> sqlite3.Row | None:
 
 
 _PAIR_FAILS: dict[str, list[float]] = {}
+_PAIR_CREATES: dict[str, list[float]] = {}
+_PAIR_LOCK = threading.Lock()
+_PAIR_MAX_BUCKETS = 1024
+_PAIR_PENDING_LIMIT = 100
+_PAIR_PENDING_TTL = 3600
+
+
+def _pair_prune_locked(now: float) -> None:
+    for bucket in (_PAIR_FAILS, _PAIR_CREATES):
+        for key, hits in list(bucket.items()):
+            fresh = [stamp for stamp in hits if now - stamp < 600]
+            if fresh:
+                bucket[key] = fresh
+            else:
+                bucket.pop(key, None)
+        if len(bucket) > _PAIR_MAX_BUCKETS:
+            overflow = len(bucket) - _PAIR_MAX_BUCKETS
+            oldest = sorted(bucket.items(), key=lambda item: max(item[1] or [0.0]))[:overflow]
+            for key, _ in oldest:
+                bucket.pop(key, None)
 
 
 def _pair_throttled(key: str) -> bool:
     now = time.time()
-    hits = [stamp for stamp in _PAIR_FAILS.get(key, []) if now - stamp < 600]
-    if hits:
-        _PAIR_FAILS[key] = hits
-    else:
-        _PAIR_FAILS.pop(key, None)
-    return len(hits) >= 10
+    with _PAIR_LOCK:
+        _pair_prune_locked(now)
+        hits = _PAIR_FAILS.get(key, [])
+        return len(hits) >= 10
 
 
 def _note_pair_failure(key: str) -> None:
-    _PAIR_FAILS.setdefault(key, []).append(time.time())
+    now = time.time()
+    with _PAIR_LOCK:
+        _pair_prune_locked(now)
+        _PAIR_FAILS.setdefault(key, []).append(now)
+
+
+def _pair_create_allowed(key: str) -> bool:
+    """限制未认证的配对记录创建：每来源 10 次/10 分钟 + 全库待批准上限。"""
+    now = time.time()
+    with _PAIR_LOCK:
+        _pair_prune_locked(now)
+        hits = _PAIR_CREATES.get(key, [])
+        if len(hits) >= 10:
+            return False
+        with closing(_connect()) as conn:
+            pending = conn.execute(
+                "SELECT COUNT(*) AS n FROM devices WHERE status='pending' AND created_at >= ?",
+                (now - _PAIR_PENDING_TTL,),
+            ).fetchone()["n"]
+        if int(pending) >= _PAIR_PENDING_LIMIT:
+            return False
+        _PAIR_CREATES.setdefault(key, []).append(now)
+        return True
 
 
 # --------------------------------------------------------------------------
@@ -1279,6 +1864,16 @@ def _as_flag(value: Any) -> bool:
     return bool(value)
 
 
+def _public_prompt_owner(owner: Any) -> str:
+    """提示词归属标签：绝不把旧设备 id 这类 bearer 凭据原样回给前端。"""
+    value = str(owner or "").strip()
+    if not value:
+        return ""
+    if value.startswith("acct:"):
+        return value
+    return "旧设备"
+
+
 def _prompt_public(row: Any) -> dict:
     return {
         "id": row["id"],
@@ -1286,7 +1881,7 @@ def _prompt_public(row: Any) -> dict:
         "label": row["label"],
         "kind": _prompt_kind(row["kind"]),
         "template": row["template"],
-        "owner": row["owner"],
+        "owner": _public_prompt_owner(row["owner"]),
         "shared": bool(row["shared"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"] or row["created_at"],
@@ -1296,9 +1891,13 @@ def _prompt_public(row: Any) -> dict:
 _PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, created_at, updated_at"
 
 
-def _get_prompt(pid: str) -> dict | None:
+def _get_prompt_row(pid: str) -> sqlite3.Row | None:
     with closing(_connect()) as conn:
-        row = conn.execute(f"SELECT {_PROMPT_COLUMNS} FROM prompts WHERE id=?", (pid,)).fetchone()
+        return conn.execute(f"SELECT {_PROMPT_COLUMNS} FROM prompts WHERE id=?", (pid,)).fetchone()
+
+
+def _get_prompt(pid: str) -> dict | None:
+    row = _get_prompt_row(pid)
     return _prompt_public(row) if row is not None else None
 
 
@@ -1429,7 +2028,7 @@ def _coerce(spec: dict, value: Any) -> Any:
     if kind == "image":
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"{label}：请先上传图片")
-        if ".." in value or value.startswith(("/", "\\")):
+        if _safe_path_component(value) is None:
             raise ValueError(f"{label}：文件名非法")
         return value
 
@@ -1639,11 +2238,98 @@ def _history_error(history: dict) -> str:
 
 
 _CANCEL_RUNS: set[str] = set()
+_RUN_LOCKS: dict[str, asyncio.Lock] = {}
 
 
-async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary_seed: bool = False) -> None:
+def _run_lock(run_id: str) -> asyncio.Lock:
+    lock = _RUN_LOCKS.get(run_id)
+    if lock is None:
+        lock = asyncio.Lock()
+        _RUN_LOCKS[run_id] = lock
+        if len(_RUN_LOCKS) > 512:
+            for key, item in list(_RUN_LOCKS.items()):
+                if key != run_id and not item.locked():
+                    _RUN_LOCKS.pop(key, None)
+    return lock
+
+
+def _cancel_runs_for_owner(owner: str | None) -> None:
+    """账号/设备被撤销或停用时，把其仍在排队的 run 全标记为待取消。"""
+    if not owner:
+        return
+    try:
+        with closing(_connect()) as conn:
+            rows = conn.execute(
+                "SELECT id FROM runs WHERE owner=? AND status IN ('queued','running')", (owner,)
+            ).fetchall()
+        for row in rows:
+            _CANCEL_RUNS.add(row["id"])
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("workbench: cancel owner runs failed owner=%s", owner, exc_info=True)
+
+
+def _owner_can_run(owner: str, template_id: str) -> bool:
+    """轮询/提交前复核执行主体仍有账号/设备权限（禁停用、删号、撤销设备、回收模板）。"""
+    owner = owner or ""
+    if not owner:
+        return True  # 本机管理员/升级前遗留本机 run
+    if owner.startswith("acct:"):
+        row = _account_row_by_id(owner[5:])
+        if row is None or row["disabled"]:
+            return False
+        return _template_allowed(_access_from_account(row), template_id)
+    if not _compat_devices_enabled():
+        return False
+    row = _device_row(owner)
+    if row is None or row["status"] != "approved":
+        return False
+    if _device_limit_reason(owner):
+        return False
+    access = _device_access(owner)
+    return access["admin"] or access["templates"] is None or template_id in access["templates"]
+
+
+async def _cancel_core_prompts(session: aiohttp.ClientSession, prompt_ids: list[str]) -> None:
+    """按 prompt_id 取消 ComfyUI 任务：只对仍在 running 的本 run prompt 发定向 interrupt，
+    绝不再发全局 /interrupt（避免竞态打断刚接手的别的用户的队列任务）。"""
+    ids = [str(pid) for pid in dict.fromkeys(prompt_ids) if pid]
+    if not ids:
+        return
+    running: set[str] = set()
+    try:
+        async with session.get(f"{_base_url()}/queue") as resp:
+            queue = await resp.json()
+        running = {str(entry[1]) for entry in queue.get("queue_running") or [] if len(entry) > 1}
+    except Exception:  # noqa: BLE001 - 队列读不到就只尝试删除等待项
+        LOGGER.exception("workbench: read queue failed")
+    for pid in ids:
+        if pid not in running:
+            continue
+        try:
+            async with session.post(f"{_base_url()}/interrupt", json={"prompt_id": pid}) as resp:
+                await resp.read()
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("workbench: prompt interrupt failed pid=%s", pid)
+    waiting = [pid for pid in ids if pid not in running]
+    if waiting:
+        try:
+            async with session.post(f"{_base_url()}/queue", json={"delete": waiting}) as resp:
+                await resp.read()
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("workbench: queue delete failed")
+
+
+async def _run_batch(
+    run_id: str,
+    template: dict,
+    values: dict,
+    batch: int,
+    vary_seed: bool = False,
+    owner: str = "",
+) -> None:
     base_prompt = json.loads(template["prompt_json"])
     specs = json.loads(template["manifest_json"]).get("params") or []
+    template_id = str(template.get("id") or "")
     items: list[dict] = [
         {"index": i, "status": "queued", "prompt_id": None, "images": [], "error": None}
         for i in range(batch)
@@ -1656,35 +2342,42 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary
         timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=120)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for i in range(batch):
-                if run_id in _CANCEL_RUNS:
-                    break
-                prompt = copy.deepcopy(base_prompt)
-                item_values = _values_for_item(specs, values, used_seeds, vary_seed)
-                try:
-                    _apply_params(prompt, specs, item_values)
-                    _apply_filename_policy(prompt, template["name"], run_id)
-                    _sanitize_prompt(prompt)
-                    seed_keys = [key for key in item_values if "seed" in key.lower()]
-                    if seed_keys:
-                        LOGGER.info(
-                            "workbench: item %s/%s seeds=%s",
-                            i + 1, batch, {key: item_values[key] for key in seed_keys},
-                        )
-                except Exception as exc:  # noqa: BLE001 - 单条失败不应中断整批
-                    items[i].update(status="error", error=str(exc))
+                # 与取消接口使用同一把 per-run 锁：取消请求拿锁时会看到所有已提交的 prompt_id
+                async with _run_lock(run_id):
+                    if not _owner_can_run(owner, template_id):
+                        _CANCEL_RUNS.add(run_id)
+                    if run_id in _CANCEL_RUNS:
+                        break
+                    prompt = copy.deepcopy(base_prompt)
+                    item_values = _values_for_item(specs, values, used_seeds, vary_seed)
+                    try:
+                        _apply_params(prompt, specs, item_values)
+                        _apply_filename_policy(prompt, template["name"], run_id)
+                        _sanitize_prompt(prompt)
+                        seed_keys = [key for key in item_values if "seed" in key.lower()]
+                        if seed_keys:
+                            LOGGER.info(
+                                "workbench: item %s/%s seeds=%s",
+                                i + 1, batch, {key: item_values[key] for key in seed_keys},
+                            )
+                    except Exception as exc:  # noqa: BLE001 - 单条失败不应中断整批
+                        items[i].update(status="error", error=str(exc))
+                        _update_run(run_id, "running", items)
+                        continue
+                    try:
+                        items[i]["prompt_id"] = await _submit(session, prompt)
+                        items[i]["status"] = "running"
+                    except Exception as exc:  # noqa: BLE001
+                        items[i].update(status="error", error=str(exc))
                     _update_run(run_id, "running", items)
-                    continue
-                try:
-                    items[i]["prompt_id"] = await _submit(session, prompt)
-                    items[i]["status"] = "running"
-                except Exception as exc:  # noqa: BLE001
-                    items[i].update(status="error", error=str(exc))
-                _update_run(run_id, "running", items)
 
             pending = [item for item in items if item["status"] == "running"]
             deadline = time.time() + RUN_TIMEOUT
             while pending and time.time() < deadline:
+                if not _owner_can_run(owner, template_id):
+                    _CANCEL_RUNS.add(run_id)
                 if run_id in _CANCEL_RUNS:
+                    await _cancel_core_prompts(session, [item.get("prompt_id") for item in pending])
                     for item in pending:
                         item["status"] = "cancelled"
                         item["error"] = "已取消"
@@ -1740,11 +2433,15 @@ async def _run_batch(run_id: str, template: dict, values: dict, batch: int, vary
 routes = PromptServer.instance.routes
 
 
-def _json_error(message: str, status: int = 400) -> web.Response:
-    return web.json_response({"ok": False, "error": message}, status=status)
+def _json_error(message: str, status: int = 400, code: str = "") -> web.Response:
+    body: dict[str, Any] = {"ok": False, "error": message}
+    if code:
+        body["code"] = code
+    return web.json_response(body, status=status)
 
 
 _NO_CACHE = {"Cache-Control": "no-cache, no-store, must-revalidate"}
+_PRIVATE_NO_CACHE = {"Cache-Control": "private, no-store, no-cache, must-revalidate"}
 
 
 def _template_allowed(access: dict, tid: str) -> bool:
@@ -1795,6 +2492,8 @@ def _input_owner(key: str) -> str | None:
 
 
 def _record_input_owner(key: str, owner: str) -> None:
+    if not key:
+        return
     with closing(_connect()) as conn:
         conn.execute(
             "INSERT OR REPLACE INTO input_owners (key, owner, created_at) VALUES (?,?,?)",
@@ -1807,11 +2506,16 @@ def _image_allowed(owner: str | None, image: dict) -> bool:
     """owner=None 是管理员/本机，能看全部；普通设备只看自己出的图 / 自己上传的参考图。"""
     if owner is None:
         return True
+    key = _fav_key(image)
+    if not key:
+        return False
     if (image.get("type") or "output") == "input":
-        recorded = _input_owner(_fav_key(image))
-        # 老文件（升级前上传、没有归属记录）仍按共享资产放行；新上传的只给上传者
-        return recorded is None or recorded == owner
-    return _run_image_index().get(_fav_key(image)) == owner
+        recorded = _input_owner(key)
+        # 升级前的老文件已在启动迁移中显式标记为 legacy 共享；缺失记录一律拒绝
+        if recorded == "legacy":
+            return True
+        return recorded is not None and recorded == owner
+    return _run_image_index().get(key) == owner
 
 
 @routes.get("/workbench")
@@ -1822,7 +2526,7 @@ async def workbench_page(request: web.Request) -> web.Response:
 
 @routes.get("/workbench/admin")
 async def workbench_admin(request: web.Request) -> web.Response:
-    if _is_public_entry(request) or not _request_access(request)["admin"]:
+    if not _request_access(request)["admin"]:
         return web.Response(status=403, text=_ADMIN_DENIED_PAGE, content_type="text/html")
     return web.FileResponse(os.path.join(_MOBILE_DIR, "admin.html"), headers=_NO_CACHE)
 
@@ -1973,7 +2677,7 @@ async def api_pair(request: web.Request) -> web.Response:
             return web.json_response({
                 "ok": True, "approved": False, "pairing": True, "need_token": True,
             })
-        key = _public_client_addr(request)
+        key = _auth_source(request)
         if _pair_throttled(key):
             return web.json_response({"ok": False, "error": "尝试次数太多，请 10 分钟后再试"}, status=429)
 
@@ -1998,9 +2702,12 @@ async def api_pair(request: web.Request) -> web.Response:
                 "ok": True, "approved": False, "pairing": True, "need_token": True,
                 "error": error,
             })
+        if not _pair_create_allowed(key):
+            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
         new_id = uuid.uuid4().hex[:16]
         name = _guess_device_name(ua)
-        _create_device(new_id, name, ua, token_row["id"])
+        if not _create_device(new_id, name, ua, token_row["id"]):
+            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
         _bind_token(token_row["id"], new_id)
         LOGGER.info("workbench: public device %s paired with token %s", new_id, token_row["id"])
         response = web.json_response({
@@ -2010,13 +2717,24 @@ async def api_pair(request: web.Request) -> web.Response:
             "device": new_id,
             "name": name,
         })
-        response.set_cookie("wb_device", new_id, max_age=365 * 24 * 3600, httponly=True, samesite="Lax")
+        response.set_cookie(
+            "wb_device",
+            _device_secret(new_id),
+            max_age=365 * 24 * 3600,
+            httponly=True,
+            samesite="Lax",
+            secure=True,
+        )
         return response
 
     if not device_id:
+        key = _auth_source(request)
+        if not _pair_create_allowed(key):
+            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
         device_id = uuid.uuid4().hex[:16]
         name = _guess_device_name(ua)
-        _create_device(device_id, name, ua)
+        if not _create_device(device_id, name, ua):
+            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
         response = web.json_response({
             "ok": True,
             "approved": False,
@@ -2024,10 +2742,20 @@ async def api_pair(request: web.Request) -> web.Response:
             "device": device_id,
             "name": name,
         })
-        response.set_cookie("wb_device", device_id, max_age=365 * 24 * 3600, httponly=True, samesite="Lax")
+        response.set_cookie(
+            "wb_device",
+            _device_secret(device_id),
+            max_age=365 * 24 * 3600,
+            httponly=True,
+            samesite="Lax",
+            secure=True,
+        )
         return response
 
-    _create_device(device_id, _guess_device_name(ua), ua)
+    if not _pair_create_allowed(_auth_source(request)):
+        return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
+    if not _create_device(device_id, _guess_device_name(ua), ua):
+        return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
     return web.json_response({
         "ok": True, "approved": False, "pairing": True,
         "device": device_id, "name": _guess_device_name(ua),
@@ -2283,7 +3011,7 @@ async def api_pair_reapply(request: web.Request) -> web.Response:
         with closing(_connect()) as conn:
             conn.execute(
                 "UPDATE devices SET status='pending', last_seen=?, last_addr=? WHERE id=?",
-                (time.time(), (request.remote or "").strip(), device_id),
+                (time.time(), _request_addr(request), device_id),
             )
             conn.commit()
         LOGGER.info("workbench: device %s re-applied after rejection", device_id)
@@ -2392,15 +3120,16 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         return _json_error("提示词不能为空")
     access = _request_access(request)
     template = str(data.get("template") or "").strip()
-    if template:
+    # 「小黑盒」是外部来源标记，不是工作流名，普通账号也允许
+    if template and template != "小黑盒":
         if access["templates"] is not None:
             allowed_names = {
                 item["name"] for item in _list_templates() if item["id"] in access["templates"]
             }
             if template not in allowed_names:
                 return _json_error("没有这个工作流的权限", 403)
-    # 共享只有管理员能开：普通账号存的一律只归自己
-    shared = _as_flag(data.get("shared", True)) if access["admin"] else False
+    # 共享只有管理员能开：普通账号存的一律只归自己；默认不共享，必须显式 opt-in
+    shared = _as_flag(data.get("shared", False)) if access["admin"] else False
     pid = _save_prompt(
         text,
         str(data.get("label") or "").strip() or None,
@@ -2423,12 +3152,16 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         return _json_error("请求体必须是对象")
     access = _request_access(request)
     pid = request.match_info["pid"]
-    row = _get_prompt(pid)
+    row = _get_prompt_row(pid)
     if row is None:
         return _json_error("提示词不存在", 404)
     owner = None if access["admin"] else _request_owner(request)
-    if owner is not None and (row.get("owner") or "") != owner:
-        return _json_error("只能改自己的提示词", 403)
+    if owner is not None:
+        raw_owner = row["owner"]
+        # 必须比较数据库原始 owner（区分 NULL / 空串），不能拿脱敏后的公开标签比较：
+        # 否则空 owner 会匹配本机/旧版 owner IS NULL 的提示词。
+        if raw_owner is None or str(raw_owner) == "" or str(raw_owner) != owner:
+            return _json_error("只能改自己的提示词", 403)
 
     fields: dict = {}
     if "text" in data:
@@ -2460,9 +3193,166 @@ async def api_prompt_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+# --------------------------------------------------------------------------
+# 小黑盒帖子提示词导入
+# --------------------------------------------------------------------------
+
+_XHH_SERVICE: XhhService | None = None
+_XHH_LOCK = threading.Lock()
+_XHH_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="workbench-xhh")
+_XHH_LIMIT = threading.BoundedSemaphore(8)
+
+
+def _xhh_service() -> XhhService:
+    global _XHH_SERVICE
+    with _XHH_LOCK:
+        if _XHH_SERVICE is None:
+            _XHH_SERVICE = XhhService(_DATA_DIR)
+        return _XHH_SERVICE
+
+
+def _xhh_owner(request: web.Request) -> str | None:
+    """小黑盒浏览器配置归属：必须有有效账号或显式开启且已批准的旧设备身份。"""
+    session_cookie = request.cookies.get(SESSION_COOKIE, "")
+    account = _session_account(session_cookie)
+    if account is not None:
+        # 本机直连管理员继续使用旧的 local 档案，避免升级后丢失已登录的小黑盒状态
+        if account["role"] == "admin" and _is_local_direct(request):
+            return "local"
+        return f"acct:{account['id']}"
+    if session_cookie:
+        return None
+    if _compat_devices_enabled():
+        device = _device_key(request)
+        if device and _device_approved(device) and not _device_limit_reason(device):
+            return device
+    return None
+
+
+async def _xhh_run(method: str, *args: Any) -> Any:
+    if not _XHH_LIMIT.acquire(blocking=False):
+        raise XhhError("小黑盒服务繁忙，请稍后重试", "busy", 429)
+    try:
+        service = _xhh_service()
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(_XHH_EXECUTOR, getattr(service, method), *args)
+    finally:
+        _XHH_LIMIT.release()
+
+
+@routes.get("/workbench/api/xhh/status")
+async def api_xhh_status(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    try:
+        logged_in = await _xhh_run("status", owner)
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, "logged_in": bool(logged_in)})
+
+
+@routes.post("/workbench/api/xhh/extract")
+async def api_xhh_extract(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    raw = data.get("input") or data.get("url") or data.get("text") or ""
+    try:
+        result = await _xhh_run("extract", owner, str(raw))
+    except XhhError as exc:
+        LOGGER.info("workbench: xhh extract failed code=%s msg=%s", exc.code, exc.message)
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
+@routes.post("/workbench/api/xhh/login/qr")
+async def api_xhh_qr_start(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    force = False
+    if request.can_read_body:
+        try:
+            data = await request.json()
+            if isinstance(data, dict):
+                force = bool(_as_flag(data.get("force", False)))
+        except Exception:  # noqa: BLE001 - 无请求体/非 JSON 时按普通登录处理
+            force = False
+    try:
+        result = await _xhh_run("qr_start", owner, force)
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
+@routes.get("/workbench/api/xhh/login/qr/{qr_id}")
+async def api_xhh_qr_poll(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    try:
+        result = await _xhh_run("qr_poll", owner, request.match_info["qr_id"])
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
+@routes.post("/workbench/api/xhh/login/send_code")
+async def api_xhh_send_code(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    try:
+        result = await _xhh_run(
+            "send_code", owner, str(data.get("phone") or ""), bool(_as_flag(data.get("force", False)))
+        )
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
+@routes.post("/workbench/api/xhh/login/code")
+async def api_xhh_verify_code(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    try:
+        result = await _xhh_run(
+            "verify_code",
+            owner,
+            str(data.get("phone") or ""),
+            str(data.get("code") or ""),
+            bool(_as_flag(data.get("force", False))),
+        )
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
 @routes.post("/workbench/api/login")
 async def api_login(request: web.Request) -> web.Response:
     """App / 网页用账号密码登录，成功后下发 wb_session Cookie。"""
+    if not _request_is_https(request):
+        return _json_error("必须使用 HTTPS 登录", 403)
     try:
         data = await request.json()
     except json.JSONDecodeError:
@@ -2470,17 +3360,43 @@ async def api_login(request: web.Request) -> web.Response:
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
     source = _auth_source(request)
-    if _auth_blocked(source):
+    account_exists = bool(username) and _find_account(username) is not None
+    ticket = _auth_begin(source, username, account_exists)
+    if ticket is None:
         return _too_many_attempts(False)
-    row = _login_account(username, password) if username else None
-    if row is None:
-        _note_auth_failure(source)
-        return _json_error("用户名或密码不对", 401)
-    _clear_auth_failures(source)
-    session = _session_create(row["id"])
-    response = web.json_response({"ok": True, "account": _account_public(row)})
+    try:
+        await _auth_pace_account(username)
+        row = _login_account(username, password) if username else None
+        if row is None:
+            _auth_finish(ticket, False)
+            return _json_error("用户名或密码不对", 401)
+        initial_password = bool(row["password_is_initial"])
+        session = _session_create(row["id"], row["password_hash"])
+        if not session:
+            _auth_finish(ticket, False)
+            return _json_error("账号状态或密码已变化，请重试", 409)
+        _auth_finish(ticket, True)
+    except Exception:
+        _auth_finish(ticket, False)
+        raise
+    if session and _session_account(session) is not None:
+        if initial_password:
+            _retire_initial_password_file()
+            LOGGER.warning("workbench: 管理员初始密码已使用并作废，请立即设置新密码 user=%s", row["username"])
+        _link_device_to_account(request, row["id"])
+    response = web.json_response({
+        "ok": True,
+        "account": _account_public(row),
+        "server_id": _server_id(),
+        "password_change_required": bool(initial_password),
+    })
     response.set_cookie(
-        SESSION_COOKIE, session, max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax"
+        SESSION_COOKIE,
+        session,
+        max_age=SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="Lax",
+        secure=_login_cookie_secure(request),
     )
     LOGGER.info("workbench: 账号登录成功（API）user=%s", row["username"])
     return response
@@ -2490,7 +3406,9 @@ async def api_login(request: web.Request) -> web.Response:
 async def api_logout(request: web.Request) -> web.Response:
     _session_destroy(request.cookies.get(SESSION_COOKIE, ""))
     response = web.json_response({"ok": True})
-    response.del_cookie(SESSION_COOKIE)
+    response.del_cookie(
+        SESSION_COOKIE, secure=_login_cookie_secure(request), httponly=True, samesite="Lax"
+    )
     return response
 
 
@@ -2603,40 +3521,71 @@ async def api_account_update(request: web.Request) -> web.Response:
 
     updates: list[str] = []
     params: list = []
+    password_changed = False
+    role_changed = False
+    disabled_changed = False
+    templates_changed = False
+    templates_raw: str | None = None
     if "password" in data:
         password = str(data.get("password") or "")
         if len(password) < 4:
             return _json_error("密码至少 4 位")
         updates.append("password_hash=?")
         params.append(_hash_password(password))
+        updates.append("password_is_initial=0")
+        password_changed = True
+    new_role = str(row["role"])
     if "role" in data:
         role = "admin" if str(data.get("role")) == "admin" else "user"
         if role != "admin" and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
             return _json_error("至少要留一个管理员账户")
         updates.append("role=?")
         params.append(role)
+        new_role = role
+        role_changed = role != str(row["role"])
     if "templates" in data:
         templates = data.get("templates")
         if templates is not None and not isinstance(templates, list):
             return _json_error("templates 必须是数组或 null")
-        updates.append("templates=?")
-        params.append(
+        templates_raw = (
             None if templates is None else json.dumps(sorted({str(item) for item in templates}))
         )
+        updates.append("templates=?")
+        params.append(templates_raw)
+        templates_changed = True
+    elif role_changed and new_role != "admin":
+        # 管理员降级为普通账号时，NULL 会被解释为“全部模板”；未显式给 templates 就收紧为空集。
+        templates_raw = "[]"
+        updates.append("templates=?")
+        params.append(templates_raw)
+        templates_changed = True
     if "disabled" in data:
         disabled = bool(data.get("disabled"))
         if disabled and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
             return _json_error("至少要留一个管理员账户")
         updates.append("disabled=?")
         params.append(1 if disabled else 0)
+        disabled_changed = disabled != bool(row["disabled"])
     if not updates:
         return _json_error("没有要改的字段")
     params.append(account_id)
+    revoked_devices: list[str] = []
     with closing(_connect()) as conn:
         conn.execute(f"UPDATE accounts SET {', '.join(updates)} WHERE id=?", tuple(params))
-        if "password" in data or data.get("disabled"):
+        if password_changed or disabled_changed or role_changed:
             conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        if password_changed or disabled_changed or role_changed:
+            revoked_devices = _revoke_account_devices(conn, account_id)
+        if templates_changed:
+            _sync_account_devices_templates(conn, account_id, templates_raw)
         conn.commit()
+    if password_changed or disabled_changed or role_changed:
+        _cancel_runs_for_owner(f"acct:{account_id}")
+        _forget_xhh_owner(f"acct:{account_id}")
+        for device_id in revoked_devices:
+            _cancel_runs_for_owner(device_id)
+            _forget_xhh_owner(device_id)
+        _retire_initial_password_file()
     return web.json_response({"ok": True, "account": _account_payload(_account_row_by_id(account_id))})
 
 
@@ -2653,8 +3602,15 @@ async def api_account_delete(request: web.Request) -> web.Response:
         return _json_error("至少要留一个管理员账户")
     with closing(_connect()) as conn:
         conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        revoked_devices = _revoke_account_devices(conn, account_id)
         conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
         conn.commit()
+    _cancel_runs_for_owner(f"acct:{account_id}")
+    _forget_xhh_owner(f"acct:{account_id}")
+    for device_id in revoked_devices:
+        _cancel_runs_for_owner(device_id)
+        _forget_xhh_owner(device_id)
+    _retire_initial_password_file()
     LOGGER.info("workbench: 删除账户 %s", row["username"])
     return web.json_response({"ok": True})
 
@@ -2769,6 +3725,7 @@ async def api_templates(request: web.Request) -> web.Response:
             }
     return web.json_response({
         "ok": True,
+        "server_id": _server_id(),
         "templates": templates,
         "admin": access["admin"],
         "restricted": access["templates"] is not None,
@@ -2810,9 +3767,18 @@ async def api_workflow_get(request: web.Request) -> web.Response:
     if blocked is not None:
         return blocked
     name = request.match_info["name"]
-    base = os.path.abspath(_WORKFLOW_DIR)
-    full = os.path.abspath(os.path.join(base, name.replace("/", os.sep)))
-    if not full.startswith(base + os.sep) or not full.lower().endswith(".json") or not os.path.isfile(full):
+    if "\\" in name or name.startswith("/") or re.match(r"^[A-Za-z]:", name):
+        return _json_error("工作流不存在", 404)
+    parts = name.split("/")
+    if not parts or any(_safe_path_component(part) is None for part in parts):
+        return _json_error("工作流不存在", 404)
+    base = os.path.realpath(_WORKFLOW_DIR)
+    full = os.path.realpath(os.path.join(base, *parts))
+    try:
+        inside = os.path.commonpath([base, full]) == base and full != base
+    except ValueError:
+        inside = False
+    if not inside or not full.lower().endswith(".json") or not os.path.isfile(full):
         return _json_error("工作流不存在", 404)
     try:
         with open(full, encoding="utf-8") as handle:
@@ -3059,6 +4025,47 @@ async def api_template_delete(request: web.Request) -> web.Response:
     return web.json_response({"ok": True})
 
 
+_TEMPLATE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _sanitize_manifest(manifest: Any) -> dict:
+    """校验/清洗模板 manifest：min/max/step 只允许合法数字（step 额外允许 'any'）。"""
+    base = manifest if isinstance(manifest, dict) else {}
+    params = base.get("params")
+    if not isinstance(params, list):
+        params = []
+    cleaned: list[dict] = []
+    for spec in params:
+        if not isinstance(spec, dict):
+            continue
+        item = dict(spec)
+        for field in ("min", "max", "step"):
+            value = item.get(field)
+            if field == "step" and isinstance(value, str) and value.strip().lower() == "any":
+                item[field] = "any"
+                continue
+            if value is None or value == "":
+                item[field] = None
+                continue
+            if isinstance(value, bool):
+                item[field] = None
+                continue
+            try:
+                number = float(value)
+            except (TypeError, ValueError):
+                item[field] = None
+                continue
+            if not math.isfinite(number):
+                item[field] = None
+                continue
+            item[field] = int(number) if number.is_integer() else number
+        cleaned.append(item)
+    result = dict(base)
+    result["params"] = cleaned
+    result.setdefault("version", 1)
+    return result
+
+
 @routes.post("/workbench/api/publish")
 async def api_publish(request: web.Request) -> web.Response:
     blocked = _require_admin(request)
@@ -3073,6 +4080,9 @@ async def api_publish(request: web.Request) -> web.Response:
     prompt = data.get("prompt")
     manifest = data.get("manifest") or {}
     params = manifest.get("params") if isinstance(manifest, dict) else None
+    requested_id = data.get("id")
+    if requested_id not in (None, "") and not _TEMPLATE_ID_RE.fullmatch(str(requested_id)):
+        return _json_error("模板 id 格式不合法")
 
     if not isinstance(prompt, dict) or not prompt:
         return _json_error("缺少工作流（API 格式）")
@@ -3102,20 +4112,20 @@ async def api_publish(request: web.Request) -> web.Response:
             "label": str(spec.get("label") or input_name)[:60],
             "type": kind,
             "default": spec.get("default"),
-            "min": spec.get("min"),
-            "max": spec.get("max"),
-            "step": spec.get("step"),
             "options": spec.get("options") if isinstance(spec.get("options"), list) else None,
             "multiline": bool(spec.get("multiline")),
             "integer": bool(spec.get("integer")),
             "random": bool(spec.get("random")),
         })
+    cleaned = _sanitize_manifest({"params": cleaned})["params"]
 
     source = str(data.get("source") or "").strip()[:200] or None
     _normalize_param_labels(prompt, cleaned)
     # 发布时也不带画布里的提示词，手机打开就是空白
     _blank_text_params(prompt, cleaned)
-    tid, created = _save_template(name, prompt, {"version": 1, "params": cleaned}, data.get("id"), source)
+    tid, created = _save_template(
+        name, prompt, {"version": 1, "params": cleaned}, requested_id or None, source
+    )
     LOGGER.info("workbench: published template %s (%s params, source=%s, created=%s)", tid, len(cleaned), source, created)
     return web.json_response({
         "ok": True,
@@ -3144,30 +4154,43 @@ async def api_generate(request: web.Request) -> web.Response:
     values = data.get("params") or {}
     if not isinstance(values, dict):
         return _json_error("params 必须是对象")
+    specs = json.loads(row["manifest_json"]).get("params") or []
     if not access["admin"]:
-        values = _guest_values(json.loads(row["manifest_json"]).get("params") or [], values)
+        values = _guest_values(specs, values)
+    # 参考图参数必须是服务端已知归属的 input 文件名，拒绝路径和别人的文件
+    viewer_owner = _view_owner(request)
+    for spec in specs:
+        if spec.get("type") != "image":
+            continue
+        key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
+        if key not in values or values.get(key) in (None, ""):
+            continue
+        raw_value = values.get(key)
+        if not isinstance(raw_value, str) or _safe_path_component(raw_value) is None:
+            return _json_error(f"{spec.get('label') or '图片'}：文件名非法")
+        if viewer_owner is not None and not _image_allowed(
+            viewer_owner, {"type": "input", "filename": raw_value}
+        ):
+            return _json_error(f"{spec.get('label') or '图片'}：没有这张参考图的权限", 403)
     try:
         batch = max(1, min(MAX_BATCH, int(data.get("batch") or 1)))
     except (TypeError, ValueError):
         batch = 1
 
-    # 公网试用设备按令牌算额度：有效期 + 张数上限（提交时按张数扣）
-    token_row = _token_for_device(_request_owner(request))
+    # 公网试用设备按令牌算额度：有效期 + 张数上限（单个写事务内原子校验并扣减）
+    owner = _request_owner(request)
+    token_row = _token_for_device(owner)
     if token_row is not None:
-        info = _token_limits(token_row)
-        if info["expired"]:
-            return _json_error("试用已过期，找管理员续期", 403)
-        if info["remaining"] is not None and batch > info["remaining"]:
-            return _json_error(f"张数不够：还剩 {info['remaining']} 张，你选了 {batch} 张", 403)
-        _add_token_usage(token_row["id"], batch)
-
+        ok, error = _consume_token_quota(token_row["id"], batch)
+        if not ok:
+            return _json_error(error, 403)
     run_id = _create_run(
-        row["id"], row["name"], values, batch, _request_owner(request),
+        row["id"], row["name"], values, batch, owner,
         addr=_request_addr(request),
         token_id=(token_row["id"] if token_row is not None else None),
     )
     task = asyncio.create_task(
-        _run_batch(run_id, dict(row), values, batch, bool(data.get("vary_seed")))
+        _run_batch(run_id, dict(row), values, batch, bool(data.get("vary_seed")), owner)
     )
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
@@ -3285,10 +4308,9 @@ async def api_backup_restore(request: web.Request) -> web.Response:
             if not name or not isinstance(prompt, dict) or not prompt:
                 skipped += 1
                 continue
-            tid = str(template.get("id") or uuid.uuid4().hex[:12])
-            manifest = template.get("manifest")
-            if not isinstance(manifest, dict):
-                manifest = {"version": 1, "params": []}
+            tid_candidate = str(template.get("id") or "")
+            tid = tid_candidate if _TEMPLATE_ID_RE.fullmatch(tid_candidate) else uuid.uuid4().hex[:12]
+            manifest = _sanitize_manifest(template.get("manifest"))
             conn.execute(
                 """INSERT INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)
                    VALUES(?,?,?,?,?,?,?,?)
@@ -3319,12 +4341,15 @@ async def api_backup_restore(request: web.Request) -> web.Response:
             if not text:
                 skipped += 1
                 continue
+            prompt_id_candidate = str(prompt.get("id") or "")
             conn.execute(
                 "INSERT OR IGNORE INTO prompts"
                 "(id, text, label, kind, template, owner, shared, created_at, updated_at)"
                 " VALUES(?,?,?,?,?,?,?,?,?)",
                 (
-                    str(prompt.get("id") or uuid.uuid4().hex[:12]),
+                    prompt_id_candidate
+                    if _TEMPLATE_ID_RE.fullmatch(prompt_id_candidate)
+                    else uuid.uuid4().hex[:12],
                     text[:8000],
                     (prompt.get("label") or "")[:60] or None,
                     _prompt_kind(prompt.get("kind")),
@@ -3439,17 +4464,21 @@ async def api_disk_cleanup(request: web.Request) -> web.Response:
     if not isinstance(data, dict):
         return _json_error("请求体格式不对")
 
-    root = _output_root()
+    root = os.path.realpath(_output_root())
     dry_run = bool(data.get("dry_run"))
-    rel = str(data.get("path") or "").replace("\\", "/").strip("/")
+    rel_raw = str(data.get("path") or "").replace("\\", "/")
     older = data.get("older_than_days")
     cutoff = 0.0
-    if rel:
-        if ".." in rel.split("/") or re.match(r"^[A-Za-z]:", rel):
+    if rel_raw.strip("/"):
+        rel = rel_raw.strip("/")
+        if rel.startswith("/") or re.match(r"^[A-Za-z]:", rel):
             return _json_error("路径不合法")
-        target = os.path.abspath(os.path.join(root, rel))
+        parts = rel.split("/")
+        if any(_safe_path_component(part) is None for part in parts):
+            return _json_error("路径不合法")
+        target = os.path.realpath(os.path.join(root, *parts))
         try:
-            if os.path.commonpath([root, target]) != root or not os.path.isdir(target):
+            if os.path.commonpath([root, target]) != root or target == root or not os.path.isdir(target):
                 return _json_error("目录不存在或不在输出目录里", 404)
         except ValueError:
             return _json_error("路径不合法")
@@ -3870,34 +4899,72 @@ async def api_runs(request: web.Request) -> web.Response:
     })
 
 
-def _image_source_path(image: dict) -> str | None:
-    """把 {filename, subfolder, type} 还原成磁盘路径，取不到返回 None。
+def _safe_path_component(raw: Any) -> str | None:
+    """单个路径分量：拒绝分隔符、盘符/ADS、NUL、以及 Windows 会 trim 的尾部空格/点。"""
+    if not isinstance(raw, str) or not raw or "\x00" in raw:
+        return None
+    if "/" in raw or "\\" in raw or ":" in raw:
+        return None
+    trimmed = raw.rstrip(" .")
+    if trimmed in ("", ".", "..") or trimmed != raw:
+        return None
+    return raw
 
-    subfolder 是客户端给的，绝对路径 / UNC / .. 都必须在拼完后确认还落在这个目录里，
-    否则 /api/images/delete 能被用来删机器上的任意文件。
-    """
-    filename = os.path.basename(str(image.get("filename") or ""))
-    if not filename:
+
+def _canonical_subfolder(raw: Any) -> str | None:
+    text = str(raw or "").replace("\\", "/")
+    if text.startswith("/") or re.match(r"^[A-Za-z]:", text):
         return None
-    subfolder = str(image.get("subfolder") or "")
-    if ".." in subfolder.replace("\\", "/").split("/"):
+    if not text:
+        return ""
+    parts: list[str] = []
+    for part in text.split("/"):
+        comp = _safe_path_component(part)
+        if comp is None:
+            return None
+        parts.append(comp)
+    return "/".join(parts)
+
+
+def _canonical_image_key(image: dict) -> str | None:
+    if not isinstance(image, dict):
         return None
-    if os.path.isabs(subfolder) or subfolder.startswith(("/", "\\")):
+    kind = str(image.get("type") or "output").strip().lower()
+    if not re.fullmatch(r"[a-z][a-z0-9_-]{0,31}", kind):
         return None
+    filename = _safe_path_component(str(image.get("filename") or ""))
+    if filename is None:
+        return None
+    subfolder = _canonical_subfolder(image.get("subfolder"))
+    if subfolder is None:
+        return None
+    return f"{kind}/{subfolder}/{filename}"
+
+
+def _image_source_path(image: dict) -> str | None:
+    """把 {filename, subfolder, type} 还原成磁盘路径，取不到返回 None。"""
+    filename = _safe_path_component(str(image.get("filename") or ""))
+    if filename is None:
+        return None
+    subfolder = _canonical_subfolder(image.get("subfolder"))
+    if subfolder is None:
+        return None
+    kind = str(image.get("type") or "output").strip().lower()
     try:
-        base = folder_paths.get_directory_by_type(str(image.get("type") or "output"))
+        base = folder_paths.get_directory_by_type(kind)
     except Exception:
         return None
     if not base:
         return None
-    base = os.path.abspath(base)
-    path = os.path.abspath(os.path.join(base, subfolder, filename))
+    base = os.path.realpath(base)
+    parts = subfolder.split("/") if subfolder else []
+    target = os.path.realpath(os.path.join(base, *parts, filename))
     try:
-        if os.path.commonpath([base, path]) != base:
+        if os.path.commonpath([base, target]) != base:
             return None
     except ValueError:
         return None
-    return path
+    return target
 
 
 _FACT_CACHE: dict[str, tuple[int, dict]] = {}
@@ -4043,9 +5110,8 @@ def _download_name(raw: str | None, fallback: str) -> str:
 
 def _fav_key(image: dict) -> str:
     # ComfyUI 在 Windows 上返回的 subfolder 是 image\2026-12-08（反斜杠），
-    # 客户端可能传 image/2026-12-08；统一成 / 再比对，避免同图两个 key
-    subfolder = (image.get("subfolder") or "").replace("\\", "/")
-    return f"{image.get('type') or 'output'}/{subfolder}/{image.get('filename') or ''}"
+    # 客户端可能传 image/2026-12-08；统一规范化成唯一 key，非法路径返回空串。
+    return _canonical_image_key(image) or ""
 
 
 def _dedupe_images(images: list) -> list:
@@ -4209,6 +5275,7 @@ async def api_download(request: web.Request) -> web.Response:
                 body=payload,
                 status=response.status,
                 headers={
+                    **_PRIVATE_NO_CACHE,
                     "Content-Disposition": disposition,
                     "Content-Type": response.headers.get("Content-Type", "application/octet-stream"),
                 },
@@ -4218,47 +5285,26 @@ async def api_download(request: web.Request) -> web.Response:
 @routes.post("/workbench/api/runs/{rid}/cancel")
 async def api_run_cancel(request: web.Request) -> web.Response:
     rid = request.match_info["rid"]
-    row = _get_run(rid)
-    if row is None:
-        return _json_error("任务不存在", 404)
-    if not _run_visible(row, _view_owner(request)):
-        return _json_error("没有访问这个任务的权限", 403)
-    if row["status"] not in ("queued", "running"):
-        return web.json_response({"ok": True, "cancelled": False, "reason": "任务已经结束"})
-
-    _CANCEL_RUNS.add(rid)
-    try:
-        items = json.loads(row["items_json"] or "[]")
-    except ValueError:
-        items = []
-    prompt_ids = [item.get("prompt_id") for item in items if item.get("prompt_id")]
+    # 与 _run_batch 的「检查取消 → 提交 → 持久化 prompt_id」临界区互斥：
+    # 拿到锁后重新读数据库，绝不会漏掉刚提交的 prompt_id。
+    async with _run_lock(rid):
+        row = _get_run(rid)
+        if row is None:
+            return _json_error("任务不存在", 404)
+        if not _run_visible(row, _view_owner(request)):
+            return _json_error("没有访问这个任务的权限", 403)
+        if row["status"] not in ("queued", "running"):
+            return web.json_response({"ok": True, "cancelled": False, "reason": "任务已经结束"})
+        _CANCEL_RUNS.add(rid)
+        try:
+            items = json.loads(row["items_json"] or "[]")
+        except ValueError:
+            items = []
+        prompt_ids = [item.get("prompt_id") for item in items if item.get("prompt_id")]
 
     timeout = aiohttp.ClientTimeout(total=15, connect=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        running: set[str] = set()
-        try:
-            async with session.get(f"{_base_url()}/queue") as resp:
-                queue = await resp.json()
-            running = {entry[1] for entry in queue.get("queue_running") or [] if len(entry) > 1}
-        except Exception:  # noqa: BLE001 - 队列读不到就只走本地取消
-            LOGGER.exception("workbench: read queue failed")
-
-        # 正在跑的打断它，还没开始的从队列里删掉
-        if running & set(prompt_ids):
-            try:
-                async with session.post(f"{_base_url()}/interrupt") as resp:
-                    await resp.read()
-            except Exception:  # noqa: BLE001
-                LOGGER.exception("workbench: interrupt failed")
-
-        waiting = [pid for pid in prompt_ids if pid not in running]
-        if waiting:
-            try:
-                async with session.post(f"{_base_url()}/queue", json={"delete": waiting}) as resp:
-                    await resp.read()
-            except Exception:  # noqa: BLE001
-                LOGGER.exception("workbench: queue delete failed")
-
+        await _cancel_core_prompts(session, prompt_ids)
     return web.json_response({"ok": True, "cancelled": True})
 
 
@@ -4273,6 +5319,12 @@ async def api_run(request: web.Request) -> web.Response:
     for item in items:
         item["images"] = _dedupe_images(item.get("images") or [])
         _attach_image_facts(item["images"])
+    try:
+        params = json.loads(row["params_json"] or "{}")
+    except (TypeError, ValueError):
+        params = {}
+    if not isinstance(params, dict):
+        params = {}
     return web.json_response({
         "ok": True,
         "run": {
@@ -4280,6 +5332,8 @@ async def api_run(request: web.Request) -> web.Response:
             "template_name": row["template_name"],
             "status": row["status"],
             "items": items,
+            "batch": len(items),
+            "params": params,
             "created_at": row["created_at"],
             "finished_at": row["finished_at"],
             "addr": row["addr"] or "",
@@ -4290,6 +5344,19 @@ async def api_run(request: web.Request) -> web.Response:
 
 _MAX_UPLOAD = 32 * 1024 * 1024
 _IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+async def _read_part_limited(part: Any, limit: int) -> bytes:
+    """流式读取 multipart 分段，超过剩余字节额度立即拒绝，避免 chunked 绕过 Content-Length。"""
+    buffer = bytearray()
+    while True:
+        chunk = await part.read_chunk(65536)
+        if not chunk:
+            break
+        if len(buffer) + len(chunk) > limit:
+            raise ValueError("too large")
+        buffer.extend(chunk)
+    return bytes(buffer)
 
 
 @routes.post("/workbench/api/upload")
@@ -4309,13 +5376,23 @@ async def api_upload(request: web.Request) -> web.Response:
     data: bytes | None = None
     filename = ""
     content_type = "application/octet-stream"
-    async for part in reader:
-        if part.name == "image":
-            filename = part.filename or ""
-            content_type = part.headers.get("Content-Type") or "application/octet-stream"
-            data = await part.read()
-        else:
-            await part.read()
+    used = 0
+    try:
+        async for part in reader:
+            remaining = _MAX_UPLOAD - used
+            if part.name == "image":
+                if data is not None:
+                    return _json_error("只能上传一张图片", 400)
+                filename = part.filename or ""
+                content_type = part.headers.get("Content-Type") or "application/octet-stream"
+                chunk = await _read_part_limited(part, remaining)
+                used += len(chunk)
+                data = chunk
+            else:
+                chunk = await _read_part_limited(part, remaining)
+                used += len(chunk)
+    except ValueError:
+        return _json_error("文件太大（上限 32 MB）", 413)
     if not data:
         return _json_error("缺少 image 文件")
     if len(data) > _MAX_UPLOAD:
@@ -4325,7 +5402,8 @@ async def api_upload(request: web.Request) -> web.Response:
         return _json_error("只支持 png / jpg / webp / gif / bmp", 400)
 
     owner = _request_owner(request)
-    safe_name = f"{(owner or 'local')[:8]}_{uuid.uuid4().hex[:10]}{ext}"
+    owner_tag = re.sub(r"[^A-Za-z0-9_]", "_", owner or "local")[:8] or "local"
+    safe_name = f"{owner_tag}_{uuid.uuid4().hex[:10]}{ext}"
     form = aiohttp.FormData()
     form.add_field("image", data, filename=safe_name, content_type=content_type)
     form.add_field("type", "input")
@@ -4341,8 +5419,13 @@ async def api_upload(request: web.Request) -> web.Response:
                     name = str(info.get("name") or "")
                     subfolder = str(info.get("subfolder") or "")
                     kind = str(info.get("type") or "input")
-                    if name:
-                        _record_input_owner(f"{kind}/{subfolder}/{name}", owner)
+                    key = _canonical_image_key({
+                        "type": kind,
+                        "subfolder": subfolder,
+                        "filename": name,
+                    })
+                    if key:
+                        _record_input_owner(key, owner)
                 except (ValueError, TypeError):
                     LOGGER.debug("workbench: record input owner failed", exc_info=True)
             return web.Response(body=payload, status=resp.status, content_type="application/json")
@@ -4366,14 +5449,14 @@ async def api_image(request: web.Request) -> web.Response:
         width = max(32, min(2048, int(width_param)))
         thumb = await _ensure_thumbnail(query, width)
         if thumb:
-            return web.FileResponse(thumb, headers={"Cache-Control": "public, max-age=604800"})
+            return web.FileResponse(thumb, headers=_PRIVATE_NO_CACHE)
 
     timeout = aiohttp.ClientTimeout(total=300, connect=10)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{_base_url()}/view", params=query) as upstream:
             response = web.StreamResponse(
                 status=upstream.status,
-                headers={"Cache-Control": "public, max-age=3600"},
+                headers=_PRIVATE_NO_CACHE,
             )
             response.content_type = upstream.headers.get("Content-Type", "application/octet-stream")
             if upstream.content_length:
@@ -4386,6 +5469,9 @@ async def api_image(request: web.Request) -> web.Response:
 
 
 _THUMB_FORMAT: str | None = None
+_THUMB_MAX_PIXELS = 16_000_000
+_THUMB_MAX_SIDE = 8192
+_THUMB_RENDER_LIMIT = asyncio.Semaphore(2)
 
 
 def _thumb_format() -> str:
@@ -4427,6 +5513,19 @@ def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
         from PIL import Image
 
         with Image.open(io.BytesIO(data)) as image:
+            source_w, source_h = image.size
+            # 先看文件头里的尺寸，超限直接拒绝，绝不让 convert()/resize() 解码巨量像素。
+            if (
+                source_w <= 0
+                or source_h <= 0
+                or source_w > _THUMB_MAX_SIDE
+                or source_h > _THUMB_MAX_SIDE
+                or source_w * source_h > _THUMB_MAX_PIXELS
+            ):
+                LOGGER.warning(
+                    "workbench: refuse oversized thumbnail source %sx%s", source_w, source_h
+                )
+                return False
             image = image.convert("RGB")
             # 不要放大小图：960 宽的图请求 1280 只会糊，不会更清楚
             width = min(width, image.width)
@@ -4477,7 +5576,9 @@ async def _ensure_thumbnail(query: dict, width: int) -> str | None:
                     return None
                 data = await response.read()
 
-    ok = await loop.run_in_executor(None, _render_thumbnail, data, path, width)
+    # 同时最多渲染 2 张缩略图，避免并发上传+请求把内存/CPU 打满
+    async with _THUMB_RENDER_LIMIT:
+        ok = await loop.run_in_executor(None, _render_thumbnail, data, path, width)
     return path if ok and os.path.isfile(path) else None
 
 
@@ -4500,7 +5601,7 @@ async def _warm_thumbnails(items: list[dict]) -> None:
 
 @routes.get("/workbench/api/health")
 async def api_health(request: web.Request) -> web.Response:
-    return web.json_response({"ok": True, "version": 1})
+    return web.json_response({"ok": True, "version": 1, "server_id": _server_id()})
 
 
 def _lan_ip() -> str:
@@ -4555,8 +5656,10 @@ async def api_info(request: web.Request) -> web.Response:
         return _json_error("需要登录", 403)
     return web.json_response({
         "ok": True,
+        "server_id": _server_id(),
         "lan_ip": _lan_ip(),
         "lan_port": LAN_PORT,
+        "lan_scheme": "https",
         "comfy_port": getattr(PromptServer.instance, "port", None) or 8188,
         "token_enabled": bool(_workbench_token()),
         "auto_sync": _auto_sync_enabled(),
@@ -4582,17 +5685,40 @@ def _workbench_config() -> dict:
 
 
 def _lan_enabled() -> bool:
-    """默认开启；在 user/workbench/config.json 里写 {"lan": false} 可关闭。"""
-    config = _workbench_config()
-    if "lan" in config:
-        return bool(config["lan"])
+    """默认开启；在 user/workbench/config.json 里写 {"lan": false} 可关闭。
+
+    已有配置只合并 lan/lan_port，绝不能用默认模板覆盖 token 等其它安全设置；
+    配置文件损坏时视为错误并关闭入口（不覆盖原文件）。
+    """
+    path = os.path.join(_DATA_DIR, "config.json")
+    if not os.path.exists(path):
+        try:
+            os.makedirs(_DATA_DIR, exist_ok=True)
+            _atomic_write_json(path, {"lan": True, "lan_port": LAN_PORT, "token": ""})
+        except OSError:
+            LOGGER.warning("workbench: 创建默认 config.json 失败", exc_info=True)
+        return True
     try:
-        os.makedirs(_DATA_DIR, exist_ok=True)
-        with open(os.path.join(_DATA_DIR, "config.json"), "w", encoding="utf-8") as handle:
-            json.dump({"lan": True, "lan_port": LAN_PORT, "token": ""}, handle, ensure_ascii=False, indent=2)
-    except OSError:
-        pass
-    return True
+        with open(path, encoding="utf-8-sig") as handle:
+            data = json.load(handle)
+        if not isinstance(data, dict):
+            raise ValueError("config root is not an object")
+    except (OSError, ValueError):
+        LOGGER.error("workbench: config.json 无法读取或格式损坏，已关闭 LAN 入口且不覆盖原文件")
+        return False
+    changed = False
+    if "lan" not in data:
+        data["lan"] = True
+        changed = True
+    if "lan_port" not in data:
+        data["lan_port"] = LAN_PORT
+        changed = True
+    if changed:
+        try:
+            _atomic_write_json(path, data)
+        except OSError:
+            LOGGER.warning("workbench: 合并 config.json 失败", exc_info=True)
+    return bool(data.get("lan", True))
 
 
 def _workbench_token() -> str:
@@ -4638,30 +5764,83 @@ p.tip{color:#9a9aa6;font-size:12px;margin:12px 0 0}
 </form></body></html>"""
 
 
-def _login_page(message: str = "") -> str:
+def _safe_login_next_path(value: str | None) -> str:
+    raw = (value or "").strip()
+    if re.fullmatch(r"/workbench(?:[/?#][^\r\n\\]*)?", raw or ""):
+        return raw
+    return "/workbench"
+
+
+def _login_page(message: str = "", next_path: str = "") -> str:
     error = f'<p class="err">{message}</p>' if message else ""
-    return _LOGIN_PAGE_HEAD.replace("{error}", error)
+    html = _LOGIN_PAGE_HEAD.replace("{error}", error)
+    safe_next = _safe_login_next_path(next_path)
+    if safe_next != "/workbench":
+        html = html.replace(
+            'action="/workbench/_auth"',
+            f'action="/workbench/_auth?next={quote(safe_next, safe="/")}"',
+        )
+    return html
 
 
 async def _handle_login_form(request: web.Request) -> web.Response:
-    source = _auth_source(request)
-    if _auth_blocked(source):
-        return _too_many_attempts(True)
+    next_path = _safe_login_next_path(request.query.get("next"))
+    if not _request_is_https(request):
+        return web.Response(
+            status=403,
+            text=_login_page("必须使用 HTTPS 登录", next_path),
+            content_type="text/html",
+        )
     try:
         form = await request.post()
     except Exception:  # noqa: BLE001
-        return web.Response(status=400, text=_login_page("表单格式不对"), content_type="text/html")
+        return web.Response(
+            status=400, text=_login_page("表单格式不对", next_path), content_type="text/html"
+        )
     username = str(form.get("username") or "").strip()
     password = str(form.get("password") or "")
-    row = _login_account(username, password) if username else None
-    if row is None:
-        _note_auth_failure(source)
-        return web.Response(status=401, text=_login_page("用户名或密码不对"), content_type="text/html")
-    _clear_auth_failures(source)
-    session = _session_create(row["id"])
-    response = _redirect("/workbench")
+    source = _auth_source(request)
+    account_exists = bool(username) and _find_account(username) is not None
+    ticket = _auth_begin(source, username, account_exists)
+    if ticket is None:
+        return _too_many_attempts(True)
+    try:
+        await _auth_pace_account(username)
+        row = _login_account(username, password) if username else None
+        if row is None:
+            _auth_finish(ticket, False)
+            return web.Response(
+                status=401,
+                text=_login_page("用户名或密码不对", next_path),
+                content_type="text/html",
+            )
+        initial_password = bool(row["password_is_initial"])
+        session = _session_create(row["id"], row["password_hash"])
+        if not session:
+            _auth_finish(ticket, False)
+            return web.Response(
+                status=409,
+                text=_login_page("账号状态或密码已变化，请重试", next_path),
+                content_type="text/html",
+            )
+        _auth_finish(ticket, True)
+    except Exception:
+        _auth_finish(ticket, False)
+        raise
+    if _session_account(session) is not None:
+        if initial_password:
+            _retire_initial_password_file()
+            LOGGER.warning("workbench: 管理员初始密码已使用并作废，请立即设置新密码 user=%s", row["username"])
+        _link_device_to_account(request, row["id"])
+    cookie_secure = _login_cookie_secure(request)
+    response = _redirect(next_path, secure=cookie_secure)
     response.set_cookie(
-        SESSION_COOKIE, session, max_age=SESSION_DAYS * 86400, httponly=True, samesite="Lax"
+        SESSION_COOKIE,
+        session,
+        max_age=SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="Lax",
+        secure=cookie_secure,
     )
     LOGGER.info("workbench: 账号登录成功 user=%s", row["username"])
     return response
@@ -4678,70 +5857,296 @@ div{width:min(86vw,340px);background:#1d1d22;border:1px solid #2b2b33;border-rad
 h1{font-size:16px;margin:0 0 10px}
 p{color:#9a9aa6;font-size:13px;margin:0}
 </style></head><body><div>
-<h1>这台设备没有管理权限</h1>
-<p>管理页只能在电脑上打开：http://127.0.0.1:8188/workbench/admin 。在那里可以把本设备设为管理员。</p>
+<h1>当前账号没有管理权限</h1>
+<p>管理权限只由账号角色决定。请退出后用管理员账号登录；或在电脑本机 http://127.0.0.1:8188/workbench/admin 用管理员账号调整角色。</p>
 </div></body></html>"""
 
 
-def _redirect(location: str, token: str = "") -> web.Response:
+def _redirect(location: str, token: str = "", secure: bool = False) -> web.Response:
     response = web.Response(status=302, headers={"Location": location})
     if token:
-        response.set_cookie("wb_token", token, max_age=30 * 24 * 3600, httponly=True, samesite="Lax")
+        response.set_cookie(
+            "wb_token", token, max_age=30 * 24 * 3600, httponly=True, samesite="Lax", secure=secure
+        )
     return response
 
 
-# 口令门限流：同一来源 5 分钟内错 5 次就锁 5 分钟，防止局域网里慢速爆破
+# 口令门限流：失败按 (来源, 用户名) 与用户名独立计数，成功只清当前用户名对应桶。
 AUTH_MAX_FAILS = 5
+AUTH_ACCOUNT_MAX_FAILS = 10
+AUTH_SOURCE_MAX_FAILS = 60
 AUTH_FAIL_WINDOW = 300.0
+AUTH_ACCOUNT_WINDOW = 900.0
 _AUTH_FAILS: dict[str, list[float]] = {}
+_AUTH_INFLIGHT: dict[str, int] = {}
 _AUTH_LOCK = threading.Lock()
+_AUTH_MAX_BUCKETS = 4096
+# 不存在的用户名只能占用 3/4 表容量，为真实账号的正常登录保留空间。
+_AUTH_UNKNOWN_BUCKET_LIMIT = (_AUTH_MAX_BUCKETS * 3) // 4
+_AUTH_ACCOUNT_LOCKS: dict[str, asyncio.Lock] = {}
+_AUTH_ACCOUNT_LAST: dict[str, float] = {}
+
+
+def _source_bucket(raw: str) -> str:
+    return "src:" + hashlib.sha256((raw or "unknown").encode("utf-8")).hexdigest()[:16]
+
+
+def _username_bucket(username: str) -> str:
+    return hashlib.sha256((username or "").strip().lower().encode("utf-8")).hexdigest()[:20]
 
 
 def _auth_source(request: web.Request) -> str:
-    """限流的来源键。经 8189 / 公网入口转发后 request.remote 都是回环，
-    必须换成代理带过来的真实客户端地址，否则一个人错 5 次就锁死所有人。
-    """
+    """限流来源键：只使用服务端看到的连接地址 / 本服务代理写入的可信头。"""
     addr = (request.remote or "").strip()
-    if _is_loopback(addr):
-        forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
-        if forwarded and not _is_loopback(forwarded):
-            return forwarded
-        public = _public_client_addr(request)
-        if public and not _is_loopback(public):
-            return public
-    return addr or "unknown"
+    if not _is_loopback(addr):
+        return _source_bucket(addr)
+    if _is_public_entry(request):
+        # 公网入口后面每个访客必须落到独立桶，不能所有公网客户端共享一个 "public" 桶。
+        # 到达核心的请求使用公网代理写入的可信 X-Workbench-Addr（客户端原头已被剥掉）；
+        # 公网监听器上的表单登录则由 _public_client_addr 按隧道类型解析可信头。
+        if request.get("_wb_public_listener"):
+            client = _public_client_addr(request)
+        else:
+            trusted = (request.headers.get("X-Workbench-Addr") or "").strip()
+            client = trusted if trusted and trusted != "public" else _public_client_addr(request)
+        return _source_bucket("public:" + (client or "公网"))
+    forwarded = (request.headers.get("X-Workbench-Addr") or "").strip()
+    if forwarded and not _is_loopback(forwarded):
+        return _source_bucket(forwarded)
+    return "local"
 
 
-def _auth_blocked(source: str) -> bool:
+def _request_is_https(request: web.Request) -> bool:
+    if request.secure or bool(request.get("_wb_https")):
+        return True
+    if request.headers.get("X-Workbench-Https") == "1":
+        return True
+    # 仅本机直连回环允许明文 HTTP 登录：流量不出网卡，且 Host 必须是预期回环地址+端口。
+    return _is_local_direct(request)
+
+
+def _login_cookie_secure(request: web.Request) -> bool:
+    """本机直连 HTTP 下发的会话 Cookie 不标 Secure（否则浏览器在 http://127.0.0.1 不会回传）；
+    其余入口（HTTPS 局域网/公网/Tailscale）一律 Secure。"""
+    if request.secure or bool(request.get("_wb_https")):
+        return True
+    return not _is_local_direct(request)
+
+
+def _sweep_auth_locked(now: float) -> None:
+    for key, hits in list(_AUTH_FAILS.items()):
+        window = (
+            AUTH_FAIL_WINDOW
+            if key.startswith("pair:") or key.startswith("source:")
+            else AUTH_ACCOUNT_WINDOW
+        )
+        fresh = [stamp for stamp in hits if now - stamp < window]
+        if fresh:
+            _AUTH_FAILS[key] = fresh
+        else:
+            _AUTH_FAILS.pop(key, None)
+    # 不淘汰仍未过期的失败桶：满容量后由 _auth_begin 拒绝新桶（fail closed），
+    # 否则攻击者可以刷 4096 个不存在用户名把目标账户的失败计数挤掉。
+    for key in list(_AUTH_INFLIGHT):
+        if _AUTH_INFLIGHT.get(key, 0) <= 0:
+            _AUTH_INFLIGHT.pop(key, None)
+
+
+def _prune_auth_bucket_locked(key: str, now: float, window: float) -> list[float]:
+    hits = [stamp for stamp in _AUTH_FAILS.get(key, []) if now - stamp < window]
+    if hits:
+        _AUTH_FAILS[key] = hits
+    else:
+        _AUTH_FAILS.pop(key, None)
+    return hits
+
+
+def _auth_key_specs(
+    source: str, username: str, account_exists: bool = True
+) -> list[tuple[str, int, float, bool]]:
+    """返回 (key, limit, window, hard_block)。
+
+    - source 桶限制单个来源跨用户名的总失败量，防止随机用户名刷满全局表；
+    - pair 桶是「来源+用户名」的硬限制；
+    - acct 桶对每个非空用户名都记录（无论账号是否存在），用来做分布式失败观察/退避；
+      如果只给存在的账号记，攻击者就能靠「10 次失败后是否变慢」枚举真实用户名；
+      该桶不在验密前硬拦正确密码。
+    """
+    user = (username or "").strip().lower()
+    specs: list[tuple[str, int, float, bool]] = [
+        (f"source:{source}", AUTH_SOURCE_MAX_FAILS, AUTH_FAIL_WINDOW, True),
+        (f"pair:{source}:{_username_bucket(user)}", AUTH_MAX_FAILS, AUTH_FAIL_WINDOW, True),
+    ]
+    if user:
+        specs.append(
+            (f"acct:{_username_bucket(user)}", AUTH_ACCOUNT_MAX_FAILS, AUTH_ACCOUNT_WINDOW, False)
+        )
+    return specs
+
+
+def _auth_begin(
+    source: str, username: str, account_exists: bool = True
+) -> tuple[list[tuple[str, float, bool]], str] | None:
+    """原子检查并预占一次尝试名额（并发请求不会一起越过阈值）。"""
+    now = time.time()
+    user = (username or "").strip().lower()
+    with _AUTH_LOCK:
+        _sweep_auth_locked(now)
+        specs = _auth_key_specs(source, user, account_exists)
+        new_keys: set[str] = set()
+        for key, _limit, window, _hard in specs:
+            _prune_auth_bucket_locked(key, now, window)
+            if key not in _AUTH_FAILS:
+                new_keys.add(key)
+        # 容量满时拒绝会创建新桶的请求，绝不删除已有未过期失败记录。
+        # 不存在用户名更早触发上限，保证攻击者无法用随机用户名挤占真实账号的登录桶。
+        cap = _AUTH_MAX_BUCKETS if account_exists else _AUTH_UNKNOWN_BUCKET_LIMIT
+        if len(_AUTH_FAILS) + len(new_keys) > cap:
+            return None
+        for key, limit, _window, hard in specs:
+            if not hard:
+                continue
+            hits = _AUTH_FAILS.get(key, [])
+            if len(hits) + _AUTH_INFLIGHT.get(key, 0) >= limit:
+                return None
+        issued: list[tuple[str, float, bool]] = []
+        for key, _limit, window, hard in specs:
+            if hard:
+                _AUTH_INFLIGHT[key] = _AUTH_INFLIGHT.get(key, 0) + 1
+            issued.append((key, window, hard))
+        return issued, user
+
+
+async def _auth_pace_account(username: str) -> None:
+    """账户级分布式失败退避：超过阈值后按账户串行并逐步延迟，但不阻断正确密码。"""
+    user = (username or "").strip().lower()
+    if not user:
+        return
+    user_hash = _username_bucket(user)
+    key = f"acct:{user_hash}"
     now = time.time()
     with _AUTH_LOCK:
-        hits = [stamp for stamp in _AUTH_FAILS.get(source, []) if now - stamp < AUTH_FAIL_WINDOW]
-        if hits:
-            _AUTH_FAILS[source] = hits
+        fresh = [stamp for stamp in _AUTH_FAILS.get(key, []) if now - stamp < AUTH_ACCOUNT_WINDOW]
+        if fresh:
+            _AUTH_FAILS[key] = fresh
         else:
-            _AUTH_FAILS.pop(source, None)
-        return len(hits) >= AUTH_MAX_FAILS
+            _AUTH_FAILS.pop(key, None)
+        if len(fresh) < AUTH_ACCOUNT_MAX_FAILS:
+            return
+        overflow = min(6, len(fresh) - AUTH_ACCOUNT_MAX_FAILS + 1)
+        delay = min(10.0, 0.5 * (2 ** overflow))
+    lock = _AUTH_ACCOUNT_LOCKS.get(user_hash)
+    if lock is None:
+        lock = asyncio.Lock()
+        if len(_AUTH_ACCOUNT_LOCKS) > 512:
+            for name, item in list(_AUTH_ACCOUNT_LOCKS.items()):
+                if not item.locked():
+                    _AUTH_ACCOUNT_LOCKS.pop(name, None)
+        _AUTH_ACCOUNT_LOCKS[user_hash] = lock
+    async with lock:
+        now_mono = time.monotonic()
+        last = _AUTH_ACCOUNT_LAST.get(user_hash)
+        # 首次进入退避必须完整等待一个延迟；不能拿 monotonic() 和 0 比较（否则首轮永远不等）。
+        wait = delay if last is None else delay - (now_mono - last)
+        if wait > 0:
+            await asyncio.sleep(wait)
+        _AUTH_ACCOUNT_LAST[user_hash] = time.monotonic()
+        if len(_AUTH_ACCOUNT_LAST) > 1024:
+            cutoff = time.monotonic() - 300.0
+            for name, stamp in list(_AUTH_ACCOUNT_LAST.items()):
+                if stamp < cutoff:
+                    _AUTH_ACCOUNT_LAST.pop(name, None)
 
 
-def _note_auth_failure(source: str) -> None:
+def _auth_finish(
+    ticket: tuple[list[tuple[str, float, bool]], str] | None, success: bool
+) -> None:
+    if ticket is None:
+        return
+    keys, user = ticket
+    now = time.time()
     with _AUTH_LOCK:
-        _AUTH_FAILS.setdefault(source, []).append(time.time())
+        for key, _window, hard in keys:
+            if not hard:
+                continue
+            remaining = _AUTH_INFLIGHT.get(key, 0) - 1
+            if remaining > 0:
+                _AUTH_INFLIGHT[key] = remaining
+            else:
+                _AUTH_INFLIGHT.pop(key, None)
+        if success:
+            # 密码验证成功后清掉该用户名的来源失败桶与账户级桶，正确凭据永远能登录；
+            # 但绝不清源级桶（source:...），否则一个有效账号可反复重置同源失败上限。
+            for key, _window, _hard in keys:
+                if not key.startswith("source:"):
+                    _AUTH_FAILS.pop(key, None)
+            user_hash = _username_bucket(user)
+            if user_hash:
+                suffix = f":{user_hash}"
+                for key in list(_AUTH_FAILS):
+                    if key == f"acct:{user_hash}" or (
+                        key.startswith("pair:") and key.endswith(suffix)
+                    ):
+                        _AUTH_FAILS.pop(key, None)
+        else:
+            for key, _window, _hard in keys:
+                if key not in _AUTH_FAILS and len(_AUTH_FAILS) >= _AUTH_MAX_BUCKETS:
+                    continue
+                _AUTH_FAILS.setdefault(key, []).append(now)
+        _sweep_auth_locked(now)
 
 
-def _clear_auth_failures(source: str) -> None:
+def _auth_blocked(source: str, username: str = "") -> bool:
+    now = time.time()
     with _AUTH_LOCK:
-        _AUTH_FAILS.pop(source, None)
+        _sweep_auth_locked(now)
+        for key, limit, window, hard in _auth_key_specs(source, username):
+            if not hard:
+                continue
+            hits = _prune_auth_bucket_locked(key, now, window)
+            if len(hits) + _AUTH_INFLIGHT.get(key, 0) >= limit:
+                return True
+    return False
 
 
-def _secret_matches(supplied: str, expected: str) -> bool:
-    return hmac.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+def _note_auth_failure(source: str, username: str = "") -> None:
+    now = time.time()
+    with _AUTH_LOCK:
+        _sweep_auth_locked(now)
+        for key, _limit, _window, _hard in _auth_key_specs(source, username):
+            if key not in _AUTH_FAILS and len(_AUTH_FAILS) >= _AUTH_MAX_BUCKETS:
+                continue
+            _AUTH_FAILS.setdefault(key, []).append(now)
+        _sweep_auth_locked(now)
+
+
+def _clear_auth_failures(source: str, username: str = "") -> None:
+    with _AUTH_LOCK:
+        for key, _limit, _window, _hard in _auth_key_specs(source, username):
+            _AUTH_FAILS.pop(key, None)
 
 
 def _too_many_attempts(is_page: bool) -> web.Response:
-    message = "口令尝试次数过多，请 5 分钟后再试"
+    message = "口令尝试次数过多，请稍后再试"
     if is_page:
         return web.Response(status=429, text=message, content_type="text/html", headers={"Retry-After": "300"})
     return web.json_response({"ok": False, "error": message}, status=429, headers={"Retry-After": "300"})
+
+
+def _atomic_write_json(path: str, data: dict) -> None:
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -4772,46 +6177,32 @@ def _cross_site(request: web.Request) -> bool:
 async def _workbench_gate(
     request: web.Request, trust_loopback: bool, public: bool = False
 ) -> web.Response | None:
-    """口令 + 设备授权。返回响应表示拦下，None 表示放行。
+    """密码会话 + 显式开启的旧设备授权。返回响应表示拦下，None 表示放行。
 
-    8189 代理即使来自本机也照样要口令；8188 是本机端口，loopback 全放行。
-    public=True 是公网隧道的入口：来源必然是回环地址，但必须当外部设备处理。
+    所有入口（本机 8188、局域网 8189、公网 8186/隧道）都必须有有效账号会话；
+    本机 8188 直连只额外允许走 HTTP 完成登录（回环流量不出网卡）。
     """
-    loopback = (not public) and _is_loopback(request.remote)
-    if trust_loopback and loopback:
-        return None
-
-    # 账户登录表单：不管有没有配访问口令，都要能走这条路
+    # 账户登录表单：必须走 HTTPS（本机直连回环允许 HTTP）
     if request.path == "/workbench/_auth" and request.method == "POST":
         return await _handle_login_form(request)
 
-    account = _session_account(request.cookies.get(SESSION_COOKIE, ""))
+    session_cookie = request.cookies.get(SESSION_COOKIE, "")
+    account = _session_account(session_cookie)
     compat = _compat_devices_enabled()
-    device_id = _device_key(request, public=public)
     legacy_ok = False
-    if compat:
-        legacy_ok = bool(device_id) and _device_approved(device_id)
-        if not legacy_ok:
-            legacy_token = _workbench_token()
-            supplied = (
-                request.query.get("token")
-                or request.headers.get("X-Workbench-Token")
-                or request.cookies.get("wb_token")
-            )
-            legacy_ok = bool(legacy_token) and _secret_matches(str(supplied or ""), legacy_token)
+    if compat and account is None and not session_cookie:
+        device_id = _device_key(request, public=public)
+        legacy_ok = (
+            bool(device_id)
+            and _device_approved(device_id)
+            and not _device_limit_reason(device_id)
+        )
     device_ok = account is not None or legacy_ok
-    limit_reason = _device_limit_reason(device_id) if (compat and account is None and device_ok) else ""
-    if limit_reason:
-        device_ok = False
     is_api = request.path.startswith("/workbench/api/")
     is_static = request.path.startswith("/workbench/static/")
     is_page = request.method == "GET" and not is_api
 
-    # 公网入口凭「邀请令牌 + 电脑点允许」两道门，不再要访问口令；
-    # 但如果把设备授权关了（config.json 的 pair=false），就退回要求口令，免得公网完全裸奔。
     is_login_api = request.path in ("/workbench/api/login", "/workbench/api/logout")
-    # 账户是唯一的远程通行证：没有有效会话就只给登录页 / 登录接口。
-    # （8188 本机回环仍是超级管理员，作为防锁死的兜底入口。）
     if not request.path.startswith("/workbench") or device_ok:
         return None
 
@@ -4820,18 +6211,22 @@ async def _workbench_gate(
         or request.path == "/workbench/_pair"
         or request.path.startswith("/workbench/api/pair")
         or request.path.startswith("/workbench/api/me")
+        or request.path == "/workbench/api/health"
         or is_login_api
     )
-    if allow_unpaired or loopback:
+    if allow_unpaired:
         return None
     if is_page:
-        return web.Response(status=401, text=_login_page("请先登录"), content_type="text/html")
+        return web.Response(
+            status=401, text=_login_page("请先登录", request.path), content_type="text/html"
+        )
     return web.json_response({"ok": False, "error": "请先登录（没有有效会话）"}, status=401)
-    return None
 
 
 @web.middleware
 async def _workbench_middleware(request: web.Request, handler):
+    if request.method in _UNSAFE_METHODS and _cross_site(request):
+        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
     blocked = await _workbench_gate(request, trust_loopback=True)
     if blocked is not None:
         return blocked
@@ -4842,7 +6237,7 @@ if getattr(PromptServer.instance, "app", None) is not None:
     PromptServer.instance.app.middlewares.append(_workbench_middleware)
 
 
-def _core_headers(request: web.Request, device: str) -> dict:
+def _core_headers(request: web.Request, device: str, addr: str | None = None) -> dict:
     """转发给 ComfyUI 本体的请求头：清掉客户端自带的身份，必要时补上真实设备身份。"""
     headers = {
         key: value
@@ -4850,7 +6245,8 @@ def _core_headers(request: web.Request, device: str) -> dict:
         if key.lower()
         not in (
             "host", "content-length", "x-workbench-device", "x-workbench-public",
-            "x-workbench-proxied", "x-workbench-addr",
+            "x-workbench-proxied", "x-workbench-addr", "x-workbench-https",
+            "x-forwarded-proto",
         )
     }
     # ComfyUI 的 origin 中间件会比对 Host 与 Origin；这里统一改写成回环地址，
@@ -4862,8 +6258,10 @@ def _core_headers(request: web.Request, device: str) -> dict:
         headers["Referer"] = f"{loopback}/"
     if device:
         headers["X-Workbench-Device"] = device
-    # 代理转发的来源永远是回环，把真实客户端地址带给核心（队列页要显示）
-    headers["X-Workbench-Addr"] = (request.remote or "").strip()
+    # 代理转发的来源永远是回环，把真实客户端地址带给核心（队列页要显示/限流）
+    headers["X-Workbench-Addr"] = (addr if addr is not None else (request.remote or "")).strip()
+    if getattr(request, "secure", False) or bool(request.get("_wb_https")):
+        headers["X-Workbench-Https"] = "1"
     return headers
 
 
@@ -4935,7 +6333,8 @@ def _safe_proxy_path(request: web.Request) -> bool:
 
 
 async def _lan_proxy(request: web.Request) -> web.Response:
-    """局域网 / Tailscale 入口（8189）：过闸后转发给 ComfyUI 本体的 /workbench*。"""
+    """局域网 / Tailscale 入口（8189，HTTPS）：过闸后转发给 ComfyUI 本体的 /workbench*。"""
+    request["_wb_lan_listener"] = True
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
     if request.method in _UNSAFE_METHODS and _cross_site(request):
@@ -4944,11 +6343,7 @@ async def _lan_proxy(request: web.Request) -> web.Response:
     blocked = await _workbench_gate(request, trust_loopback=False)
     if blocked is not None:
         return blocked
-    if _is_loopback(request.remote):
-        # 本机浏览器访问 8189：按本机超管处理（不转发任何设备身份）
-        return await _forward_to_core(request, _core_headers(request, ""))
-    # 外部设备（局域网 / Tailscale）：必须带非空身份 + 代理标记，
-    # 免得核心把这次转发当成本机超管
+    # 8189 来的所有请求（含本机浏览器）都显式标记为代理，绝不让核心当成本机超管
     device = _device_key(request) or "anon"
     headers = _core_headers(request, device)
     headers["X-Workbench-Proxied"] = "1"
@@ -4957,6 +6352,8 @@ async def _lan_proxy(request: web.Request) -> web.Response:
 
 async def _public_proxy(request: web.Request) -> web.Response:
     """公网隧道入口（只监听 127.0.0.1）：来访一律当外部设备，不做本机放行。"""
+    request["_wb_public_listener"] = True
+    request["_wb_https"] = True
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
     if request.method in _UNSAFE_METHODS and _cross_site(request):
@@ -4966,12 +6363,13 @@ async def _public_proxy(request: web.Request) -> web.Response:
     if blocked is not None:
         return blocked
 
-    # 访客能自己改 Cookie 和请求头，身份只认 16 位 hex；没有身份就显式标 public，
-    # 免得后端把这次请求当成本机超管
+    # 访客只能通过服务端签发、不可猜测的 secret 识别设备；没有身份就显式标 public
     device = _device_key(request, public=True) or "public"
-    headers = _core_headers(request, device)
+    client_addr = _public_client_addr(request)
+    headers = _core_headers(request, device, addr=client_addr)
     headers["X-Workbench-Proxied"] = "1"
     headers["X-Workbench-Public"] = "1"
+    headers["X-Workbench-Https"] = "1"
     return await _forward_to_core(request, headers)
 
 
@@ -5127,9 +6525,7 @@ def _save_config_key(key: str, value: Any) -> None:
     data = _workbench_config()
     data[key] = value
     try:
-        os.makedirs(_DATA_DIR, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+        _atomic_write_json(path, data)
     except OSError:
         LOGGER.warning("workbench: 保存 config 失败", exc_info=True)
 
@@ -5144,9 +6540,7 @@ def _set_remote_provider(provider: str) -> None:
     remote["provider"] = provider
     data["remote"] = remote
     try:
-        os.makedirs(_DATA_DIR, exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(data, handle, ensure_ascii=False, indent=2)
+        _atomic_write_json(path, data)
     except OSError:
         LOGGER.warning("workbench: 保存 remote.provider 失败", exc_info=True)
 
@@ -5255,17 +6649,27 @@ def _run_tailscale_funnel() -> int:
         _untrack_tunnel(proc)
 
 
-def _stop_tailscale_funnel() -> None:
+def _stop_tailscale_funnel() -> bool:
+    """重置 Tailscale Funnel 并确认结果；返回 False 表示没确认关干净。"""
+    exe = _tailscale_exe()
+    if not os.path.isfile(exe) and shutil.which(exe) is None:
+        # 未安装 Tailscale 时不存在 Funnel 配置，视为已关闭
+        return not _funnel_configured()
     try:
-        subprocess.run(
-            [_tailscale_exe(), "funnel", "reset"],
+        result = subprocess.run(
+            [exe, "funnel", "reset"],
             timeout=20,
             creationflags=_NO_WINDOW,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
+        if result.returncode != 0:
+            LOGGER.warning("workbench: tailscale funnel reset 退出码 %s", result.returncode)
+            return False
     except (OSError, subprocess.SubprocessError):
         LOGGER.warning("workbench: 关闭 tailscale funnel 失败", exc_info=True)
+        return False
+    return not _funnel_configured()
 
 
 def _find_cloudflared(cfg: dict) -> str:
@@ -5352,15 +6756,19 @@ def _run_localhost_run(cfg: dict) -> int:
     global _REMOTE_PROC
     _kill_tracked_tunnels()
     ssh = str(cfg.get("ssh") or "") or _find_ssh()
+    known_hosts = str(cfg.get("ssh_known_hosts") or "").strip()
     command = [
         ssh,
         "-T",
-        "-o", "StrictHostKeyChecking=no",
-        "-o", "UserKnownHostsFile=NUL",
+        "-o", "StrictHostKeyChecking=yes",
         "-o", "ExitOnForwardFailure=yes",
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3",
         "-o", "TCPKeepAlive=yes",
+    ]
+    if known_hosts:
+        command += ["-o", f"UserKnownHostsFile={known_hosts}"]
+    command += [
         "-R", f"80:127.0.0.1:{_public_port()}",
         "nokey@localhost.run",
     ]
@@ -5476,12 +6884,17 @@ def _wait_remote_thread(timeout: float) -> None:
 
 def _stop_remote() -> None:
     state_provider = _remote_snapshot().get("provider")
-    configured = str(_remote_config().get("provider") or "auto")
     _REMOTE_STOP.set()
     _kill_tracked_tunnels()
-    # 重启 ComfyUI 后 state 是空的，但 funnel 可能还挂着，按配置也顺手 reset 一次
-    if state_provider == "tailscale" or configured == "tailscale":
-        _stop_tailscale_funnel()
+    # 无论当前记录的 provider 是什么都重置 Funnel，确保远程入口真的关干净
+    funnel_ok = _stop_tailscale_funnel()
+    if not funnel_ok:
+        _set_remote(
+            "error",
+            error="关闭 Tailscale Funnel 失败，请手动执行 tailscale funnel reset 检查",
+            provider=state_provider or "tailscale",
+        )
+        return
     _set_remote("off")
 
 
@@ -5554,12 +6967,169 @@ def _restore_tailscale_state() -> None:
         _set_remote("running", url=f"https://{host}", provider="tailscale")
 
 
+def _lan_tls_paths() -> tuple[str, str]:
+    config = _workbench_config()
+    cert = str(config.get("tls_cert") or "").strip() or os.path.join(_DATA_DIR, "lan-cert.pem")
+    key = str(config.get("tls_key") or "").strip() or os.path.join(_DATA_DIR, "lan-key.pem")
+    return cert, key
+
+
+def _lan_tls_names() -> tuple[list[str], list[str]]:
+    dns: list[str] = ["localhost"]
+    ips: list[str] = ["127.0.0.1", "::1"]
+    for getter in (_lan_ip, _tailscale_ip):
+        try:
+            value = str(getter() or "").strip()
+        except Exception:  # noqa: BLE001
+            value = ""
+        if value and value not in ips:
+            ips.append(value)
+    extra = _workbench_config().get("tls_hosts")
+    if isinstance(extra, list):
+        for item in extra:
+            text = str(item or "").strip()
+            if not text:
+                continue
+            try:
+                ipaddress.ip_address(text)
+                if text not in ips:
+                    ips.append(text)
+            except ValueError:
+                if text not in dns:
+                    dns.append(text)
+    return dns, ips
+
+
+def _generate_lan_certificate(cert_path: str, key_path: str) -> None:
+    """生成自签证书（优先 cryptography，其次 openssl 命令行）。"""
+    dns, ips = _lan_tls_names()
+    os.makedirs(os.path.dirname(cert_path) or ".", exist_ok=True)
+    os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
+    cert_tmp = cert_path + ".tmp"
+    key_tmp = key_path + ".tmp"
+    try:
+        try:
+            import datetime
+
+            from cryptography import x509
+            from cryptography.hazmat.primitives import hashes, serialization
+            from cryptography.hazmat.primitives.asymmetric import rsa
+            from cryptography.x509.oid import NameOID
+
+            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+            subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ComfyUI Workbench")])
+            now = datetime.datetime.now(datetime.timezone.utc)
+            san: list[Any] = [x509.DNSName(item) for item in dns]
+            for item in ips:
+                try:
+                    san.append(x509.IPAddress(ipaddress.ip_address(item)))
+                except ValueError:
+                    san.append(x509.DNSName(item))
+            cert = (
+                x509.CertificateBuilder()
+                .subject_name(subject)
+                .issuer_name(issuer)
+                .public_key(key.public_key())
+                .serial_number(x509.random_serial_number())
+                .not_valid_before(now - datetime.timedelta(days=1))
+                .not_valid_after(now + datetime.timedelta(days=3650))
+                .add_extension(x509.SubjectAlternativeName(san), critical=False)
+                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+                .sign(key, hashes.SHA256())
+            )
+            with open(key_tmp, "wb") as handle:
+                handle.write(
+                    key.private_bytes(
+                        encoding=serialization.Encoding.PEM,
+                        format=serialization.PrivateFormat.TraditionalOpenSSL,
+                        encryption_algorithm=serialization.NoEncryption(),
+                    )
+                )
+            with open(cert_tmp, "wb") as handle:
+                handle.write(cert.public_bytes(serialization.Encoding.PEM))
+        except ImportError:
+            openssl = shutil.which("openssl") or r"C:\Program Files\Git\mingw64\bin\openssl.exe"
+            names = [f"IP:{item}" for item in ips] + [f"DNS:{item}" for item in dns]
+            subprocess.run(
+                [
+                    openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                    "-keyout", key_tmp, "-out", cert_tmp, "-days", "3650",
+                    "-subj", "/CN=ComfyUI Workbench",
+                    "-addext", "subjectAltName=" + ",".join(names),
+                ],
+                check=True,
+                timeout=30,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        try:
+            os.chmod(key_tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(key_tmp, key_path)
+        os.replace(cert_tmp, cert_path)
+    finally:
+        for leftover in (cert_tmp, key_tmp):
+            try:
+                if os.path.exists(leftover):
+                    os.remove(leftover)
+            except OSError:
+                pass
+
+
+def _lan_certificate_needs_rotation(cert_path: str, key_path: str) -> bool:
+    """证书缺失、临近过期（30 天内）或 SAN 已不覆盖当前 LAN/Tailscale 地址时需要重签。"""
+    if not (os.path.isfile(cert_path) and os.path.isfile(key_path)):
+        return True
+    try:
+        info = ssl._ssl._test_decode_cert(cert_path)  # type: ignore[attr-defined]
+        not_after = ssl.cert_time_to_seconds(str(info.get("notAfter") or ""))
+        if not_after <= time.time() + 30 * 86400:
+            return True
+        san = info.get("subjectAltName") or ()
+        have_dns = {str(value).lower() for kind, value in san if str(kind).lower() == "dns"}
+        have_ip = {
+            str(value).lower()
+            for kind, value in san
+            if str(kind).lower() in ("ip address", "ip")
+        }
+        dns, ips = _lan_tls_names()
+        if any(item.lower() not in have_dns for item in dns):
+            return True
+        if any(item.lower() not in have_ip for item in ips):
+            return True
+        return False
+    except Exception:  # noqa: BLE001 - 解析失败按需要重签处理
+        return True
+
+
+def _lan_ssl_context() -> ssl.SSLContext | None:
+    cert_path, key_path = _lan_tls_paths()
+    if _lan_certificate_needs_rotation(cert_path, key_path):
+        try:
+            _generate_lan_certificate(cert_path, key_path)
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("workbench: 生成/轮换 LAN TLS 证书失败，拒绝启动明文 LAN 入口")
+            return None
+    try:
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(cert_path, key_path)
+        return context
+    except (OSError, ssl.SSLError):
+        LOGGER.exception("workbench: 加载 LAN TLS 证书失败，拒绝启动明文 LAN 入口")
+        return None
+
+
 def _start_lan_server() -> None:
     if not _lan_enabled():
         LOGGER.info("workbench: LAN entry disabled by config")
         return
-
-    import threading
+    ssl_context = _lan_ssl_context()
+    if ssl_context is None:
+        LOGGER.error("workbench: LAN entry 未启动（HTTPS 配置失败）")
+        return
 
     def runner() -> None:
         loop = asyncio.new_event_loop()
@@ -5569,9 +7139,9 @@ def _start_lan_server() -> None:
         app_runner = web.AppRunner(app)
         try:
             loop.run_until_complete(app_runner.setup())
-            site = web.TCPSite(app_runner, "0.0.0.0", LAN_PORT)
+            site = web.TCPSite(app_runner, "0.0.0.0", LAN_PORT, ssl_context=ssl_context)
             loop.run_until_complete(site.start())
-            LOGGER.info("workbench: LAN entry http://0.0.0.0:%s/workbench", LAN_PORT)
+            LOGGER.info("workbench: LAN entry https://0.0.0.0:%s/workbench", LAN_PORT)
             loop.run_forever()
         except OSError as exc:
             LOGGER.warning("workbench: LAN entry unavailable on port %s (%s)", LAN_PORT, exc)

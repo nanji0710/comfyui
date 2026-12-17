@@ -7,682 +7,1040 @@
   <style>
     :root {
       color-scheme: dark;
-      --bg:#0a0a0f; --card:#16161f; --glass:rgba(26,26,38,.72); --line:rgba(255,255,255,.08);
-      --text:#eef0f8; --muted:#a0a3b8; --accent:#7b8cff; --on-accent:#0b1020;
-      --ok:#34d399; --bad:#f87171; --warn:#fbbf24; --radius:16px;
+      --bg: #09090e;
+      --surface: rgba(20, 21, 31, .78);
+      --surface-2: rgba(255, 255, 255, .035);
+      --surface-3: rgba(255, 255, 255, .06);
+      --line: rgba(255, 255, 255, .085);
+      --line-strong: rgba(255, 255, 255, .15);
+      --text: #eef0f8;
+      --muted: #9a9db3;
+      --faint: #70738a;
+      --accent: #7b8cff;
+      --accent-2: #93a0ff;
+      --on-accent: #0b1020;
+      --ok: #34d399;
+      --bad: #f87171;
+      --warn: #fbbf24;
+      --radius: 18px;
+      --radius-sm: 12px;
+      --shadow: 0 12px 32px rgba(0, 0, 0, .28);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
-    body { margin:0; color:var(--text); font:14px/1.6 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+    html { min-height: 100%; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      color: var(--text);
+      font: 13.5px/1.6 var(--font);
       background:
-        radial-gradient(120% 70% at 15% 0%, #161a33 0%, rgba(10,10,15,0) 60%),
-        radial-gradient(90% 60% at 100% 100%, #1a1030 0%, rgba(10,10,15,0) 55%),
+        radial-gradient(100% 60% at 12% 0%, rgba(53, 63, 126, .24) 0%, rgba(9, 9, 14, 0) 58%),
+        radial-gradient(80% 50% at 100% 100%, rgba(70, 40, 120, .16) 0%, rgba(9, 9, 14, 0) 55%),
         var(--bg);
-      background-attachment: fixed; }
-    .wrap { max-width: 1400px; margin: 0 auto; padding: 32px 20px 60px; }
-    h1 { font-size: 20px; margin: 0 0 6px; }
-    .sub { color: var(--muted); font-size: 13px; margin: 0; }
-
-    /* ---------------- 页头 + 刷新 ---------------- */
-    .top { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; margin-bottom:24px; }
-    .top-main { min-width:0; }
-    .top-actions { display:flex; align-items:center; gap:10px; flex:none; }
-    .poll-state { color:var(--muted); font-size:12px; }
-    .poll-state.paused { color:var(--warn); }
-
-    /* ---------------- 卡片 ---------------- */
-    .card { background: var(--card); border:1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin-bottom: 18px; overflow-x: auto; }
-    .card-head { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:14px; }
-    .card h2 { display:flex; align-items:center; gap:8px; font-size:14px; margin:0; font-weight:600; min-width:0; }
-    .card-meta { display:flex; align-items:center; gap:8px; flex:none; }
-    .upd { color:var(--muted); font-size:11.5px; font-variant-numeric: tabular-nums; white-space:nowrap; }
-    .card-err { color:#ff8f8f; font-size:11.5px; cursor:help; }
-    .grid { display:block; }
-    .col { min-width:0; }
-
-    .row { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
-    .row .label { width: 72px; color: var(--muted); flex:none; }
-    .row .val { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-family: ui-monospace, Consolas, monospace; font-size: 13px; }
-    button { padding: 7px 12px; border-radius: 8px; border:1px solid var(--line); background:#26262e; color:var(--text); font:inherit; font-size:13px; cursor:pointer; white-space: nowrap; flex: 0 0 auto; }
-    button:hover { background:#30303a; }
-    button:disabled { opacity:.5; cursor:not-allowed; }
-    button.primary { background: var(--accent); border-color: var(--accent); color:#fff; }
-    button.danger { color:#ff8080; }
-    button:focus-visible, .input:focus-visible, details>summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
-    .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); color:var(--muted); }
-    .badge.ok { color:#7ee0a5; border-color:#2f5d45; }
-    .badge.bad { color:#ff8f8f; border-color:#5d2f2f; }
-    .badge.warn { color:var(--warn); border-color:rgba(251,191,36,.4); }
-    .err { color:#ff9d9d; font-size:12px; }
-    .mono { font-family: ui-monospace, Consolas, monospace; }
-    .muted { color:var(--muted); }
-    tr.detail td { background:#16161a; }
-    ol.params { margin:6px 0 0; padding-left:20px; color:var(--muted); font-size:12.5px; }
-    ol.params .mono { color:#7fb0ff; font-size:11.5px; margin-left:6px; }
-    table { width:100%; border-collapse: collapse; }
-    th, td { text-align:left; padding:10px 8px; border-bottom:1px solid var(--line); font-size:13px; }
-    /* 表头不折行：账号表列多，列被压窄时「最近登录 / 会话」会被挤成两行 */
-    th { color:var(--muted); font-weight:500; white-space:nowrap; }
-    tr:last-child td { border-bottom:none; }
-    .actions { display:flex; gap:8px; justify-content:flex-end; flex-wrap: wrap; }
-    /* 账号行按钮多（改密码/角色/禁用/踢下线/删除）：小一号，别把行撑成三层 */
-    #acc-body .actions { gap:6px; }
-    #acc-body .actions button { padding:5px 9px; font-size:12.5px; }
-    /* 账号表「可见工作流」不用占 200px（展开时内容自己换行），把宽度让给操作列 */
-    #acc-body .perm-cell { min-width: 120px; }
-    .empty { color:var(--muted); padding:18px 0; text-align:center; }
-    .note { color:var(--muted); font-size:12px; margin-top:10px; }
-    .dev-addr { display:block; color:var(--muted); font-size:11.5px; margin-top:2px; font-family: ui-monospace, Consolas, monospace; word-break: break-all; }
-    /* 设备名/地址别在窄列里从中间折行（BKQ- / AN10、192.168.1. / 53），放不下就省略并给 title */
-    .dev-name { display:block; max-width:100%; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    td[data-label="账号"] .dev-addr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; word-break:normal; }
-    td[data-label="设备"] > .dev-name + .dev-addr,
-    td[data-label="设备"] .dev-addr { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; word-break:normal; }
-    .tip { color:#7fb0ff; font-size:12px; }
-    .perm-cell { min-width: 200px; }
-    .perm-cell .chk { display:inline-flex; align-items:center; gap:6px; margin-bottom:6px; }
-    details.perm summary { cursor:pointer; color:var(--muted); font-size:12px; }
-    details.perm summary:hover { color:var(--text); }
-    .perm-list { display:flex; flex-direction:column; gap:5px; padding:8px 0 2px 2px; }
-    .perm-list label { display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--muted); }
-    .perm-list label.all { color:#7fb0ff; }
-    .perm-cell input[type=checkbox], .perm-list input[type=checkbox] { accent-color: var(--accent); }
-    .perm-cell input[type=checkbox]:disabled { opacity:.45; }
-
-    /* ---------------- 输入框 / 筛选 ---------------- */
-    .input {
-      flex: 1; min-width: 0; padding: 8px 10px; border-radius: 8px;
-      border: 1px solid var(--line); background: #17171b; color: var(--text);
-      font: inherit; font-size: 13px; outline: none;
+      background-attachment: fixed;
+      -webkit-font-smoothing: antialiased;
     }
-    .input:focus { border-color: var(--accent); }
-    .filters { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    a { color: var(--accent-2); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    button, input, select, textarea { font-family: inherit; }
+    button:focus-visible, .input:focus-visible, summary:focus-visible, .nav-item:focus-visible, a:focus-visible {
+      outline: 2px solid var(--accent);
+      outline-offset: 2px;
+    }
+
+    /* ── 应用外壳：左侧导航 + 主内容 ─────────────────────────────── */
+    .app-shell {
+      display: grid;
+      grid-template-columns: 224px minmax(0, 1fr);
+      gap: 0;
+      max-width: 1500px;
+      margin: 0 auto;
+      min-height: 100vh;
+    }
+    .sidebar {
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      padding: 24px 14px 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 22px;
+      border-right: 1px solid var(--line);
+      background: rgba(12, 12, 19, .5);
+      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(16px);
+    }
+    .brand { display: flex; align-items: center; gap: 10px; padding: 2px 8px; color: var(--text); }
+    .brand:hover { text-decoration: none; }
+    .brand-mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      background: linear-gradient(145deg, #9ba8ff, #6474ee);
+      color: #0b1020;
+      box-shadow: 0 6px 18px rgba(99, 116, 238, .35);
+      flex: none;
+    }
+    .brand-mark svg { width: 18px; height: 18px; }
+    .brand-text { min-width: 0; }
+    .brand-title { font-size: 14px; font-weight: 700; letter-spacing: .01em; }
+    .brand-sub { font-size: 11px; color: var(--muted); margin-top: 1px; }
+    .sidebar-nav { display: flex; flex-direction: column; gap: 4px; }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 11px;
+      border-radius: 11px;
+      color: var(--muted);
+      font-size: 13px;
+      font-weight: 500;
+      transition: background .15s ease, color .15s ease;
+    }
+    .nav-item:hover { color: var(--text); background: rgba(255, 255, 255, .045); text-decoration: none; }
+    .nav-item svg { width: 16px; height: 16px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
+    .nav-item.is-active {
+      color: var(--text);
+      background: rgba(123, 140, 255, .14);
+      box-shadow: inset 0 0 0 1px rgba(123, 140, 255, .26);
+    }
+    .nav-item.is-active svg { color: var(--accent-2); opacity: 1; }
+    .sidebar-foot { margin-top: auto; padding: 0 8px; font-size: 11px; color: var(--faint); line-height: 1.6; }
+
+    .main { min-width: 0; padding: 26px 32px 64px; }
+    .page-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-bottom: 22px;
+    }
+    .page-head h1 { margin: 0; font-size: 21px; line-height: 1.3; letter-spacing: -.01em; }
+    .sub { margin: 4px 0 0; color: var(--muted); font-size: 12.5px; }
+    .page-actions { display: flex; align-items: center; gap: 12px; flex: none; }
+    .poll-state { color: var(--muted); font-size: 12px; display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+    .poll-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 0 3px rgba(52, 211, 153, .12); }
+    .poll-state.paused { color: var(--warn); }
+    .poll-state.paused::before { background: var(--warn); box-shadow: 0 0 0 3px rgba(251, 191, 36, .12); }
+
+    .panel { display: block; }
+    .panel-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; align-items: start; }
+    .panel-grid .card { min-width: 0; }
+    .panel-stack { display: flex; flex-direction: column; gap: 18px; }
+
+    /* ── 卡片 ────────────────────────────────────────────────────── */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 20px 22px;
+      box-shadow: var(--shadow);
+      -webkit-backdrop-filter: blur(16px);
+      backdrop-filter: blur(16px);
+      margin: 0;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+    .card h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0; font-weight: 600; min-width: 0; letter-spacing: .005em; }
+    .card-meta { display: flex; align-items: center; gap: 9px; flex: none; }
+    .upd { color: var(--faint); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .card-err { color: #ff9b9b; font-size: 11px; cursor: help; }
+    .note { color: var(--muted); font-size: 12px; line-height: 1.65; margin: 10px 0 0; }
+    .muted { color: var(--muted); }
+    .mono { font-family: var(--mono); }
+    .empty { color: var(--muted); padding: 22px 0; text-align: center; font-size: 12.5px; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 11px;
+      line-height: 1.4;
+      padding: 2px 8px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      color: var(--muted);
+      white-space: nowrap;
+      font-weight: 500;
+    }
+    .badge.ok { color: var(--ok); border-color: rgba(52, 211, 153, .36); background: rgba(52, 211, 153, .08); }
+    .badge.bad { color: #ff9494; border-color: rgba(248, 113, 113, .36); background: rgba(248, 113, 113, .08); }
+    .badge.warn { color: var(--warn); border-color: rgba(251, 191, 36, .36); background: rgba(251, 191, 36, .08); }
+    .err { color: #ff9d9d; font-size: 12px; min-height: 1px; }
+    .tip { color: #8fb0ff; font-size: 12px; }
+
+    /* ── 按钮与输入控件 ──────────────────────────────────────────── */
+    button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      min-height: 34px;
+      padding: 0 13px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, .055);
+      color: var(--text);
+      font: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      line-height: 1.2;
+      cursor: pointer;
+      white-space: nowrap;
+      flex: 0 0 auto;
+      transition: background .14s ease, border-color .14s ease, transform .1s ease, opacity .14s ease;
+    }
+    button:hover:not(:disabled) { background: rgba(255, 255, 255, .095); border-color: var(--line-strong); }
+    button:active:not(:disabled) { transform: translateY(1px); }
+    button:disabled { opacity: .46; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(180deg, #98a4ff, #7283f5);
+      border-color: transparent;
+      color: var(--on-accent);
+      font-weight: 650;
+    }
+    button.primary:hover:not(:disabled) { background: linear-gradient(180deg, #a6b1ff, #8190f8); }
+    button.danger {
+      color: #ff9d9d;
+      border-color: rgba(248, 113, 113, .24);
+      background: rgba(248, 113, 113, .07);
+    }
+    button.danger:hover:not(:disabled) { background: rgba(248, 113, 113, .14); border-color: rgba(248, 113, 113, .4); }
+    button.ghost { background: transparent; border-color: transparent; color: var(--muted); padding: 0 9px; }
+    button.ghost:hover:not(:disabled) { color: var(--text); background: rgba(255, 255, 255, .05); border-color: transparent; }
+    button.sm { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+
+    .input {
+      width: 100%;
+      min-width: 0;
+      min-height: 36px;
+      padding: 7px 11px;
+      border-radius: 10px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, .04);
+      color: var(--text);
+      font: inherit;
+      font-size: 12.5px;
+      outline: none;
+      transition: border-color .14s ease, background .14s ease;
+    }
+    .input:hover { border-color: rgba(255, 255, 255, .16); }
+    .input:focus { border-color: var(--accent); background: rgba(255, 255, 255, .055); }
+    .input::placeholder { color: var(--faint); }
+    select.input {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 32px;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%239a9db3' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+      background-repeat: no-repeat;
+      background-position: right 10px center;
+    }
+    textarea.input { resize: vertical; line-height: 1.55; padding-top: 9px; }
+    .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+    .field > span { color: var(--muted); font-size: 11.5px; }
+    .row { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; min-width: 0; }
+    .row:last-child { margin-bottom: 0; }
+    .row .label { width: 76px; color: var(--muted); font-size: 12px; flex: none; }
+    .row .val { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; color: var(--text); }
+    .row .input { flex: 1; min-width: 0; }
+    .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
     .filters .input { flex: 1 1 150px; }
-    .filters select.input { flex: 0 1 160px; }
-    .tok { font-family: ui-monospace, Consolas, monospace; color:#7fb0ff; word-break: break-all; }
+    .filters select.input { flex: 0 1 150px; }
 
-    /* ---------------- 提示词库 ---------------- */
-    .lib-editor { margin: 4px 0 14px; padding: 12px 12px 2px; border:1px solid var(--line); border-radius:10px; background:#121218; }
-    .lib-editor textarea.input { width: 100%; min-height: 84px; resize: vertical; line-height: 1.55; font-family: inherit; }
-    .lib-radio { display:inline-flex; align-items:center; gap:6px; color:var(--muted); font-size:13px; }
-    .lib-radio input { accent-color: var(--accent); }
-    .lib-table { min-width: 760px; }
-    .lib-title { display:block; font-size:12.5px; color:var(--text); }
-    .lib-text { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; white-space:pre-wrap; font-size:12.5px; color:var(--muted); word-break:break-word; }
-    .lib-src { font-size:12px; color:var(--muted); }
-
-    /* ---------------- 运行状态：进度条 ---------------- */
-    .status-body { min-width:0; }
-    .metric { margin-bottom:10px; }
-    .metric .row { margin-bottom:5px; }
-    .bar { height:6px; border-radius:999px; background: rgba(255,255,255,.08); overflow:hidden; margin: 0 0 4px; }
-    .bar > i { display:block; height:100%; width:0; border-radius:999px; background: linear-gradient(90deg,#7b8cff,#93a0ff); transition: width .45s ease; }
-    .bar > i.warn { background: linear-gradient(90deg,#f59e0b,#fbbf24); }
-    .bar > i.bad { background: linear-gradient(90deg,#ef4444,#f87171); }
-
-    /* ---------------- 最近运行 ---------------- */
-    .runs-table { table-layout: fixed; min-width: 600px; }
-    .runs-table th, .runs-table td { padding: 10px 7px; }
-    .dev-table { min-width: 600px; }
-    .tok-table { min-width: 620px; }
-    .owner-name { display:block; font-size:12.5px; }
+    /* ── 表格 ────────────────────────────────────────────────────── */
+    .table-wrap { width: 100%; overflow-x: auto; border-radius: 12px; border: 1px solid var(--line); background: rgba(0, 0, 0, .12); }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); font-size: 12.5px; vertical-align: middle; }
+    th { color: var(--muted); font-weight: 500; font-size: 11.5px; white-space: nowrap; background: rgba(255, 255, 255, .025); }
+    tr:last-child td { border-bottom: none; }
+    tbody tr:hover td { background: rgba(255, 255, 255, .02); }
+    tr.detail td { background: rgba(0, 0, 0, .18); }
+    ol.params { margin: 6px 0 0; padding-left: 20px; color: var(--muted); font-size: 12px; }
+    ol.params .mono { color: #8fb0ff; font-size: 11.5px; margin-left: 6px; }
+    .actions { display: flex; gap: 7px; justify-content: flex-end; flex-wrap: wrap; }
+    .actions button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+    .dev-name { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .dev-addr { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; font-family: var(--mono); word-break: break-all; }
+    .owner-name { display: block; font-size: 12px; }
     .cell-err { min-width: 0; }
-    .run-err { display:block; max-width: 100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:#ff9d9d; font-size:12.5px; cursor:help; }
-
-    /* ---------------- 磁盘清理 ---------------- */
-    .disk-path { font-family: ui-monospace, Consolas, monospace; font-size:12.5px; word-break: break-all; }
+    .run-err { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ff9d9d; font-size: 12px; cursor: help; }
+    .runs-table { min-width: 0; table-layout: fixed; }
+    .dev-table { min-width: 620px; }
+    .tok-table { min-width: 640px; }
+    .lib-table { min-width: 760px; }
+    .disk-path { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
     .disk-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .disk-clean-row { margin-top:14px; padding-top:12px; border-top:1px solid var(--line); }
-    .disk-clean-row .input { max-width: 110px; flex: 0 0 auto; }
 
-    /* ---------------- 日志 ---------------- */
-    .log-box { margin-top:4px; }
-    .log-box > summary { cursor:pointer; color:var(--muted); font-size:12.5px; padding:6px 0; }
-    .log-box > summary:hover { color:var(--text); }
+    /* ── 概览：状态 ──────────────────────────────────────────────── */
+    .status-body { display: flex; flex-direction: column; gap: 12px; }
+    .metric { display: flex; flex-direction: column; gap: 6px; }
+    .metric .row { margin: 0; }
+    .bar { height: 6px; border-radius: 999px; background: rgba(255, 255, 255, .07); overflow: hidden; }
+    .bar > i { display: block; height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #7b8cff, #9aa6ff); transition: width .4s ease; }
+    .bar > i.warn { background: linear-gradient(90deg, #f59e0b, #fbbf24); }
+    .bar > i.bad { background: linear-gradient(90deg, #ef4444, #f87171); }
+    .status-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 16px; padding-top: 4px; border-top: 1px solid var(--line); }
+    .status-list .row { margin: 0; }
+    .status-list .row .label { width: 58px; }
+
+    /* ── 账号：创建表单 + 卡片列表 ───────────────────────────────── */
+    .create-panel { padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(0, 0, 0, .14); margin-bottom: 16px; }
+    .create-grid { display: grid; grid-template-columns: minmax(150px, 1.15fr) minmax(150px, 1fr) 124px auto; gap: 10px; align-items: end; }
+    .create-grid button { min-height: 36px; }
+    .acc-list { display: flex; flex-direction: column; gap: 10px; }
+    .account-card {
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      background: rgba(255, 255, 255, .025);
+      padding: 14px 16px;
+      transition: border-color .15s ease, background .15s ease;
+    }
+    .account-card:hover { border-color: rgba(255, 255, 255, .13); }
+    .account-card.is-disabled { opacity: .68; }
+    .acc-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 14px; }
+    .acc-identity { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    .acc-avatar {
+      width: 36px;
+      height: 36px;
+      border-radius: 11px;
+      display: grid;
+      place-items: center;
+      flex: none;
+      font-size: 14px;
+      font-weight: 700;
+      color: #dfe3ff;
+      background: linear-gradient(145deg, rgba(123, 140, 255, .34), rgba(123, 140, 255, .1));
+      border: 1px solid rgba(123, 140, 255, .24);
+    }
+    .account-card.is-admin .acc-avatar { color: #0b1020; background: linear-gradient(145deg, #a4afff, #7586f5); border-color: transparent; }
+    .acc-name { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13.5px; font-weight: 600; }
+    .acc-sub { color: var(--muted); font-size: 11.5px; margin-top: 2px; display: flex; flex-wrap: wrap; gap: 4px 10px; }
+    .acc-sub .mono { color: var(--faint); }
+    .acc-actions { display: flex; align-items: center; justify-content: flex-end; gap: 6px; flex-wrap: wrap; flex: none; }
+    .action-menu { position: relative; display: inline-flex; }
+    .action-menu > summary {
+      list-style: none;
+      min-height: 30px;
+      padding: 0 10px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: rgba(255, 255, 255, .055);
+      color: var(--muted);
+      font-size: 12px;
+      display: inline-flex;
+      align-items: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .action-menu > summary::-webkit-details-marker { display: none; }
+    .action-menu > summary:hover { color: var(--text); background: rgba(255, 255, 255, .09); }
+    .action-menu[open] > summary { color: var(--text); border-color: var(--line-strong); }
+    .action-menu .menu {
+      position: absolute;
+      right: 0;
+      top: calc(100% + 6px);
+      z-index: 30;
+      min-width: 132px;
+      padding: 5px;
+      border-radius: 11px;
+      border: 1px solid var(--line-strong);
+      background: #1b1c28;
+      box-shadow: 0 14px 32px rgba(0, 0, 0, .45);
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .action-menu .menu button {
+      width: 100%;
+      justify-content: flex-start;
+      min-height: 32px;
+      border: none;
+      background: transparent;
+      color: var(--text);
+      padding: 0 9px;
+      font-size: 12px;
+    }
+    .action-menu .menu button:hover:not(:disabled) { background: rgba(255, 255, 255, .07); }
+    .action-menu .menu button.danger { color: #ff9d9d; background: transparent; border-color: transparent; }
+    .acc-perm { margin-top: 13px; padding-top: 12px; border-top: 1px dashed var(--line); display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+    .acc-perm-label { color: var(--muted); font-size: 12px; padding-top: 5px; }
+    .acc-perm-label b { color: var(--text); font-weight: 500; }
+    .acc-perm details.perm { flex: 1; min-width: 230px; }
+    .acc-perm details.perm > summary {
+      list-style: none;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--accent-2);
+      font-size: 12px;
+      padding: 4px 8px;
+      margin-left: -8px;
+      border-radius: 8px;
+    }
+    .acc-perm details.perm > summary::-webkit-details-marker { display: none; }
+    .acc-perm details.perm > summary::after { content: "▾"; font-size: 11px; opacity: .8; }
+    .acc-perm details.perm[open] > summary::after { content: "▴"; }
+    .acc-perm details.perm > summary:hover { background: rgba(255, 255, 255, .05); }
+    .perm-panel { margin-top: 8px; padding: 11px; border-radius: 12px; border: 1px solid var(--line); background: rgba(0, 0, 0, .18); }
+    .perm-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding-bottom: 9px; margin-bottom: 9px; border-bottom: 1px solid var(--line); }
+    .perm-toolbar .perm-all { display: inline-flex; align-items: center; gap: 7px; color: var(--accent-2); font-size: 12px; cursor: pointer; }
+    .perm-toolbar .perm-hint { color: var(--faint); font-size: 11px; }
+    .perm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 7px; }
+    .perm-option {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, .04);
+      color: var(--muted);
+      font-size: 12px;
+      cursor: pointer;
+      transition: border-color .12s ease, background .12s ease, color .12s ease;
+    }
+    .perm-option:hover { color: var(--text); border-color: var(--line-strong); }
+    .perm-option:has(input:checked) { color: var(--text); background: rgba(123, 140, 255, .12); border-color: rgba(123, 140, 255, .32); }
+    .perm-option input { accent-color: var(--accent); margin: 0; flex: none; }
+    .acc-perm-static { margin-top: 13px; padding-top: 12px; border-top: 1px dashed var(--line); display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
+
+    /* ── 连接与地址 ──────────────────────────────────────────────── */
+    .addr-row { display: flex; align-items: center; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+    .addr-row:first-of-type { padding-top: 0; }
+    .addr-row:last-of-type { border-bottom: none; padding-bottom: 0; }
+    .addr-label { width: 56px; color: var(--muted); font-size: 12px; flex: none; }
+    .addr-val { flex: 1; min-width: 0; font-family: var(--mono); font-size: 12px; color: var(--text); overflow-wrap: anywhere; }
+    .addr-actions { display: flex; gap: 6px; flex: none; }
+    .remote-provider-row { display: flex; gap: 10px; align-items: center; margin-bottom: 12px; }
+    .remote-provider-row .label { width: 56px; flex: none; color: var(--muted); font-size: 12px; }
+    .remote-provider-row select { flex: 1; }
+    .remote-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 4px; }
+
+    /* ── 提示词库 ────────────────────────────────────────────────── */
+    .lib-editor { margin: 0 0 14px; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: rgba(0, 0, 0, .16); }
+    .lib-editor-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 280px); gap: 10px; }
+    .lib-editor .field.full { grid-column: 1 / -1; }
+    .lib-editor textarea.input { min-height: 88px; width: 100%; font-family: var(--font); }
+    .lib-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .lib-radio { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line); background: rgba(255, 255, 255, .035); color: var(--muted); font-size: 12px; cursor: pointer; }
+    .lib-radio:has(input:checked) { color: var(--text); border-color: rgba(123, 140, 255, .34); background: rgba(123, 140, 255, .1); }
+    .lib-radio input { accent-color: var(--accent); margin: 0; }
+    .lib-editor-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+    .lib-title { display: block; font-size: 12.5px; color: var(--text); font-weight: 500; }
+    .lib-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-wrap; font-size: 12px; color: var(--muted); word-break: break-word; margin-top: 3px; }
+    .lib-src { font-size: 11.5px; color: var(--muted); }
+
+    /* ── 磁盘 / 备份 / 日志 ──────────────────────────────────────── */
+    .disk-clean-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+    .disk-clean-row .label { width: auto; }
+    .disk-clean-row .input { width: 88px; flex: none; }
+    .disk-clean-row .note { margin: 0; }
+    .backup-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
+    .backup-actions .note { margin: 0; }
+    .log-box > summary { cursor: pointer; color: var(--accent-2); font-size: 12.5px; padding: 7px 0; }
+    .log-box > summary:hover { color: var(--text); }
     .log-view {
-      margin: 8px 0 10px; padding: 12px; max-height: 340px; overflow: auto;
-      background: #0d0d13; border:1px solid var(--line); border-radius: 10px;
-      font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; line-height: 1.55;
-      white-space: pre; color:#c9cce0; tab-size: 2;
+      margin: 8px 0 10px;
+      padding: 12px;
+      max-height: 330px;
+      overflow: auto;
+      background: #0c0d14;
+      border: 1px solid var(--line);
+      border-radius: 11px;
+      font-family: var(--mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      white-space: pre;
+      color: #c9cce0;
+      tab-size: 2;
     }
     .log-line { display: inline; }
-    .log-line.err-line { color:#ff9d9d; }
-    .log-toolbar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+    .log-line.err-line { color: #ff9d9d; }
+    .log-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .log-toolbar .note { margin: 0; }
 
-    /* ---------------- toast ---------------- */
-    .toasts { position: fixed; top: 16px; right: 16px; z-index: 400; display:flex; flex-direction:column; gap:8px;
-      width: min(92vw, 380px); pointer-events: none; }
-    .toast { pointer-events:auto; display:flex; align-items:flex-start; gap:8px;
-      background: var(--glass); border:1px solid var(--line); border-left:3px solid var(--accent);
-      border-radius: 12px; padding: 10px 12px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.35);
-      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); animation: toast-in .18s ease-out; }
+    /* ── Toast / 弹层 ────────────────────────────────────────────── */
+    .toasts { position: fixed; top: 16px; right: 16px; z-index: 400; display: flex; flex-direction: column; gap: 8px; width: min(92vw, 380px); pointer-events: none; }
+    .toast {
+      pointer-events: auto;
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      background: rgba(26, 26, 38, .9);
+      border: 1px solid var(--line);
+      border-left: 3px solid var(--accent);
+      border-radius: 12px;
+      padding: 10px 12px;
+      font-size: 12.5px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, .4);
+      -webkit-backdrop-filter: blur(14px);
+      backdrop-filter: blur(14px);
+      animation: toast-in .18s ease-out;
+    }
     .toast.ok { border-left-color: var(--ok); }
     .toast.bad { border-left-color: var(--bad); }
     .toast.warn { border-left-color: var(--warn); }
-    .toast .toast-text { flex:1; min-width:0; word-break: break-word; }
-    .toast .toast-close { flex:none; padding:0 4px; background:none; border:none; color:var(--muted); font-size:15px; line-height:1.2; }
-    .toast .toast-close:hover { color:var(--text); background:none; }
-    @keyframes toast-in { from { opacity:0; transform: translateY(-6px); } to { opacity:1; transform:none; } }
-
-    /* ---------------- 弹层 ---------------- */
-    .modal { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: flex; align-items: center; justify-content: center; z-index: 300; padding: 16px; }
-    .modal[hidden] { display: none !important; }
-    .modal-card { width: min(92vw, 540px); background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; max-height: 92vh; overflow:auto; }
-    .modal-card h3 { margin: 0 0 14px; font-size: 14px; }
-    .modal-card .row { margin-bottom: 14px; }
+    .toast .toast-text { flex: 1; min-width: 0; word-break: break-word; }
+    .toast .toast-close { flex: none; min-height: 0; padding: 0 4px; background: none; border: none; color: var(--muted); font-size: 15px; line-height: 1.2; }
+    .toast .toast-close:hover { color: var(--text); background: none; }
+    @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
+    .modal { position: fixed; inset: 0; background: rgba(5, 5, 10, .62); display: flex; align-items: center; justify-content: center; z-index: 300; padding: 16px; }
+    .modal-card { width: min(92vw, 520px); background: rgba(24, 25, 37, .97); border: 1px solid var(--line-strong); border-radius: 16px; padding: 20px 22px; max-height: 92vh; overflow: auto; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+    .modal-card h3 { margin: 0 0 12px; font-size: 15px; }
+    .modal-card .row { margin-bottom: 12px; }
     .wb-modal-body { white-space: pre-line; font-size: 13px; line-height: 1.7; margin: 0 0 16px; color: var(--text); }
-    .wb-modal-body[hidden] { display:none; }
-    .wb-modal-field { margin-bottom: 12px !important; }
+    .wb-modal-field { margin-bottom: 10px !important; }
     .wb-modal-actions { justify-content: flex-end; margin: 16px 0 0 !important; }
-    a { color: var(--accent); }
 
-    /* ---------------- 手机布局：≤760px 时单列 + 表格拆成卡片 ---------------- */
-    @media (max-width: 760px) {
-      .wrap { padding: 18px 12px 44px; }
-      h1 { font-size: 18px; }
-      .sub { font-size: 12.5px; }
-      .top { flex-direction: column; align-items: stretch; gap: 10px; margin-bottom: 16px; }
-      .top-actions { justify-content: space-between; }
-      .card { padding: 14px 13px; border-radius: 12px; overflow: visible; margin-bottom: 14px; }
-      .card-head { align-items: flex-start; gap: 8px; margin-bottom: 12px; }
-      .card h2 { font-size: 13px; flex-wrap: wrap; }
-      .card-meta { flex-direction: column; align-items: flex-end; gap: 2px; }
-      .upd, .card-err { font-size: 11px; }
-      .row { flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-      .row .label { width: auto; flex: 0 0 auto; font-size: 12.5px; }
-      .row .val { flex: 1 1 100%; white-space: normal; word-break: break-all; font-size: 12px; }
-      .row > .input { flex: 1 1 100%; }
-      button { min-height: 38px; padding: 8px 14px; border-radius: 9px; }
-      .input { font-size: 16px; padding: 10px 12px; min-height: 42px; }
-      .note { font-size: 11.5px; }
-      .actions { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
-      .perm-cell { min-width: 0; }
-      .perm-list { max-height: 220px; overflow: auto; }
-      .modal-card { width: 94vw; padding: 16px 14px; }
-      .wb-modal-body { font-size: 13px; }
-      .filters { gap: 6px; }
-      .filters .input, .filters select.input { flex: 1 1 100%; }
-      .runs-table, .dev-table, .tok-table, .lib-table { min-width: 0; }
-      .runs-table { table-layout: auto; }
-      .bar { height: 7px; }
-      .run-err { max-width: 100%; }
-      .disk-clean-row .input { max-width: none; flex: 1 1 100%; }
-      .log-view { max-height: 280px; font-size: 11px; }
-      .toasts { top: 10px; left: 10px; right: 10px; width: auto; }
+    /* ── 隐藏的旧设备/令牌卡片仍需保留 DOM 供 admin.js 使用 ───────── */
+    .legacy-hidden { display: none !important; }
+    .perm-list { display: flex; flex-direction: column; gap: 5px; padding: 8px 0 2px 2px; }
+    .perm-list label { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
+    .perm-cell input[type=checkbox] { accent-color: var(--accent); }
+    .tok { font-family: var(--mono); color: #8fb0ff; word-break: break-all; }
 
-      table, tbody { display: block; }
-      thead { display: none; }
-      tr {
-        display: block;
-        margin-bottom: 10px;
+    /* ── 手机布局 ────────────────────────────────────────────────── */
+    @media (max-width: 1160px) {
+      .panel-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (max-width: 860px) {
+      .app-shell { display: block; }
+      .sidebar {
+        position: sticky;
+        top: 0;
+        z-index: 80;
+        height: auto;
+        flex-direction: row;
+        align-items: center;
+        gap: 12px;
         padding: 10px 12px;
-        border: 1px solid var(--line);
-        border-radius: 10px;
-        background: #17171b;
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+        background: rgba(11, 11, 17, .88);
       }
+      .brand { padding: 0; flex: none; }
+      .brand-mark { width: 30px; height: 30px; border-radius: 9px; }
+      .brand-text { display: none; }
+      .sidebar-nav { flex-direction: row; gap: 4px; overflow-x: auto; padding-bottom: 1px; scrollbar-width: none; }
+      .sidebar-nav::-webkit-scrollbar { display: none; }
+      .nav-item { padding: 7px 10px; white-space: nowrap; font-size: 12.5px; }
+      .nav-item svg { width: 15px; height: 15px; }
+      .sidebar-foot { display: none; }
+      .main { padding: 16px 12px 44px; }
+      .page-head { margin-bottom: 14px; gap: 10px; align-items: flex-start; }
+      .page-head h1 { font-size: 19px; }
+      .page-actions { gap: 8px; }
+      .poll-state { display: none; }
+      .card { padding: 14px; border-radius: 16px; }
+      .card-head { margin-bottom: 12px; align-items: flex-start; gap: 8px; }
+      .card h2 { font-size: 14px; }
+      .card-meta { flex-direction: column; align-items: flex-end; gap: 2px; }
+      .upd, .card-err { font-size: 10.5px; }
+      .panel-grid, .panel-stack { gap: 12px; }
+      button { min-height: 36px; padding: 0 12px; font-size: 12.5px; }
+      .input { font-size: 16px; min-height: 42px; padding: 8px 11px; }
+      select.input { background-position: right 11px center; }
+      .create-grid { grid-template-columns: minmax(0, 1fr); }
+      .create-grid button { width: 100%; min-height: 42px; }
+      .acc-head { flex-direction: column; gap: 10px; }
+      .acc-actions { width: 100%; justify-content: flex-start; }
+      .acc-actions > button, .acc-actions > .action-menu > summary { min-height: 36px; }
+      .action-menu .menu { right: auto; left: 0; }
+      .acc-perm { flex-direction: column; gap: 6px; }
+      .acc-perm details.perm { width: 100%; min-width: 0; }
+      .perm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .perm-option { padding: 9px 10px; }
+      .row { flex-wrap: wrap; gap: 8px; margin-bottom: 11px; }
+      .row .label { width: auto; }
+      .row .val { flex: 1 1 100%; white-space: normal; word-break: break-all; }
+      .row > .input { flex: 1 1 100%; }
+      .status-list { grid-template-columns: minmax(0, 1fr); }
+      .addr-row { flex-wrap: wrap; }
+      .addr-val { flex: 1 1 100%; }
+      .addr-actions { width: 100%; }
+      .remote-provider-row { flex-wrap: wrap; }
+      .remote-provider-row .label { width: 100%; }
+      .filters .input, .filters select.input { flex: 1 1 100%; }
+      .lib-editor-grid { grid-template-columns: minmax(0, 1fr); }
+      .disk-clean-row .input { width: 100%; flex: 1 1 100%; }
+      .toasts { top: 10px; left: 10px; right: 10px; width: auto; }
+      .modal-card { width: 94vw; padding: 16px 14px; }
+      .table-wrap { border: none; background: transparent; overflow: visible; }
+      table, tbody { display: block; min-width: 0 !important; }
+      thead { display: none; }
+      tr { display: block; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(255, 255, 255, .025); }
       tr:last-child { margin-bottom: 0; }
-      td {
-        display: grid;
-        grid-template-columns: 72px minmax(0, 1fr);
-        gap: 10px;
-        align-items: start;
-        padding: 5px 0;
-        border: none;
-        font-size: 13px;
-      }
-      td::before {
-        content: attr(data-label);
-        color: var(--muted);
-        font-size: 12px;
-        line-height: 1.55;
-      }
-      td.actions {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 6px;
-        justify-content: flex-start;
-        padding-top: 8px;
-      }
-      td.actions::before,
-      tr.detail td::before { content: none; }
+      tr:hover td { background: transparent; }
+      td { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 10px; align-items: start; padding: 5px 0; border: none; font-size: 12.5px; }
+      td::before { content: attr(data-label); color: var(--muted); font-size: 11.5px; line-height: 1.6; }
+      td.actions { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-start; padding-top: 8px; }
+      td.actions::before, tr.detail td::before { content: none; }
       tr.detail td { display: block; }
-      tr.detail { background: #141418; }
+      tr.detail { background: rgba(0, 0, 0, .18); }
       td > * { grid-column: 2; max-width: 100%; justify-self: start; }
-      /* 折叠面板/列表要占满值列，别 shrink 成一条 */
       td details.perm { width: 100%; }
-      td details.perm summary { margin-bottom: 4px; }
-      .perm-list { padding-left: 0; }
-      .perm-list label { padding: 3px 0; }
-      /* 按钮不参与收缩，放不下就整颗换行，文字永远在一行里 */
-      td button, .row button { flex: 0 0 auto; }
+      .log-view { max-height: 280px; font-size: 11px; }
     }
-
-    /* ---------------- 宽屏两列：只在 ≥1200px 生效 ---------------- */
-    @media (min-width: 1200px) {
-      .grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 18px; align-items: start; }
-      .col { display: block; min-width: 0; }
-    }
-
-    /* ═══ 主题皮肤：深靛蓝 + 毛玻璃（与手机端一致） ═══ */
-    .card { background: var(--glass); border: 1px solid var(--line); border-radius: var(--radius);
-      -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, .28); }
-    button { background: rgba(255,255,255,.05); border-color: var(--line); }
-    button:hover:not(:disabled) { background: rgba(255,255,255,.09); }
-    button.primary { background: linear-gradient(180deg,#93a0ff,#7b8cff); border-color: transparent;
-      color: var(--on-accent); font-weight: 600; }
-    .input { background: rgba(255,255,255,.04); border-color: var(--line); border-radius: 10px; }
-    .input:focus { border-color: var(--accent); }
-    .badge.ok { color: var(--ok); border-color: rgba(52,211,153,.4); }
-    .badge.bad { color: var(--bad); border-color: rgba(248,113,113,.4); }
-    .modal-card { background: var(--glass); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
-      border-radius: var(--radius); }
-    .modal { background: rgba(5,5,10,.6); }
   </style>
 </head>
 <body>
-  <div class="wrap">
-    <header class="top">
-      <div class="top-main">
-        <h1>工作台管理</h1>
-        <p class="sub">发布一次即可。模板保存在本地数据库里，重启 ComfyUI 不会丢，手机端直接可用。</p>
-      </div>
-      <div class="top-actions">
-        <span class="poll-state" id="poll-state">自动刷新中</span>
-        <button class="primary" id="refresh-all" type="button" aria-label="立即刷新全部数据">刷新</button>
-      </div>
-    </header>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <a class="brand" href="#overview" data-panel-link="overview" aria-label="工作台管理首页">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-title">工作台</span>
+          <span class="brand-sub" style="display:block">管理控制台</span>
+        </span>
+      </a>
+      <nav class="sidebar-nav" aria-label="管理导航">
+        <a class="nav-item is-active" href="#overview" data-panel-link="overview" data-title="概览" data-subtitle="运行状态与最近任务">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h6v9H3zM9 3h6v18H9zM15 8h6v13h-6z"/></svg>
+          <span>概览</span>
+        </a>
+        <a class="nav-item" href="#accounts" data-panel-link="accounts" data-title="账号管理" data-subtitle="创建账号并设置可见工作流">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6a4.2 4.2 0 0 1 4.5 4.4"/></svg>
+          <span>账号</span>
+        </a>
+        <a class="nav-item" href="#content" data-panel-link="content" data-title="模板与提示词" data-subtitle="已发布模板和共享提示词库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+          <span>模板与提示词</span>
+        </a>
+        <a class="nav-item" href="#connection" data-panel-link="connection" data-title="连接与公网" data-subtitle="局域网地址、固定地址与公网试用">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg>
+          <span>连接与公网</span>
+        </a>
+        <a class="nav-item" href="#system" data-panel-link="system" data-title="系统维护" data-subtitle="模型空间、磁盘清理、备份与日志">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          <span>系统维护</span>
+        </a>
+      </nav>
+      <div class="sidebar-foot">所有入口都使用账号登录<br>管理权限只由账号角色决定</div>
+    </aside>
 
-    <div class="grid">
-      <div class="col col-left">
+    <main class="main">
+      <header class="page-head">
+        <div>
+          <h1 id="page-title">概览</h1>
+          <p class="sub" id="page-subtitle">运行状态与最近任务</p>
+        </div>
+        <div class="page-actions">
+          <span class="poll-state" id="poll-state">自动刷新中</span>
+          <button class="primary" id="refresh-all" type="button" aria-label="立即刷新全部数据">刷新</button>
+        </div>
+      </header>
 
+      <!-- 概览 -->
+      <section class="panel" data-panel="overview">
+        <div class="panel-grid">
+          <section class="card">
+            <div class="card-head">
+              <h2>运行状态 <span class="badge" id="status-badge">读取中…</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="status" hidden>读取失败</span>
+                <span class="upd" data-upd="status">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="status-body" aria-live="polite">
+              <div class="row">
+                <span class="label">队列</span>
+                <span class="val" id="status-queue">-</span>
+                <span class="badge" id="queue-badge">-</span>
+              </div>
+              <div class="metric">
+                <div class="row"><span class="label">GPU</span><span class="val" id="status-gpu">-</span></div>
+                <div class="bar" id="bar-gpu-wrap" role="progressbar" aria-label="GPU 利用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-gpu"></i></div>
+              </div>
+              <div class="metric">
+                <div class="row"><span class="label">显存</span><span class="val" id="status-vram">-</span></div>
+                <div class="bar" id="bar-vram-wrap" role="progressbar" aria-label="显存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-vram"></i></div>
+              </div>
+              <div class="metric">
+                <div class="row"><span class="label">内存</span><span class="val" id="status-ram">-</span></div>
+                <div class="bar" id="bar-ram-wrap" role="progressbar" aria-label="内存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-ram"></i></div>
+              </div>
+              <div class="status-list">
+                <div class="row"><span class="label">CPU</span><span class="val" id="status-cpu">-</span></div>
+                <div class="row"><span class="label">磁盘</span><span class="val" id="status-disk">-</span></div>
+                <div class="row"><span class="label">Tailscale</span><span class="val" id="status-ts">-</span></div>
+                <div class="row"><span class="label">版本</span><span class="val" id="status-version">-</span></div>
+              </div>
+            </div>
+            <p class="note">每 3 秒自动刷新；页面切到后台时暂停。</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>最近运行 <span class="badge" id="run-count">0</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="runs" hidden>读取失败</span>
+                <span class="upd" data-upd="runs">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="filters">
+              <select id="run-tpl-filter" class="input" aria-label="按模板筛选运行记录"><option value="">全部模板</option></select>
+              <select id="run-status-filter" class="input" aria-label="按状态筛选运行记录"><option value="">全部状态</option></select>
+              <input id="run-search" class="input" type="search" placeholder="搜索模板 / 归属 / 备注" aria-label="搜索运行记录" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="table-wrap">
+              <table class="runs-table">
+                <thead>
+                  <tr>
+                    <th scope="col" style="width:116px">时间</th>
+                    <th scope="col" style="width:96px">模板</th>
+                    <th scope="col" style="width:112px">归属</th>
+                    <th scope="col" style="width:68px">状态</th>
+                    <th scope="col" style="width:48px">耗时</th>
+                    <th scope="col">备注</th>
+                  </tr>
+                </thead>
+                <tbody id="run-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="run-empty" hidden>还没有运行记录</div>
+            <p class="note">最多显示最近 30 条；失败原因显示在备注列。</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- 账号 -->
+      <section class="panel" data-panel="accounts" hidden>
         <section class="card">
           <div class="card-head">
-            <h2>访问地址</h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="info" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="info">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row">
-            <span class="label">局域网</span>
-            <span class="val" id="lan-url">读取中…</span>
-            <button type="button" data-copy="lan-url" aria-label="复制局域网地址">复制</button>
-            <button type="button" data-open="lan-url" aria-label="打开局域网地址">打开</button>
-          </div>
-          <div class="row">
-            <span class="label">固定</span>
-            <span class="val" id="ts-url">读取中…</span>
-            <button type="button" data-copy="ts-url" aria-label="复制固定地址">复制</button>
-            <button type="button" data-open="ts-url" aria-label="打开固定地址">打开</button>
-          </div>
-          <div class="note" id="ts-note" hidden>Tailscale 固定地址：手机装 Tailscale 并登录同一账号后，在任何网络下都能打开。</div>
-          <div class="note" id="token-note"></div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>公网试用 <span class="badge" id="remote-badge">关闭</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="remote" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="remote">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row">
-            <span class="label">线路</span>
-            <select id="remote-provider" class="input" aria-label="公网线路">
-              <option value="auto">自动（地址每次变）</option>
-              <option value="tailscale">Tailscale Funnel（固定地址）</option>
-              <option value="cloudflare">Cloudflare 临时地址</option>
-              <option value="localhost-run">localhost.run 临时地址</option>
-            </select>
-          </div>
-          <div class="row">
-            <span class="label">公网地址</span>
-            <span class="val" id="remote-url">-</span>
-            <button id="remote-copy" type="button" disabled aria-label="复制公网地址">复制</button>
-            <button id="remote-open" type="button" disabled aria-label="打开公网地址">打开</button>
-          </div>
-          <div class="row">
-            <button class="primary" id="remote-start" type="button">开启</button>
-            <button id="remote-stop" type="button" disabled>关闭</button>
-            <span class="note" id="remote-note">开启后把公网地址 + 账号密码发给对方；对方打开后登录即可（普通账号看不到管理页）。</span>
-          </div>
-          <div class="note" id="remote-fixed" hidden></div>
-          <div class="note err" id="remote-enable" hidden>
-            Funnel 还没开启：<a id="remote-enable-link" href="#" target="_blank" rel="noreferrer">点这里去 Tailscale 后台开启</a>（只需一次），然后回来点「开启」。
-          </div>
-          <p class="note">访客打开后先登录（账号在「账号」卡片里建），再按账号的权限使用；公网入口永远没有管理权限。
-            Cloudflare / localhost.run 是免费临时线路：地址会变、可能限流；<b>Tailscale Funnel 是固定地址</b>，重启也不变。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>运行状态 <span class="badge" id="status-badge">读取中…</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="status" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="status">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="status-body" aria-live="polite">
-            <div class="row">
-              <span class="label">队列</span>
-              <span class="val" id="status-queue">-</span>
-              <span class="badge" id="queue-badge">-</span>
-            </div>
-            <div class="metric">
-              <div class="row"><span class="label">GPU</span><span class="val" id="status-gpu">-</span></div>
-              <div class="bar" id="bar-gpu-wrap" role="progressbar" aria-label="GPU 利用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-gpu"></i></div>
-            </div>
-            <div class="metric">
-              <div class="row"><span class="label">显存</span><span class="val" id="status-vram">-</span></div>
-              <div class="bar" id="bar-vram-wrap" role="progressbar" aria-label="显存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-vram"></i></div>
-            </div>
-            <div class="metric">
-              <div class="row"><span class="label">内存</span><span class="val" id="status-ram">-</span></div>
-              <div class="bar" id="bar-ram-wrap" role="progressbar" aria-label="内存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-ram"></i></div>
-            </div>
-            <div class="row"><span class="label">CPU</span><span class="val" id="status-cpu">-</span></div>
-            <div class="row"><span class="label">磁盘</span><span class="val" id="status-disk">-</span></div>
-            <div class="row"><span class="label">Tailscale</span><span class="val" id="status-ts">-</span></div>
-            <div class="row"><span class="label">版本</span><span class="val" id="status-version">-</span></div>
-          </div>
-          <p class="note">每 3 秒自动刷新（页面切到后台时暂停，切回来立刻补一次）。生成变慢时先看这里：显存接近满、内存被吃光都会拖慢速度。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>模型与空间 <span class="badge" id="model-badge">读取中…</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="models" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="models">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row"><span class="label">模型目录</span><span class="val" id="model-space">-</span></div>
-          <div id="model-missing-box" hidden>
-            <div class="note">以下模板引用的模型文件已经找不到，手机端跑这些模板会直接报错：</div>
-            <table>
-              <thead><tr><th scope="col" style="width:150px">模板</th><th scope="col" style="width:110px">参数</th><th scope="col">缺失文件</th></tr></thead>
-              <tbody id="model-missing"></tbody>
-            </table>
-          </div>
-          <p class="note">每 30 秒刷新一次。换模型、删 lora 之后先看这里。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>磁盘清理 <span class="badge" id="disk-badge">读取中…</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="disk" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="disk">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row"><span class="label">输出目录</span><span class="val" id="disk-root">-</span></div>
-          <div class="row"><span class="label">磁盘</span><span class="val" id="disk-total">-</span></div>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">目录</th>
-                <th scope="col" style="width:72px">张数</th>
-                <th scope="col" style="width:88px">体积</th>
-                <th scope="col" style="width:132px">最近</th>
-                <th scope="col" style="width:74px"></th>
-              </tr>
-            </thead>
-            <tbody id="disk-body"></tbody>
-          </table>
-          <div class="empty" id="disk-empty" hidden>还没有输出目录</div>
-          <div class="row disk-clean-row">
-            <span class="label">批量</span>
-            <input id="disk-days" class="input" type="number" min="1" max="3650" step="1" value="30" aria-label="要清理多少天前的图片" />
-            <button id="disk-clean-old" type="button">清理 N 天前的图</button>
-            <span class="note">按文件修改时间算，留空无效；先试算再确认。</span>
-          </div>
-          <p class="note">清理会同时删掉图库里对应记录，不可恢复。删之前会先试算数量让你确认。</p>
-        </section>
-
-      </div>
-
-      <div class="col col-right">
-
-        <section class="card">
-          <div class="card-head">
-            <h2>最近运行 <span class="badge" id="run-count">0</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="runs" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="runs">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="filters">
-            <select id="run-tpl-filter" class="input" aria-label="按模板筛选运行记录"><option value="">全部模板</option></select>
-            <select id="run-status-filter" class="input" aria-label="按状态筛选运行记录"><option value="">全部状态</option></select>
-            <input id="run-search" class="input" type="search" placeholder="搜索模板 / 归属 / 备注" aria-label="搜索运行记录" autocomplete="off" spellcheck="false" />
-          </div>
-          <table class="runs-table">
-            <thead>
-              <tr>
-                <th scope="col" style="width:126px">时间</th>
-                <th scope="col" style="width:120px">模板</th>
-                <th scope="col" style="width:120px">归属</th>
-                <th scope="col" style="width:78px">状态</th>
-                <th scope="col" style="width:54px">耗时</th>
-                <th scope="col">备注</th>
-              </tr>
-            </thead>
-            <tbody id="run-body"></tbody>
-          </table>
-          <div class="empty" id="run-empty" hidden>还没有运行记录</div>
-          <p class="note">最多显示最近 30 条，失败的任务会把错误写在这里，不用再去翻 ComfyUI 控制台。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>账号 <span class="badge" id="acc-count">0</span></h2>
+            <h2>账号管理 <span class="badge" id="acc-count">0</span></h2>
             <div class="card-meta">
               <button id="acc-logout-all" type="button" title="让除你当前浏览器以外的所有登录立刻失效">全部下线</button>
-              <span class="card-updated" id="acc-updated"></span>
+              <span class="card-err" data-err="acc" hidden>读取失败</span>
+              <span class="card-updated upd" id="acc-updated" data-upd="acc"></span>
             </div>
           </div>
-          <p class="note">权限完全由账号决定：管理员看全部并能改权限；普通账号只看勾选的工作流和自己出的图。<br />
-            设备/IP 不再授予权限，手机打开工作台会先要求登录。</p>
-          <div class="row">
-            <span class="label">新建</span>
-            <input id="acc-name" class="input" maxlength="32" placeholder="用户名（中英文/数字/_-.）" autocomplete="off" spellcheck="false" />
-            <input id="acc-pass" class="input" maxlength="64" type="password" placeholder="初始密码（至少 4 位）" autocomplete="new-password" />
-            <select id="acc-role" class="input" style="flex:0 0 120px">
-              <option value="user">普通账号</option>
-              <option value="admin">管理员</option>
-            </select>
-            <button class="primary" id="acc-add">创建</button>
+          <div class="create-panel">
+            <div class="create-grid">
+              <label class="field"><span>用户名</span><input id="acc-name" class="input" maxlength="32" placeholder="中英文 / 数字 / _-." autocomplete="off" spellcheck="false" /></label>
+              <label class="field"><span>初始密码</span><input id="acc-pass" class="input" maxlength="64" type="password" placeholder="至少 4 位" autocomplete="new-password" /></label>
+              <label class="field"><span>角色</span>
+                <select id="acc-role" class="input">
+                  <option value="user">普通账号</option>
+                  <option value="admin">管理员</option>
+                </select>
+              </label>
+              <button class="primary" id="acc-add" type="button">创建账号</button>
+            </div>
+            <div class="err" id="acc-err"></div>
           </div>
-          <div class="err" id="acc-err"></div>
-          <table>
-            <thead>
-              <tr><th>账号</th><th style="width:110px">角色</th><th style="width:210px">可见工作流</th><th style="width:130px">最近登录</th><th style="width:64px" title="这个账号当前有效的登录会话数">会话</th><th style="width:400px"></th></tr>
-            </thead>
-            <tbody id="acc-body"></tbody>
-          </table>
+          <div class="acc-list" id="acc-body"></div>
           <div class="empty" id="acc-empty" hidden>还没有账号</div>
-          <p class="note">「改密码」会让这个账号已登录的设备立刻掉线；禁用同理。「踢下线」只撤销这个账号的登录（会话数归零），「全部下线」保留你当前浏览器；删除不可恢复。</p>
+          <p class="note">权限由账号角色决定：管理员可管理全部工作流与账号；普通账号只能看到勾选的工作流和自己出的图。工作流权限修改后自动保存。</p>
+          <p class="note">「改密码」或「禁用」会让该账号已登录的设备立刻掉线；「踢下线」只撤销登录会话；删除不可恢复。</p>
         </section>
+      </section>
 
-        <section class="card" style="display:none">
+      <!-- 模板与提示词 -->
+      <section class="panel" data-panel="content" hidden>
+        <div class="panel-stack">
+          <section class="card">
+            <div class="card-head">
+              <h2>已发布模板 <span class="badge" id="tpl-count">0</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="templates" hidden>读取失败</span>
+                <span class="upd" data-upd="templates">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="filters">
+              <input id="tpl-filter" class="input" type="search" placeholder="搜索模板名" aria-label="搜索已发布模板" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr><th scope="col">模板名</th><th scope="col" style="width:76px">参数</th><th scope="col" style="width:164px">更新时间</th><th scope="col" style="width:206px"></th></tr>
+                </thead>
+                <tbody id="tpl-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="tpl-empty" hidden>还没有发布任何模板</div>
+            <p class="note">新增或修改模板：回到 ComfyUI 打开工作流，点右上角「发布到工作台」。</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>提示词库 <span class="badge" id="lib-count">0</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="prompts" hidden>读取失败</span>
+                <span class="upd" data-upd="prompts">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="row" style="margin-bottom:12px">
+              <button class="primary" id="lib-new" type="button">新建提示词</button>
+              <span class="note" id="lib-editor-hint" style="margin:0">新建或编辑时在下面的表单里填内容。</span>
+            </div>
+            <div class="lib-editor" id="lib-editor" hidden>
+              <div class="lib-editor-grid">
+                <label class="field full"><span>提示词内容</span><textarea id="lib-text" class="input" rows="3" maxlength="8000" placeholder="提示词内容…" aria-label="提示词内容"></textarea></label>
+                <label class="field"><span>名字（可空）</span><input id="lib-label" class="input" maxlength="60" placeholder="给这条提示词起个名字" autocomplete="off" spellcheck="false" aria-label="提示词名字" /></label>
+                <div class="field"><span>类型与共享</span>
+                  <div class="lib-options" style="margin-top:0">
+                    <label class="lib-radio"><input type="radio" name="lib-kind" value="positive" checked /> 正向</label>
+                    <label class="lib-radio"><input type="radio" name="lib-kind" value="negative" /> 反向</label>
+                    <label class="lib-radio"><input id="lib-shared" type="checkbox" checked /> 共享给所有人</label>
+                  </div>
+                </div>
+              </div>
+              <div class="lib-editor-actions">
+                <button class="primary" id="lib-save" type="button">保存</button>
+                <button id="lib-cancel" type="button">取消</button>
+                <span class="err" id="lib-err"></span>
+              </div>
+            </div>
+            <div class="filters">
+              <select id="lib-filter" class="input" aria-label="按类型筛选提示词">
+                <option value="all">全部类型</option>
+                <option value="positive">正向</option>
+                <option value="negative">反向</option>
+              </select>
+              <input id="lib-search" class="input" type="search" placeholder="搜索名字 / 内容 / 来源模板" aria-label="搜索提示词" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="table-wrap">
+              <table class="lib-table">
+                <thead>
+                  <tr><th scope="col">提示词</th><th scope="col" style="width:68px">类型</th><th scope="col" style="width:104px">来源模板</th><th scope="col" style="width:112px">归属</th><th scope="col" style="width:124px">更新时间</th><th scope="col" style="width:132px"></th></tr>
+                </thead>
+                <tbody id="lib-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="lib-empty" hidden>还没有提示词</div>
+            <p class="note">正向 / 反向提示词统一放在这里，所有工作流都能调用；勾选「共享」后所有账号可见。</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- 连接与公网 -->
+      <section class="panel" data-panel="connection" hidden>
+        <div class="panel-grid">
+          <section class="card">
+            <div class="card-head">
+              <h2>访问地址</h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="info" hidden>读取失败</span>
+                <span class="upd" data-upd="info">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="addr-row">
+              <span class="addr-label">局域网</span>
+              <span class="addr-val" id="lan-url">读取中…</span>
+              <span class="addr-actions">
+                <button class="sm" type="button" data-copy="lan-url" aria-label="复制局域网地址">复制</button>
+                <button class="sm" type="button" data-open="lan-url" aria-label="打开局域网地址">打开</button>
+              </span>
+            </div>
+            <div class="addr-row">
+              <span class="addr-label">固定</span>
+              <span class="addr-val" id="ts-url">读取中…</span>
+              <span class="addr-actions">
+                <button class="sm" type="button" data-copy="ts-url" aria-label="复制固定地址">复制</button>
+                <button class="sm" type="button" data-open="ts-url" aria-label="打开固定地址">打开</button>
+              </span>
+            </div>
+            <div class="note" id="ts-note" hidden>Tailscale 固定地址：手机安装 Tailscale 并登录同一账号后，在任何网络下都能打开。</div>
+            <div class="note" id="token-note"></div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>公网试用 <span class="badge" id="remote-badge">关闭</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="remote" hidden>读取失败</span>
+                <span class="upd" data-upd="remote">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="remote-provider-row">
+              <span class="label">线路</span>
+              <select id="remote-provider" class="input" aria-label="公网线路">
+                <option value="auto">自动（地址每次变）</option>
+                <option value="tailscale">Tailscale Funnel（固定地址）</option>
+                <option value="cloudflare">Cloudflare 临时地址</option>
+                <option value="localhost-run">localhost.run 临时地址</option>
+              </select>
+            </div>
+            <div class="addr-row">
+              <span class="addr-label">地址</span>
+              <span class="addr-val" id="remote-url">-</span>
+              <span class="addr-actions">
+                <button class="sm" id="remote-copy" type="button" disabled aria-label="复制公网地址">复制</button>
+                <button class="sm" id="remote-open" type="button" disabled aria-label="打开公网地址">打开</button>
+              </span>
+            </div>
+            <div class="remote-actions">
+              <button class="primary" id="remote-start" type="button">开启</button>
+              <button id="remote-stop" type="button" disabled>关闭</button>
+            </div>
+            <p class="note" id="remote-note">开启后把公网地址和账号密码发给对方；对方登录后按账号权限使用，管理权限只由账号角色决定。</p>
+            <div class="note" id="remote-fixed" hidden></div>
+            <div class="note err" id="remote-enable" hidden>
+              Funnel 还没开启：<a id="remote-enable-link" href="#" target="_blank" rel="noreferrer">去 Tailscale 后台开启</a>（只需一次），然后回来点「开启」。
+            </div>
+            <p class="note">Cloudflare / localhost.run 是免费临时线路：地址会变、可能限流；Tailscale Funnel 是固定地址，重启也不变。</p>
+          </section>
+        </div>
+      </section>
+
+      <!-- 系统维护 -->
+      <section class="panel" data-panel="system" hidden>
+        <div class="panel-grid">
+          <section class="card">
+            <div class="card-head">
+              <h2>模型与空间 <span class="badge" id="model-badge">读取中…</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="models" hidden>读取失败</span>
+                <span class="upd" data-upd="models">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="row"><span class="label">模型目录</span><span class="val" id="model-space">-</span></div>
+            <div id="model-missing-box" hidden>
+              <div class="note">以下模板引用的模型文件缺失，手机端运行会报错：</div>
+              <div class="table-wrap" style="margin-top:8px">
+                <table>
+                  <thead><tr><th scope="col" style="width:140px">模板</th><th scope="col" style="width:100px">参数</th><th scope="col">缺失文件</th></tr></thead>
+                  <tbody id="model-missing"></tbody>
+                </table>
+              </div>
+            </div>
+            <p class="note">每 30 秒刷新一次；换模型、删 LoRA 后可先看这里。</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>磁盘清理 <span class="badge" id="disk-badge">读取中…</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="disk" hidden>读取失败</span>
+                <span class="upd" data-upd="disk">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="row"><span class="label">输出目录</span><span class="val" id="disk-root">-</span></div>
+            <div class="row"><span class="label">磁盘</span><span class="val" id="disk-total">-</span></div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">目录</th>
+                    <th scope="col" style="width:64px">张数</th>
+                    <th scope="col" style="width:82px">体积</th>
+                    <th scope="col" style="width:128px">最近</th>
+                    <th scope="col" style="width:70px"></th>
+                  </tr>
+                </thead>
+                <tbody id="disk-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="disk-empty" hidden>还没有输出目录</div>
+            <div class="disk-clean-row">
+              <span class="label">批量清理</span>
+              <input id="disk-days" class="input" type="number" min="1" max="3650" step="1" value="30" aria-label="要清理多少天前的图片" />
+              <button id="disk-clean-old" type="button">清理 30 天前的图</button>
+              <span class="note">按文件修改时间算，先试算再确认。</span>
+            </div>
+            <p class="note">清理会同时删除图库对应记录，不可恢复。</p>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>备份</h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="backup" hidden>操作失败</span>
+                <span class="upd" data-upd="backup">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="backup-actions">
+              <button class="primary" id="backup-export" type="button">导出备份</button>
+              <button id="backup-import-btn" type="button">导入备份</button>
+              <input type="file" id="backup-import" accept="application/json,.json" hidden />
+              <span class="note" id="backup-note">模板 + 提示词库打包成 JSON（不含图片），导入前会自动备份当前数据。</span>
+            </div>
+          </section>
+
+          <section class="card">
+            <div class="card-head">
+              <h2>日志</h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="log" hidden>读取失败</span>
+                <span class="upd" data-upd="log">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="row"><span class="label">日志文件</span><span class="val" id="log-path">展开后读取</span></div>
+            <details id="log-box" class="log-box">
+              <summary>查看日志（最近 200 行）</summary>
+              <pre id="log-view" class="log-view" tabindex="0" aria-label="最近的 ComfyUI 日志">展开后自动读取…</pre>
+              <div class="log-toolbar">
+                <button id="log-refresh" type="button" aria-label="刷新日志">刷新</button>
+                <span class="note" id="log-note">启动失败、模型加载报错都先看这里。</span>
+              </div>
+            </details>
+          </section>
+        </div>
+      </section>
+
+      <!-- 旧版设备授权 / 公网令牌卡片：DOM 保留供 admin.js 使用，界面不再展示 -->
+      <div class="legacy-hidden" hidden>
+        <section class="card">
           <div class="card-head">
             <h2>设备授权 <span class="badge" id="dev-count">0</span></h2>
             <div class="card-meta">
-              <span class="card-err" data-err="devices" hidden>⚠ 读取失败</span>
+              <span class="card-err" data-err="devices" hidden>读取失败</span>
               <span class="upd" data-upd="devices">更新于 --:--:--</span>
             </div>
           </div>
-          <div class="filters">
-            <input id="dev-filter" class="input" type="search" placeholder="搜索设备名 / IP / 状态" aria-label="搜索设备" autocomplete="off" spellcheck="false" />
-          </div>
+          <div class="filters"><input id="dev-filter" class="input" type="search" placeholder="搜索设备名 / IP / 状态" aria-label="搜索设备" autocomplete="off" spellcheck="false" /></div>
           <table class="dev-table">
-            <thead>
-              <tr><th scope="col">设备</th><th scope="col" style="width:84px">状态</th><th scope="col" style="width:200px">权限</th><th scope="col" style="width:132px">首次请求</th><th scope="col" style="width:136px"></th></tr>
-            </thead>
+            <thead><tr><th scope="col">设备</th><th scope="col" style="width:84px">状态</th><th scope="col" style="width:200px">权限</th><th scope="col" style="width:132px">首次请求</th><th scope="col" style="width:136px"></th></tr></thead>
             <tbody id="dev-body"></tbody>
           </table>
           <div class="empty" id="dev-empty" hidden>暂无设备</div>
-          <p class="note">手机第一次打开工作台会出现在这里，名称取自设备型号；点「允许」后，这台设备换浏览器、换网络都不用再授权。<br />
-            勾「管理员」= 能看全部工作流和图片，也能打开这个管理页；普通设备只看得到勾选的工作流、以及这些工作流出的图（新设备默认一个都不给）。电脑本机（127.0.0.1）永远是管理员。</p>
         </section>
 
-        <section class="card" style="display:none">
+        <section class="card">
           <div class="card-head">
             <h2>公网邀请令牌 <span class="badge" id="tok-count">0</span></h2>
             <div class="card-meta">
-              <span class="card-err" data-err="tokens" hidden>⚠ 读取失败</span>
+              <span class="card-err" data-err="tokens" hidden>读取失败</span>
               <span class="upd" data-upd="tokens">更新于 --:--:--</span>
             </div>
           </div>
           <p class="note">当前公网地址：<span class="tok" id="tok-link">未开启</span></p>
           <div class="row">
             <span class="label">新建</span>
-            <input id="tok-new" class="input" maxlength="60" placeholder="自定义令牌，比如 zhangsan-2026" autocomplete="off" spellcheck="false" aria-label="邀请令牌内容" />
-            <input id="tok-label" class="input" maxlength="40" placeholder="备注（给谁用，可空）" aria-label="邀请令牌备注" />
+            <input id="tok-new" class="input" maxlength="60" placeholder="自定义令牌" autocomplete="off" spellcheck="false" aria-label="邀请令牌内容" />
+            <input id="tok-label" class="input" maxlength="40" placeholder="备注（可空）" aria-label="邀请令牌备注" />
             <button class="primary" id="tok-add" type="button">添加</button>
           </div>
           <div class="row">
             <span class="label">有效期</span>
             <input id="tok-expires" class="input" type="datetime-local" aria-label="邀请令牌有效期" />
-            <span class="note">留空 = 永久有效</span>
+            <span class="note" style="margin:0">留空 = 永久有效</span>
           </div>
           <div class="row">
             <span class="label">张数</span>
             <input id="tok-images" class="input" type="number" min="0" max="100000" placeholder="最多生成多少张" aria-label="邀请令牌可生成张数" />
-            <span class="note">留空 = 不限</span>
+            <span class="note" style="margin:0">留空 = 不限</span>
           </div>
           <div class="row">
             <button id="tok-clear" type="button">清空失效令牌</button>
-            <span class="note" id="tok-hint">令牌和当前这条公网链接绑定：链接一变（重开隧道），旧令牌自动失效。</span>
+            <span class="note" id="tok-hint" style="margin:0">令牌和当前公网链接绑定。</span>
           </div>
           <div class="err" id="tok-err"></div>
-          <div class="filters">
-            <input id="tok-filter" class="input" type="search" placeholder="搜索令牌 / 备注 / 状态" aria-label="搜索邀请令牌" autocomplete="off" spellcheck="false" />
-          </div>
+          <div class="filters"><input id="tok-filter" class="input" type="search" placeholder="搜索令牌 / 备注 / 状态" aria-label="搜索邀请令牌" autocomplete="off" spellcheck="false" /></div>
           <table class="tok-table">
-            <thead>
-              <tr><th scope="col" style="width:140px">令牌</th><th scope="col" style="width:80px">备注</th><th scope="col" style="width:112px">状态</th><th scope="col" style="width:112px">额度</th><th scope="col" style="width:196px"></th></tr>
-            </thead>
+            <thead><tr><th scope="col" style="width:140px">令牌</th><th scope="col" style="width:80px">备注</th><th scope="col" style="width:112px">状态</th><th scope="col" style="width:112px">额度</th><th scope="col" style="width:196px"></th></tr></thead>
             <tbody id="tok-body"></tbody>
           </table>
           <div class="empty" id="tok-empty" hidden>还没有令牌</div>
-          <p class="note">公网访客要过两道门：<b>先输邀请令牌</b>（对了才会出现在上面的「设备授权」里），<b>再由你在「设备授权」点「允许」</b>。
-            一个令牌只绑一台设备；<b>删掉令牌 = 撤销通过它进来的所有设备</b>（包括被「重置」解绑过的那台），对方立刻不能访问；
-            只是对方清了浏览器数据、想换设备用，才点「重置」（不踢人）。</p>
         </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>已发布模板 <span class="badge" id="tpl-count">0</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="templates" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="templates">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="filters">
-            <input id="tpl-filter" class="input" type="search" placeholder="搜索模板名" aria-label="搜索已发布模板" autocomplete="off" spellcheck="false" />
-          </div>
-          <table>
-            <thead>
-              <tr><th scope="col">模板名</th><th scope="col" style="width:80px">参数</th><th scope="col" style="width:170px">更新时间</th><th scope="col" style="width:210px"></th></tr>
-            </thead>
-            <tbody id="tpl-body"></tbody>
-          </table>
-          <div class="empty" id="tpl-empty" hidden>还没有发布任何模板</div>
-          <p class="note">要新增或修改模板：回到 ComfyUI，打开工作流 → 点「📱 发布到工作台」。</p>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>提示词库 <span class="badge" id="lib-count">0</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="prompts" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="prompts">更新于 --:--:--</span>
-            </div>
-          </div>
-          <p class="note">正向 / 反向提示词统一放在这里，<b>所有工作流</b>都能调用：勾了「共享」的提示词所有账号都看得到，不共享的只有自己可见。
-            手机端填提示词时点输入框旁的「📚」就能挑，默认按当前字段是正向还是反向过滤。</p>
-          <div class="row">
-            <button class="primary" id="lib-new" type="button">新建提示词</button>
-            <span class="note" id="lib-editor-hint">新建或编辑时在下面的表单里填内容。</span>
-          </div>
-          <div class="lib-editor" id="lib-editor" hidden>
-            <div class="row">
-              <span class="label">内容</span>
-              <textarea id="lib-text" class="input" rows="3" maxlength="8000" placeholder="提示词内容…" aria-label="提示词内容"></textarea>
-            </div>
-            <div class="row">
-              <span class="label">名字</span>
-              <input id="lib-label" class="input" maxlength="60" placeholder="给这条提示词起个名字（可空）" autocomplete="off" spellcheck="false" aria-label="提示词名字" />
-            </div>
-            <div class="row">
-              <span class="label">类型</span>
-              <label class="lib-radio"><input type="radio" name="lib-kind" value="positive" checked /> 正向</label>
-              <label class="lib-radio"><input type="radio" name="lib-kind" value="negative" /> 反向</label>
-              <label class="lib-radio"><input id="lib-shared" type="checkbox" checked /> 共享给所有人</label>
-            </div>
-            <div class="row">
-              <button class="primary" id="lib-save" type="button">保存</button>
-              <button id="lib-cancel" type="button">取消</button>
-              <span class="err" id="lib-err"></span>
-            </div>
-          </div>
-          <div class="filters">
-            <select id="lib-filter" class="input" aria-label="按类型筛选提示词">
-              <option value="all">全部类型</option>
-              <option value="positive">正向</option>
-              <option value="negative">反向</option>
-            </select>
-            <input id="lib-search" class="input" type="search" placeholder="搜索名字 / 内容 / 来源模板" aria-label="搜索提示词" autocomplete="off" spellcheck="false" />
-          </div>
-          <table class="lib-table">
-            <thead>
-              <tr><th scope="col">提示词</th><th scope="col" style="width:70px">类型</th><th scope="col" style="width:110px">来源模板</th><th scope="col" style="width:130px">归属</th><th scope="col" style="width:130px">更新时间</th><th scope="col" style="width:140px"></th></tr>
-            </thead>
-            <tbody id="lib-body"></tbody>
-          </table>
-          <div class="empty" id="lib-empty" hidden>还没有提示词</div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>备份</h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="backup" hidden>⚠ 操作失败</span>
-              <span class="upd" data-upd="backup">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row">
-            <button class="primary" id="backup-export" type="button">导出备份</button>
-            <button id="backup-import-btn" type="button">导入备份</button>
-            <input type="file" id="backup-import" accept="application/json,.json" hidden />
-            <span class="note" id="backup-note">模板 + 提示词库打包成 JSON（不含图片），格式 v2（设备 / 令牌 / 收藏只做归档）。换机器或误删时用它恢复。</span>
-          </div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>日志</h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="log" hidden>⚠ 读取失败</span>
-              <span class="upd" data-upd="log">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="row"><span class="label">日志文件</span><span class="val" id="log-path">展开后读取</span></div>
-          <details id="log-box" class="log-box">
-            <summary>查看日志（最近 200 行）</summary>
-            <pre id="log-view" class="log-view" tabindex="0" aria-label="最近的 ComfyUI 日志">展开后自动读取…</pre>
-            <div class="log-toolbar">
-              <button id="log-refresh" type="button" aria-label="刷新日志">刷新</button>
-              <span class="note" id="log-note">启动失败、模型加载报错都先看这里。</span>
-            </div>
-          </details>
-        </section>
-
       </div>
-    </div>
+    </main>
   </div>
 
   <div class="toasts" id="wb-toasts" role="status" aria-live="polite" aria-relevant="additions"></div>
@@ -708,12 +1066,12 @@
       <div class="row">
         <span class="label">有效期</span>
         <input id="tok-edit-expires" class="input" type="datetime-local" aria-label="有效期" />
-        <span class="note">留空 = 永久</span>
+        <span class="note" style="margin:0">留空 = 永久</span>
       </div>
       <div class="row">
         <span class="label">张数</span>
         <input id="tok-edit-images" class="input" type="number" min="0" max="100000" aria-label="可生成张数" />
-        <span class="note">留空 = 不限</span>
+        <span class="note" style="margin:0">留空 = 不限</span>
       </div>
       <p class="err" id="tok-edit-err" hidden></p>
       <div class="row wb-modal-actions">

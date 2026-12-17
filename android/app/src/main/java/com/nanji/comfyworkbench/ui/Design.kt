@@ -6,6 +6,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -55,27 +57,50 @@ import kotlinx.coroutines.launch
 
 /* ───────────────────────── 颜色 ───────────────────────── */
 
-/** 全局统一的玻璃色板：所有页面只从这里取色，避免各页面各调一套。 */
+/**
+ * 方案 B「秩序与轻盈」统一色板（iOS 原生浅色分组）。
+ *
+ * 旧字段（Mint / MintDeep / PageTop…）保留为语义别名，降低旧调用点迁移成本；
+ * 新界面优先用 Blue / Surface / Bg / Label 这套明确命名。
+ */
 object GlassColors {
-    val Ink = Color(0xFF1F3129)
-    val InkSoft = Color(0xFF546B60)
-    val InkFaint = Color(0xFF7D9188)
+    val Ink = Color(0xFF111114)
+    val InkSoft = Color(0xFF62626A)
+    val InkFaint = Color(0xFF92929A)
 
-    val Mint = Color(0xFF3FA98A)
-    val MintDeep = Color(0xFF2C8468)
-    val MintLight = Color(0xFF8FE0C4)
-    val Cyan = Color(0xFF55C3E6)
-    val Peach = Color(0xFFFFC79F)
+    val Blue = Color(0xFF0A7CFF)
+    val BlueDeep = Color(0xFF0067E6)
+    val BlueSoft = Color(0xFFE9F3FF)
 
-    val Danger = Color(0xFFC9564A)
-    val Ok = Color(0xFF2F9E77)
-    val Warn = Color(0xFFB07A2A)
-    val Info = Color(0xFF3F8ED6)
+    /** 旧绿色主色字段统一映射到蓝色主色。 */
+    val Mint = Blue
+    val MintDeep = BlueDeep
+    val MintLight = Color(0xFF66B6FF)
+    val Cyan = Color(0xFF55B5F2)
+    val Peach = Color(0xFFFFB46B)
 
-    /** 页面底色（和 Background.kt 的渐变保持一致）。 */
-    val PageTop = Color(0xFFF9FDFB)
-    val PageMid = Color(0xFFECF8F2)
-    val PageBottom = Color(0xFFD3EFE4)
+    val Green = Color(0xFF2DB65C)
+    val GreenSoft = Color(0xFFE9F8EE)
+    val Danger = Color(0xFFFF453A)
+    val RedSoft = Color(0xFFFFF0EF)
+    val Ok = Green
+    val Warn = Color(0xFFF08B21)
+    val OrangeSoft = Color(0xFFFFF3E5)
+    val Info = Blue
+    val Purple = Color(0xFF625BF6)
+    val PurpleSoft = Color(0xFFEEEDFF)
+
+    val Surface = Color(0xFFFFFFFF)
+    val Surface2 = Color(0xFFF7F7FA)
+    val Surface3 = Color(0xFFECECF0)
+    val Bg = Color(0xFFF2F2F7)
+    val Line = Color(0x243C3C43)
+    val LineStrong = Color(0x383C3C43)
+
+    /** 页面底色（和 Background.kt 保持一致）。 */
+    val PageTop = Color(0xFFF7F7FB)
+    val PageMid = Bg
+    val PageBottom = Bg
 }
 
 /** 玻璃的“口味”：只影响表面染色，结构/高光/描边全部统一。 */
@@ -122,67 +147,51 @@ fun Modifier.liquidGlass(
     specularAlpha: Float = 1f,
     // 底部内反光的强度系数（默认 1f）。底栏压到 0.72 左右 ≈ 白 0.11。
     reflectionAlpha: Float = 1f,
-): Modifier = this
-    .shadow(
-        elevation = elevation,
-        shape = shape,
-        clip = false,
-        ambientColor = Color(0x1F2E7A62),
-        spotColor = Color(0x332E7A62),
-    )
-    .clip(shape)
-    .drawWithContent {
-        val outline = shape.createOutline(size, layoutDirection, this)
-        val body = bodyBrush(tone, size, bodyAlpha.coerceIn(0f, 1f))
-        drawOutline(outline, brush = body)
-
-        // 左上柔光：让玻璃看起来是“凸”的
-        drawRadialLight(size, tone)
-
-        // 顶部镜面高光（只覆盖上半段，越往下越透明）
-        val specTop = specularTop(tone) * specularAlpha
-        drawOutline(
-            outline,
-            brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = specTop),
-                0.42f to Color.White.copy(alpha = specTop * 0.18f),
-                0.62f to Color.Transparent,
-                startY = 0f,
-                endY = size.height,
-            ),
+): Modifier {
+    // 方案 B 的卡片/按钮表面：纯白或系统浅灰 + 1dp 细描边 + 很克制的投影。
+    // 旧 liquidGlass 的镜面高光/极光在黑底之外已经不符合 iOS 分组语言，这里
+    // 保留函数签名（很多公共组件仍在调用），只替换表面材质。
+    val surfaceBrush = when (tone) {
+        GlassTone.Frost -> Brush.verticalGradient(
+            0f to Color.White.copy(alpha = 0.99f * bodyAlpha),
+            1f to Color(0xFFFDFDFF).copy(alpha = 0.99f * bodyAlpha),
         )
-
-        // 底部内反光
-        drawOutline(
-            outline,
-            brush = Brush.verticalGradient(
-                0f to Color.Transparent,
-                1f to Color.White.copy(alpha = 0.16f * reflectionAlpha),
-                startY = size.height * 0.70f,
-                endY = size.height,
-            ),
+        GlassTone.Clear -> Brush.verticalGradient(
+            0f to GlassColors.Surface2.copy(alpha = bodyAlpha),
+            1f to GlassColors.Surface2.copy(alpha = bodyAlpha),
         )
-
-        drawContent()
-
-        // 描边（画在内容之上，像玻璃的边）
-        drawOutline(
-            outline,
-            brush = Brush.verticalGradient(
-                0f to Color.White.copy(alpha = 0.92f * borderAlpha),
-                0.55f to Color.White.copy(alpha = 0.45f * borderAlpha),
-                1f to Color.White.copy(alpha = 0.22f * borderAlpha),
-            ),
-            style = Stroke(width = 1.1.dp.toPx()),
+        GlassTone.Mint -> Brush.linearGradient(
+            0f to Color(0xFF3D9BFF),
+            0.55f to GlassColors.Blue,
+            1f to Color(0xFF0060DE),
         )
-        // 底部极细的暗线：厚度感
-        drawOutline(
-            outline,
-            color = Color(0x14102C22),
-            style = Stroke(width = 0.9.dp.toPx()),
-            alpha = 0.35f,
+        GlassTone.Danger -> Brush.linearGradient(
+            0f to Color(0xFFFF5B50),
+            1f to GlassColors.Danger,
         )
     }
+    val borderColor = when (tone) {
+        GlassTone.Frost -> GlassColors.Line.copy(alpha = 0.55f * borderAlpha)
+        GlassTone.Clear -> GlassColors.Line.copy(alpha = 0.45f * borderAlpha)
+        GlassTone.Mint, GlassTone.Danger -> Color.Transparent
+    }
+    val shadowElevation = when {
+        elevation <= 0.dp -> 0.dp
+        tone == GlassTone.Mint || tone == GlassTone.Danger -> (elevation * 0.45f).coerceAtMost(10.dp)
+        else -> (elevation * 0.34f).coerceAtMost(6.dp)
+    }
+    return this
+        .shadow(
+            elevation = shadowElevation,
+            shape = shape,
+            clip = false,
+            ambientColor = Color(0x14141C28),
+            spotColor = Color(0x1F141C28),
+        )
+        .clip(shape)
+        .background(surfaceBrush, shape)
+        .border(width = 1.dp, color = borderColor, shape = shape)
+}
 
 private fun DrawScope.bodyBrush(tone: GlassTone, size: Size, bodyAlpha: Float = 1f): Brush {
     val a = bodyAlpha.coerceIn(0f, 1f)
@@ -391,6 +400,8 @@ enum class GlassIcon {
     Sparkles, Image, List, Gear, Refresh, ChevronRight, ChevronDown, ArrowLeft,
     Plus, Check, Close, Heart, Download, Upload, Phone, Ticket, Globe, Folder,
     Server, Copy, Trash, Link, Power, Play, Clock, Lock, User, Wifi, Book,
+    Search, Shield, Users, Info, Switch, Logout, Terminal, More, Edit, Eye, EyeOff,
+    Cpu, Drive, Bolt, Dice,
 }
 
 @Composable
@@ -506,13 +517,25 @@ fun GlassIconView(
             }
 
             GlassIcon.Refresh -> {
-                arcPath(0.5f, 0.5f, 0.33f, 40f, 280f)
-                drawPath(path, color = tint, style = stroke)
+                // 顺时针圆弧 + 右上角实心箭头（24 栅格素材坐标）；弧线与箭头面连成一体，避免旧箭头两条线分叉。
+                val k = side / 24f
+                drawArc(
+                    color = tint,
+                    startAngle = 17f,
+                    sweepAngle = 298f,
+                    useCenter = false,
+                    topLeft = Offset(5f * k, 5f * k),
+                    size = Size(14f * k, 14f * k),
+                    style = Stroke(width = side * 0.086f),
+                )
                 path.reset()
-                path.moveTo(0.62f * side, 0.12f * side)
-                path.lineTo(0.80f * side, 0.20f * side)
-                path.lineTo(0.62f * side, 0.28f * side)
-                drawPath(path, color = tint, style = stroke)
+                path.moveTo(16.22f * k, 7.78f * k)
+                path.lineTo(13f * k, 11f * k)
+                path.lineTo(20f * k, 11f * k)
+                path.lineTo(20f * k, 4f * k)
+                path.lineTo(17.65f * k, 6.35f * k)
+                path.close()
+                drawPath(path, color = tint)
             }
 
             GlassIcon.ChevronRight -> {
@@ -730,40 +753,184 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
                 drawCircle(tint, radius = side * 0.05f, center = p(0.5f, 0.72f))
             }
+
+            GlassIcon.Search -> {
+                drawCircle(tint, radius = side * 0.25f, center = p(0.43f, 0.43f), style = stroke)
+                line(0.62f, 0.62f, 0.85f, 0.85f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Shield -> {
+                path.moveTo(0.50f * side, 0.10f * side)
+                path.lineTo(0.82f * side, 0.22f * side)
+                path.lineTo(0.82f * side, 0.50f * side)
+                path.cubicTo(0.82f * side, 0.70f * side, 0.68f * side, 0.82f * side, 0.50f * side, 0.90f * side)
+                path.cubicTo(0.32f * side, 0.82f * side, 0.18f * side, 0.70f * side, 0.18f * side, 0.50f * side)
+                path.lineTo(0.18f * side, 0.22f * side)
+                path.close()
+                drawPath(path, color = tint, style = stroke)
+                path.reset()
+                line(0.35f, 0.50f, 0.46f, 0.62f)
+                line(0.46f, 0.62f, 0.66f, 0.39f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Users -> {
+                drawCircle(tint, radius = side * 0.14f, center = p(0.36f, 0.34f), style = stroke)
+                path.reset()
+                arcPath(0.36f, 0.84f, 0.27f, 200f, 140f)
+                drawPath(path, color = tint, style = stroke)
+                drawCircle(tint, radius = side * 0.11f, center = p(0.68f, 0.38f), style = stroke)
+                path.reset()
+                arcPath(0.68f, 0.80f, 0.21f, 205f, 130f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Info -> {
+                drawCircle(tint, radius = side * 0.36f, center = p(0.5f, 0.5f), style = stroke)
+                line(0.50f, 0.44f, 0.50f, 0.70f)
+                drawPath(path, color = tint, style = stroke)
+                drawCircle(tint, radius = side * 0.04f, center = p(0.50f, 0.31f))
+            }
+
+            GlassIcon.Switch -> {
+                line(0.16f, 0.36f, 0.80f, 0.36f)
+                line(0.80f, 0.36f, 0.66f, 0.22f)
+                line(0.80f, 0.36f, 0.66f, 0.50f)
+                line(0.84f, 0.64f, 0.20f, 0.64f)
+                line(0.20f, 0.64f, 0.34f, 0.50f)
+                line(0.20f, 0.64f, 0.34f, 0.78f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Logout -> {
+                line(0.34f, 0.16f, 0.20f, 0.16f)
+                line(0.20f, 0.16f, 0.20f, 0.84f)
+                line(0.20f, 0.84f, 0.34f, 0.84f)
+                line(0.42f, 0.50f, 0.86f, 0.50f)
+                line(0.86f, 0.50f, 0.70f, 0.34f)
+                line(0.86f, 0.50f, 0.70f, 0.66f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Terminal -> {
+                path.addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        Rect(p(0.12f, 0.16f), p(0.88f, 0.84f)),
+                        androidx.compose.ui.geometry.CornerRadius(side * 0.12f),
+                    )
+                )
+                drawPath(path, color = tint, style = stroke)
+                path.reset()
+                line(0.28f, 0.38f, 0.42f, 0.50f)
+                line(0.42f, 0.50f, 0.28f, 0.62f)
+                line(0.50f, 0.62f, 0.70f, 0.62f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.More -> {
+                drawCircle(tint, radius = side * 0.055f, center = p(0.22f, 0.5f))
+                drawCircle(tint, radius = side * 0.055f, center = p(0.5f, 0.5f))
+                drawCircle(tint, radius = side * 0.055f, center = p(0.78f, 0.5f))
+            }
+
+            GlassIcon.Edit -> {
+                line(0.22f, 0.78f, 0.30f, 0.58f)
+                line(0.30f, 0.58f, 0.68f, 0.20f)
+                line(0.68f, 0.20f, 0.80f, 0.32f)
+                line(0.80f, 0.32f, 0.42f, 0.70f)
+                line(0.42f, 0.70f, 0.22f, 0.78f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Eye -> {
+                path.moveTo(0.12f * side, 0.50f * side)
+                path.cubicTo(0.28f * side, 0.24f * side, 0.72f * side, 0.24f * side, 0.88f * side, 0.50f * side)
+                path.cubicTo(0.72f * side, 0.76f * side, 0.28f * side, 0.76f * side, 0.12f * side, 0.50f * side)
+                drawPath(path, color = tint, style = stroke)
+                drawCircle(tint, radius = side * 0.11f, center = p(0.5f, 0.5f), style = stroke)
+            }
+
+            GlassIcon.EyeOff -> {
+                line(0.16f, 0.16f, 0.84f, 0.84f)
+                path.moveTo(0.12f * side, 0.50f * side)
+                path.cubicTo(0.24f * side, 0.30f * side, 0.46f * side, 0.24f * side, 0.64f * side, 0.30f * side)
+                path.moveTo(0.88f * side, 0.50f * side)
+                path.cubicTo(0.78f * side, 0.68f * side, 0.58f * side, 0.76f * side, 0.40f * side, 0.72f * side)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Cpu -> {
+                path.addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        Rect(p(0.28f, 0.28f), p(0.72f, 0.72f)),
+                        androidx.compose.ui.geometry.CornerRadius(side * 0.08f),
+                    )
+                )
+                drawPath(path, color = tint, style = stroke)
+                line(0.40f, 0.14f, 0.40f, 0.28f); line(0.60f, 0.14f, 0.60f, 0.28f)
+                line(0.40f, 0.72f, 0.40f, 0.86f); line(0.60f, 0.72f, 0.60f, 0.86f)
+                line(0.14f, 0.40f, 0.28f, 0.40f); line(0.14f, 0.60f, 0.28f, 0.60f)
+                line(0.72f, 0.40f, 0.86f, 0.40f); line(0.72f, 0.60f, 0.86f, 0.60f)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Drive -> {
+                line(0.18f, 0.28f, 0.82f, 0.28f)
+                line(0.18f, 0.28f, 0.10f, 0.62f)
+                line(0.82f, 0.28f, 0.90f, 0.62f)
+                line(0.10f, 0.62f, 0.90f, 0.62f)
+                line(0.18f, 0.62f, 0.22f, 0.78f)
+                line(0.82f, 0.62f, 0.78f, 0.78f)
+                line(0.22f, 0.78f, 0.78f, 0.78f)
+                drawPath(path, color = tint, style = stroke)
+                drawCircle(tint, radius = side * 0.035f, center = p(0.30f, 0.70f))
+                drawCircle(tint, radius = side * 0.035f, center = p(0.42f, 0.70f))
+            }
+
+            GlassIcon.Bolt -> {
+                path.moveTo(0.56f * side, 0.10f * side)
+                path.lineTo(0.24f * side, 0.54f * side)
+                path.lineTo(0.47f * side, 0.54f * side)
+                path.lineTo(0.42f * side, 0.90f * side)
+                path.lineTo(0.76f * side, 0.44f * side)
+                path.lineTo(0.53f * side, 0.44f * side)
+                path.close()
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            GlassIcon.Dice -> {
+                path.addRoundRect(
+                    androidx.compose.ui.geometry.RoundRect(
+                        Rect(p(0.16f, 0.16f), p(0.84f, 0.84f)),
+                        androidx.compose.ui.geometry.CornerRadius(side * 0.14f),
+                    )
+                )
+                drawPath(path, color = tint, style = stroke)
+                listOf(0.33f to 0.33f, 0.67f to 0.33f, 0.5f to 0.5f, 0.33f to 0.67f, 0.67f to 0.67f).forEach { (x, y) ->
+                    drawCircle(tint, radius = side * 0.045f, center = p(x, y))
+                }
+            }
         }
     }
 }
 
-/** 带底色圆角方块的小图标（管理页分组行、卡片头图等）。 */
+/** 带底色圆角方块的小图标（设置行、卡片头图等）。 */
 @Composable
 fun GlassIconTile(
     icon: GlassIcon,
     modifier: Modifier = Modifier,
     size: Dp = 38.dp,
-    tint: Color = GlassColors.MintDeep,
-    background: Color = Color(0xFFE4F5EC),
+    tint: Color = GlassColors.Blue,
+    background: Color = GlassColors.BlueSoft,
 ) {
     Box(
         modifier
             .size(size)
-            .then(
-                Modifier.liquidGlass(
-                    shape = androidx.compose.foundation.shape.RoundedCornerShape(size / 3),
-                    tone = GlassTone.Frost,
-                    elevation = 2.dp,
-                )
-            ),
+            .background(background, androidx.compose.foundation.shape.RoundedCornerShape(size / 3)),
+        contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        // 淡色底 + 图标（clip/drawBehind 是 Modifier 扩展，必须挂在 Modifier 链上）
-        androidx.compose.foundation.layout.Box(
-            Modifier
-                .matchParentSize()
-                .clip(androidx.compose.foundation.shape.RoundedCornerShape(size / 3))
-                .drawBehind { drawRect(background.copy(alpha = 0.75f)) },
-        )
-        androidx.compose.foundation.layout.Box(Modifier.matchParentSize(), contentAlignment = androidx.compose.ui.Alignment.Center) {
-            GlassIconView(icon, Modifier.size(size * 0.52f), tint = tint)
-        }
+        GlassIconView(icon, Modifier.size(size * 0.52f), tint = tint)
     }
 }
 

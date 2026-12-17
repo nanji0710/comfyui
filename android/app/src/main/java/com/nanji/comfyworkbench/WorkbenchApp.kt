@@ -3,6 +3,8 @@
 import android.app.Application
 import coil.ImageLoader
 import coil.ImageLoaderFactory
+import com.nanji.comfyworkbench.data.Settings
+import com.nanji.comfyworkbench.data.TlsTrust
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -10,13 +12,21 @@ import java.util.concurrent.TimeUnit
  * 全局 Coil 配置：图片走 Tailscale 时链路可能很慢，默认的 10 秒超时会让大图请求被中断
  * （服务端日志表现为客户端 Connection lost）。这里把读超时放宽到 60 秒并允许重试，
  * 慢链路上「缩略图能看、点开大图一直转」的问题会少很多。
+ *
+ * 同时接入 TlsTrust：所有 HTTPS 图片请求走系统 CA + 私网自签证书 TOFU 指纹校验。
  */
 class WorkbenchApp : Application(), ImageLoaderFactory {
 
-    override fun newImageLoader(): ImageLoader =
-        ImageLoader.Builder(this)
+    override fun newImageLoader(): ImageLoader {
+        val settings = Settings(applicationContext)
+        return ImageLoader.Builder(this)
             .okHttpClient {
                 OkHttpClient.Builder()
+                    .sslSocketFactory(
+                        TlsTrust.socketFactory(settings),
+                        TlsTrust.trustManager(settings),
+                    )
+                    .hostnameVerifier(TlsTrust.hostnameVerifierFor(settings))
                     .connectTimeout(12, TimeUnit.SECONDS)
                     .readTimeout(120, TimeUnit.SECONDS)
                     .writeTimeout(30, TimeUnit.SECONDS)
@@ -26,5 +36,6 @@ class WorkbenchApp : Application(), ImageLoaderFactory {
             }
             .crossfade(true)
             .build()
+    }
 }
 

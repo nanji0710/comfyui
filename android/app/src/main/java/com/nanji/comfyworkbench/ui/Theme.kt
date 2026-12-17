@@ -14,28 +14,26 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 /*
- * 浅薄荷色板。所有色值都来自 Design.kt 的 GlassColors，这里不再另造一套，
- * 免得「主题里的绿」和「玻璃里的绿」差一点点，看着像没对齐。
+ * 方案 B「秩序与轻盈」浅色分组主题。所有色值都来自 Design.kt 的 GlassColors。
  */
 
-/** 卡片 / 输入框这类浅底（GlassColors 里没有对应的语义名，单独留一个）。 */
-private val SurfaceSoft = Color(0xFFE4F1EA)
+private val SurfaceSoft = GlassColors.Surface2
 
 private val Colors = lightColorScheme(
-    primary = GlassColors.Mint,
+    primary = GlassColors.Blue,
     onPrimary = Color.White,
-    primaryContainer = SurfaceSoft,
-    onPrimaryContainer = GlassColors.MintDeep,
-    secondary = GlassColors.MintLight,
-    onSecondary = GlassColors.Ink,
-    background = GlassColors.PageTop,
+    primaryContainer = GlassColors.BlueSoft,
+    onPrimaryContainer = GlassColors.BlueDeep,
+    secondary = GlassColors.Purple,
+    onSecondary = Color.White,
+    background = GlassColors.Bg,
     onBackground = GlassColors.Ink,
-    surface = Color.White,
+    surface = GlassColors.Surface,
     onSurface = GlassColors.Ink,
     surfaceVariant = SurfaceSoft,
     onSurfaceVariant = GlassColors.InkSoft,
-    outline = Color(0x33407A62),
-    outlineVariant = Color(0x1F407A62),
+    outline = GlassColors.LineStrong,
+    outlineVariant = GlassColors.Line,
     error = GlassColors.Danger,
     onError = Color.White,
 )
@@ -58,7 +56,7 @@ fun WorkbenchTheme(content: @Composable () -> Unit) {
         // 在两层覆盖范围的交界处出现一条横向色阶带。
         Surface(
             modifier = Modifier.fillMaxSize(),
-            color = GlassColors.PageTop,
+            color = GlassColors.Bg,
             contentColor = GlassColors.Ink,
         ) {
             CompositionLocalProvider(LocalContentColor provides GlassColors.Ink) {

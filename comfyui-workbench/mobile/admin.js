@@ -51,7 +51,7 @@ const RUN_STATUS = {
   error: "失败",
 };
 
-const NOTE_OFF = "开启后把公网地址 + 账号密码发给对方（账号在下面的「账号」卡片里建），对方打开后登录就能用；公网入口永远没有管理权限。";
+const NOTE_OFF = "开启后把公网地址 + 账号密码发给对方（账号在下面的「账号」卡片里建），对方打开后登录就能用；管理权限只看账号角色，公网和局域网/Tailscale 一致。";
 
 /* ==========================================================================
  * 基础工具
@@ -206,6 +206,7 @@ function dialogOpen(options) {
     body.textContent = options.body || "";
     body.hidden = !options.body;
     inputRow.hidden = !options.input;
+    input.type = options.password ? "password" : "text";
     input.value = options.value == null ? "" : String(options.value);
     input.placeholder = options.placeholder || "";
     input.maxLength = options.maxLength || 80;
@@ -232,6 +233,9 @@ function dialogFinish(value) {
   dialogState.validate = null;
   dialogState.lastFocus = null;
   el("wb-modal").hidden = true;
+  const input = el("wb-modal-input");
+  input.value = "";
+  input.type = "text";
   if (focus && typeof focus.focus === "function") {
     try {
       focus.focus();
@@ -277,6 +281,7 @@ function wbInput(options) {
     body: config.body,
     input: true,
     value: config.value,
+    password: Boolean(config.password),
     placeholder: config.placeholder,
     maxLength: config.maxLength,
     confirmText: config.confirmText,
@@ -348,19 +353,18 @@ async function loadInfo() {
   try {
     const data = await api("/workbench/api/info");
     state.info = data;
-    const lan = data.lan_ip ? `http://${data.lan_ip}:${data.lan_port}/workbench` : `${location.origin}/workbench`;
+    const lan = data.lan_ip ? `https://${data.lan_ip}:${data.lan_port}/workbench` : `${location.origin}/workbench`;
     el("lan-url").textContent = lan;
 
     if (data.tailscale_ip) {
-      el("ts-url").textContent = `http://${data.tailscale_ip}:${data.lan_port}/workbench`;
+      el("ts-url").textContent = `https://${data.tailscale_ip}:${data.lan_port}/workbench`;
       el("ts-note").hidden = false;
     } else {
       el("ts-url").textContent = "未安装 / 未登录 Tailscale";
       el("ts-note").hidden = true;
     }
-    el("token-note").textContent = data.token_enabled
-      ? "已开启访问口令（口令在 ComfyUI/user/workbench/config.json 的 token 字段）"
-      : "⚠ 未设置访问口令，公网暴露时任何拿到地址的人都能用你的显卡";
+    el("token-note").textContent =
+      "所有远程访问都必须用账号密码登录；首次部署的随机管理员初始密码保存在 ComfyUI/user/workbench/admin-initial-password.txt";
     markUpdated("info");
     return true;
   } catch (error) {
@@ -1004,9 +1008,15 @@ function syncTokenForm() {
 
 function tokenStatus(item, currentHost) {
   if (item.expired) return { text: "已过期", cls: "bad" };
+  if (!item.active) {
+    if (!state.publicLink) {
+      return item.device_id
+        ? { text: `已绑定 ${item.device_name || item.device_id}（公网未开）`, cls: "bad" }
+        : { text: "待用（公网未开）", cls: "" };
+    }
+    return { text: "失效（链接变了）", cls: "bad" };
+  }
   if (item.device_id) return { text: `已绑定 ${item.device_name || item.device_id}`, cls: "ok" };
-  if (!state.publicLink) return { text: "待用（公网未开）", cls: "" };
-  if (!item.active) return { text: "失效（链接变了）", cls: "bad" };
   if (item.exhausted) return { text: "已用完", cls: "bad" };
   return { text: "未使用", cls: "" };
 }
@@ -1813,7 +1823,7 @@ function bindDelegatedClicks() {
     if (data.open) {
       const node = el(data.open);
       const text = node ? (node.textContent || "").trim() : "";
-      if (!/^https?:\/\//i.test(text)) return;
+      if (!/^https:\/\//i.test(text)) return;
       window.open(text, "_blank");
       return;
     }
@@ -1909,12 +1919,59 @@ function bindDeviceChanges() {
  * 启动
  * ========================================================================== */
 
+function bindPanelNav() {
+  const panels = [...document.querySelectorAll(".panel[data-panel]")];
+  const links = [...document.querySelectorAll("[data-panel-link]")];
+  if (!panels.length || !links.length) return;
+
+  const apply = (name, updateHash) => {
+    const panel = panels.find((node) => node.dataset.panel === name) || panels[0];
+    const key = panel.dataset.panel;
+    for (const node of panels) node.hidden = node !== panel;
+    for (const link of links) {
+      const active = link.dataset.panelLink === key;
+      link.classList.toggle("is-active", active && link.classList.contains("nav-item"));
+    }
+    const activeLink = links.find((link) => link.dataset.panelLink === key && link.dataset.title);
+    if (activeLink) {
+      el("page-title").textContent = activeLink.dataset.title || "";
+      el("page-subtitle").textContent = activeLink.dataset.subtitle || "";
+    }
+    if (updateHash && location.hash !== `#${key}`) {
+      history.replaceState(null, "", `#${key}`);
+    }
+    window.scrollTo({ top: 0, behavior: "auto" });
+  };
+
+  const fromHash = () => {
+    const name = (location.hash || "").replace(/^#/, "") || "overview";
+    apply(name, false);
+  };
+
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest("[data-panel-link]") : null;
+    if (!link) return;
+    event.preventDefault();
+    apply(link.dataset.panelLink, true);
+  });
+  window.addEventListener("hashchange", fromHash);
+  fromHash();
+}
+
 function init() {
   bindDialog();
   bindStaticEvents();
   bindFilters();
   bindDelegatedClicks();
   bindDeviceChanges();
+  bindPanelNav();
+
+  document.addEventListener("click", async (event) => {
+    const menu = event.target instanceof Element ? event.target.closest("details.action-menu") : null;
+    for (const node of document.querySelectorAll("details.action-menu[open]")) {
+      if (node !== menu) node.open = false;
+    }
+  });
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
   startPollers(false);
@@ -1978,32 +2035,63 @@ function renderAccounts() {
   const templates = state.templates || [];
   body.innerHTML = accState.list.map((account) => {
     const isAdmin = account.role === "admin";
+    const safeAccountId = escapeHtml(account.id);
+    const safeRole = escapeHtml(account.role);
+    const safeName = escapeHtml(account.username);
+    const initial = escapeHtml(String(account.username || "?").trim().slice(0, 1).toUpperCase() || "?");
+    const sessions = Number(account.sessions) || 0;
+    const disabled = Boolean(account.disabled);
     const boxes = templates.map((template) => {
       const checked = isAdmin || account.templates === null || (account.templates || []).includes(template.id);
-      return `<label><input type="checkbox" data-acc-tpl="${account.id}" value="${template.id}"${checked ? " checked" : ""}${isAdmin ? " disabled" : ""} /> ${escapeHtml(template.name)}</label>`;
+      return `<label class="perm-option"><input type="checkbox" data-acc-tpl="${safeAccountId}" value="${escapeHtml(template.id)}"${checked ? " checked" : ""}${isAdmin ? " disabled" : ""} /><span>${escapeHtml(template.name)}</span></label>`;
     }).join("");
-    return `<tr>
-      <td data-label="账号"><span class="dev-name">${escapeHtml(account.username)}</span><span class="dev-addr">${escapeHtml(account.id)}</span></td>
-      <td data-label="角色"><span class="badge ${isAdmin ? "ok" : ""}">${isAdmin ? "管理员" : "普通"}</span>${account.disabled ? ' <span class="badge bad">已禁用</span>' : ""}</td>
-      <td data-label="可见工作流" class="perm-cell">
-        <details class="perm" data-acc-perm="${account.id}"${openAccPerms.has(account.id) ? " open" : ""}>
-          <summary>${escapeHtml(accTemplateText(account))}</summary>
-          <div class="perm-list">
-            <label class="all"><input type="checkbox" data-acc-all="${account.id}"${account.templates === null && !isAdmin ? " checked" : ""}${isAdmin ? " disabled" : ""} /> 全部（含以后新发布的）</label>
-            ${boxes || '<span class="note">还没有发布模板</span>'}
+    const permission = isAdmin
+      ? `<div class="acc-perm-static"><span>全部工作流与图片（管理员权限，不受模板勾选限制）</span></div>`
+      : `<div class="acc-perm">
+          <span class="acc-perm-label">可见工作流 <b>${escapeHtml(accTemplateText(account))}</b></span>
+          <details class="perm" data-acc-perm="${safeAccountId}"${openAccPerms.has(account.id) ? " open" : ""}>
+            <summary>调整可见工作流</summary>
+            <div class="perm-panel">
+              <div class="perm-toolbar">
+                <label class="perm-all"><input type="checkbox" data-acc-all="${safeAccountId}"${account.templates === null ? " checked" : ""} /> 全部（含以后新发布的）</label>
+                <span class="perm-hint">勾选后自动保存</span>
+              </div>
+              <div class="perm-grid">${boxes || '<span class="note" style="margin:0">还没有发布模板</span>'}</div>
+            </div>
+          </details>
+        </div>`;
+    return `<article class="account-card${isAdmin ? " is-admin" : ""}${disabled ? " is-disabled" : ""}">
+      <div class="acc-head">
+        <div class="acc-identity">
+          <span class="acc-avatar" aria-hidden="true">${initial}</span>
+          <div style="min-width:0">
+            <div class="acc-name">
+              <span>${safeName}</span>
+              <span class="badge ${isAdmin ? "ok" : ""}">${isAdmin ? "管理员" : "普通账号"}</span>
+              ${disabled ? '<span class="badge bad">已禁用</span>' : ""}
+            </div>
+            <div class="acc-sub">
+              <span class="mono">${safeAccountId}</span>
+              <span>最近登录 ${fmtTime(account.last_login)}</span>
+              <span>会话 ${sessions}</span>
+            </div>
           </div>
-        </details>
-      </td>
-      <td data-label="最近登录">${fmtTime(account.last_login)}</td>
-      <td data-label="会话">${Number(account.sessions) || 0}</td>
-      <td class="actions">
-        <button data-acc-pw="${account.id}" aria-label="修改 ${escapeHtml(account.username)} 的密码">改密码</button>
-        <button data-acc-role="${account.id}" data-role="${account.role}">${isAdmin ? "取消管理员" : "设为管理员"}</button>
-        <button data-acc-toggle="${account.id}" data-disabled="${account.disabled ? 1 : 0}">${account.disabled ? "启用" : "禁用"}</button>
-        <button data-acc-kick="${account.id}" data-name="${escapeHtml(account.username)}" title="让这个账号所有已登录的设备立刻掉线">踢下线</button>
-        <button class="danger" data-acc-del="${account.id}" data-name="${escapeHtml(account.username)}">删除</button>
-      </td>
-    </tr>`;
+        </div>
+        <div class="acc-actions">
+          <button type="button" data-acc-pw="${safeAccountId}" aria-label="修改 ${safeName} 的密码">改密码</button>
+          <button type="button" data-acc-role="${safeAccountId}" data-role="${safeRole}">${isAdmin ? "取消管理员" : "设为管理员"}</button>
+          <details class="action-menu">
+            <summary>更多</summary>
+            <div class="menu">
+              <button type="button" data-acc-toggle="${safeAccountId}" data-disabled="${disabled ? 1 : 0}">${disabled ? "启用账号" : "禁用账号"}</button>
+              <button type="button" data-acc-kick="${safeAccountId}" data-name="${safeName}" title="让这个账号所有已登录的设备立刻掉线">踢下线</button>
+              <button class="danger" type="button" data-acc-del="${safeAccountId}" data-name="${safeName}">删除账号</button>
+            </div>
+          </details>
+        </div>
+      </div>
+      ${permission}
+    </article>`;
   }).join("");
 }
 
@@ -2271,7 +2359,7 @@ function openPromptEditor(item) {
   el("lib-text").value = item ? item.text || "" : "";
   el("lib-label").value = item ? item.label || "" : "";
   libSetKind(item ? item.kind : libState.kind === "negative" ? "negative" : "positive");
-  el("lib-shared").checked = item ? Boolean(item.shared) : true;
+  el("lib-shared").checked = item ? Boolean(item.shared) : false;
   el("lib-err").textContent = "";
   el("lib-editor-hint").textContent = item
     ? `正在编辑「${item.label || "未命名"}」`

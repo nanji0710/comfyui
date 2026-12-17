@@ -9,22 +9,70 @@ class Settings(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench", Context.MODE_PRIVATE)
 
-    /** 主地址：Tailscale 固定 IP（外网/移动网络用） */
+    init {
+        val edits = prefs.edit()
+        // 旧版本明文保存过密码，升级后立即删除，之后也不再保存密码
+        if (prefs.contains("saved_password")) edits.remove("saved_password")
+        // 旧版本静态 access_token 不再作为凭据发送，直接清掉
+        if (prefs.contains("access_token")) edits.remove("access_token")
+        // 服务端 LAN 入口已强制 HTTPS：旧的 http 地址迁移成 https，避免升级后直接断连
+        for (key in listOf("base_url", "lan_url", "fallback_url")) {
+            val value = prefs.getString(key, null)?.trim().orEmpty()
+            if (value.startsWith("http://", ignoreCase = true)) {
+                edits.putString(key, "https://" + value.substring("http://".length).trimEnd('/'))
+            }
+        }
+        // 旧版本没有固定 server_id 的会话/设备凭据无法证明属于哪台服务器：全部作废，要求重新登录。
+        val hasOldCredential = !prefs.getString("session_token", "").isNullOrBlank() ||
+            !prefs.getString("known_accounts", "").isNullOrBlank()
+        if (hasOldCredential && prefs.getString("server_id", "").isNullOrBlank()) {
+            edits.remove("session_token")
+            edits.remove("device_cookie")
+            edits.remove("known_accounts")
+            edits.remove("cert_pins")
+            edits.remove("lan_url")
+        }
+        edits.apply()
+    }
+
+    /** 主地址（HTTPS）。改变主地址时清除旧服务器的所有凭据与自动发现的局域网地址。 */
     var baseUrl: String
-        get() = prefs.getString("base_url", null) ?: DEFAULT_BASE
+        get() = UrlPolicy.normalize(prefs.getString("base_url", null) ?: DEFAULT_BASE)
+            .ifBlank { DEFAULT_BASE }
         set(value) {
-            prefs.edit().putString("base_url", value.trim().trimEnd('/')).apply()
+            val normalized = UrlPolicy.normalize(value)
+            if (normalized.isBlank()) return
+            val previous = baseUrl
+            if (normalized != previous) clearServerBinding()
+            prefs.edit().putString("base_url", normalized).apply()
         }
 
     /**
-     * 局域网地址（同一 Wi-Fi 下更快）。
+     * 局域网地址（HTTPS，只允许私网 IP 或用户手动填入的 https 地址）。
      * 留空 = 自动探测：App 会通过主地址读一次 `/api/info` 的 `lan_ip`，存到这里。
      */
     var lanUrl: String
-        get() = prefs.getString("lan_url", "").orEmpty()
+        get() = UrlPolicy.normalize(prefs.getString("lan_url", "").orEmpty())
         set(value) {
-            prefs.edit().putString("lan_url", value.trim().trimEnd('/')).apply()
+            val normalized = UrlPolicy.normalize(value)
+            val previous = lanUrl
+            val edits = prefs.edit()
+            if (normalized.isBlank()) edits.remove("lan_url") else edits.putString("lan_url", normalized)
+            edits.apply()
+            if (normalized != previous) {
+                // 用户把局域网地址换到另一台主机：旧会话/固定证书不再属于新主机。
+                clearCredentials()
+                clearCertPins()
+            }
         }
+
+    /** 自动发现（/api/info 校验 server_id 后）更新 LAN 地址，不触发用户换服登出。 */
+    fun setDiscoveredLanUrl(value: String) {
+        val normalized = UrlPolicy.normalize(value)
+        val edits = prefs.edit()
+        if (normalized.isBlank()) edits.remove("lan_url") else edits.putString("lan_url", normalized)
+        edits.apply()
+    }
 
     /** 自动切换线路：同一 Wi-Fi 走局域网，否则走主地址（Tailscale）。 */
     var autoRoute: Boolean
@@ -33,11 +81,11 @@ class Settings(context: Context) {
             prefs.edit().putBoolean("auto_route", value).apply()
         }
 
-    /** 局域网入口的访问口令（Tailscale 用不到，留空即可） */
+    /** 旧版访问口令：已废弃且不再随请求发送，保留属性仅作兼容占位。 */
     var accessToken: String
-        get() = prefs.getString("access_token", "").orEmpty()
+        get() = ""
         set(value) {
-            prefs.edit().putString("access_token", value.trim()).apply()
+            prefs.edit().remove("access_token").apply()
         }
 
     /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定） */
@@ -47,7 +95,7 @@ class Settings(context: Context) {
             prefs.edit().putString("session_token", value).apply()
         }
 
-    /** 配对后服务端下发的设备 cookie（局域网身份） */
+    /** 配对后服务端下发的设备 secret cookie */
     var deviceCookie: String
         get() = prefs.getString("device_cookie", "").orEmpty()
         set(value) {
@@ -56,27 +104,113 @@ class Settings(context: Context) {
 
     /**
      * 备用线路：主地址（Tailscale）连不上时自动切过去，通常是 Tailscale Funnel 的固定公网地址。
-     * 公网入口没有管理权限，只能生成/看图，用来兜底保证能继续用。
      * 留空 = 关闭兜底。
      */
     var fallbackUrl: String
-        get() = prefs.getString("fallback_url", DEFAULT_FALLBACK).orEmpty()
+        get() = UrlPolicy.normalize(prefs.getString("fallback_url", DEFAULT_FALLBACK).orEmpty())
         set(value) {
-            prefs.edit().putString("fallback_url", value.trim().trimEnd('/')).apply()
+            val normalized = UrlPolicy.normalize(value)
+            val previous = fallbackUrl
+            prefs.edit().putString("fallback_url", normalized).apply()
+            if (normalized != previous) {
+                // 备用地址换了主机：凭据与固定证书都只属于旧地址，必须作废。
+                clearCredentials()
+                clearCertPins()
+            }
         }
 
-    /** 上次登录用的用户名/密码：下次打开 App 预填在登录页里（只存在本机） */
+    /** 上次登录用的用户名：下次打开 App 预填在登录页里（不保存密码） */
     var savedUsername: String
         get() = prefs.getString("saved_username", "").orEmpty()
         set(value) {
             prefs.edit().putString("saved_username", value.trim()).apply()
         }
 
+    /** 仅为兼容旧调用保留：永远返回空串且拒绝写入，密码绝不落盘。 */
     var savedPassword: String
-        get() = prefs.getString("saved_password", "").orEmpty()
+        get() = ""
         set(value) {
-            prefs.edit().putString("saved_password", value).apply()
+            prefs.edit().remove("saved_password").apply()
         }
+
+    /** 当前服务器 `/api/health` 返回的 server_id，用于校验证书之外的服务端身份。 */
+    var serverId: String
+        get() = prefs.getString("server_id", "").orEmpty()
+        set(value) {
+            prefs.edit().putString("server_id", value.trim()).apply()
+        }
+
+    /** 自签证书固定（TOFU）：按 host 保存 SHA-256 指纹，附带该证书的到期时间。 */
+    fun certPinFor(host: String): String? = synchronized(pinLock) {
+        val key = host.trim().lowercase()
+        if (key.isBlank()) return@synchronized null
+        val raw = prefs.getString("cert_pins", "").orEmpty()
+        if (raw.isBlank()) return@synchronized null
+        runCatching {
+            JSONObject(raw).optString(key).takeIf { it.isNotBlank() }
+        }.getOrNull()?.let { parsePin(it).first }
+    }
+
+    private fun parsePin(raw: String): Pair<String, Long> {
+        val parts = raw.split("|", limit = 2)
+        val fingerprint = parts[0].trim()
+        val notAfter = parts.getOrNull(1)?.trim()?.toLongOrNull() ?: 0L
+        return fingerprint to notAfter
+    }
+
+    /** 返回 (SHA-256 指纹, 证书到期 epoch 秒)。旧版只存了指纹时 notAfter=0。 */
+    fun certPinRecord(host: String): Pair<String, Long>? = synchronized(pinLock) {
+        val key = host.trim().lowercase()
+        if (key.isBlank()) return@synchronized null
+        val raw = prefs.getString("cert_pins", "").orEmpty()
+        if (raw.isBlank()) return@synchronized null
+        val value = runCatching { JSONObject(raw).optString(key) }.getOrNull().orEmpty()
+        if (value.isBlank()) return@synchronized null
+        parsePin(value).takeIf { it.first.isNotBlank() }
+    }
+
+    fun certPinMatches(fingerprint: String): Boolean = synchronized(pinLock) {
+        if (fingerprint.isBlank()) return@synchronized false
+        val raw = prefs.getString("cert_pins", "").orEmpty()
+        if (raw.isBlank()) return@synchronized false
+        val now = System.currentTimeMillis() / 1000
+        runCatching {
+            val obj = JSONObject(raw)
+            obj.keys().asSequence().any { key ->
+                val value = obj.optString(key)
+                val (pinned, notAfter) = parsePin(value)
+                pinned.equals(fingerprint, ignoreCase = true) && (notAfter <= 0L || notAfter > now)
+            }
+        }.getOrDefault(false)
+    }
+
+    fun rememberCertPin(host: String, fingerprint: String, notAfter: Long = 0L) {
+        synchronized(pinLock) {
+            val key = host.trim().lowercase()
+            if (key.isBlank() || fingerprint.isBlank()) return
+            val raw = prefs.getString("cert_pins", "").orEmpty()
+            val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            obj.put(key, "$fingerprint|$notAfter")
+            prefs.edit().putString("cert_pins", obj.toString()).apply()
+        }
+    }
+
+    /**
+     * 明确的用户操作：遗忘固定证书并同时退出当前服务器身份（session/server_id/已验证线路），
+     * 必须重新登录并由新的 health 校验固定新证书；绝不让仍有效的旧会话直接连向新证书。
+     */
+    fun resetCertPins() {
+        synchronized(pinLock) {
+            prefs.edit().remove("cert_pins").apply()
+        }
+        clearCredentials()
+    }
+
+    private fun clearCertPins() {
+        synchronized(pinLock) {
+            prefs.edit().remove("cert_pins").apply()
+        }
+    }
 
     /** 本机登录过的账号（用户名 + 会话令牌 + 角色），用来在设置页里快捷切换 */
     fun knownAccounts(): List<Triple<String, String, String>> {
@@ -116,6 +250,71 @@ class Settings(context: Context) {
     fun tokenFor(username: String): String? =
         knownAccounts().firstOrNull { it.first.equals(username, ignoreCase = true) }?.second
 
+    /** 清除当前服务器的所有凭据（不下线服务端会话时用于服务器切换/本地退出）。 */
+    fun clearCredentials() {
+        prefs.edit()
+            .remove("session_token")
+            .remove("device_cookie")
+            .remove("known_accounts")
+            .remove("access_token")
+            .remove("saved_password")
+            .remove("server_id")
+            .apply()
+        Endpoints.resetVerification()
+    }
+
+    /** 换服务器：清凭据 + 清备用/自动发现的局域网地址 + 清旧服务器证书信任。 */
+    fun clearServerBinding() {
+        clearCredentials()
+        clearCertPins()
+        // 用空串覆盖，避免 getter 的默认备用地址又把旧绑定带回来
+        prefs.edit()
+            .putString("lan_url", "")
+            .putString("fallback_url", "")
+            .apply()
+    }
+
+    /**
+     * 统一保存主/备用/局域网地址：
+     * - 主地址变化：清所有凭据、证书 pin、旧的 lan/fallback 绑定；
+     * - 仅备用或局域网变化：清旧服务器凭据与 pin（新地址必须重新登录/验证）；
+     * - 返回是否发生了任一地址变化，调用方据此回到登录页并重新选路。
+     */
+    fun updateServerAddresses(base: String, fallback: String, lan: String): Boolean {
+        val nb = UrlPolicy.normalize(base)
+        if (nb.isBlank()) return false
+        val nf = UrlPolicy.normalize(fallback)
+        val nl = UrlPolicy.normalize(lan)
+        val oldBase = baseUrl
+        val oldFallback = fallbackUrl
+        val oldLan = lanUrl
+        val baseChanged = nb != oldBase
+        val fallbackChanged = nf != oldFallback
+        val lanChanged = nl != oldLan
+        if (baseChanged) {
+            clearCredentials()
+            clearCertPins()
+            prefs.edit()
+                .putString("base_url", nb)
+                .putString("fallback_url", nf)
+                .putString("lan_url", nl)
+                .apply()
+        } else {
+            if (fallbackChanged || lanChanged) {
+                clearCredentials()
+                clearCertPins()
+            }
+            prefs.edit()
+                .putString("fallback_url", nf)
+                .putString("lan_url", nl)
+                .apply()
+        }
+        return baseChanged || fallbackChanged || lanChanged
+    }
+
+    /** 缓存隔离键：服务器地址 + 账号名。 */
+    fun cacheKey(): String = "${baseUrl}|${savedUsername.trim().lowercase()}"
+
     /** 线路选择：auto = 优先 Tailscale、慢/不通时自动切公网；fallback = 手动强制走公网兜底 */
     var routeMode: String
         get() = prefs.getString("route_mode", "auto").orEmpty()
@@ -124,7 +323,9 @@ class Settings(context: Context) {
         }
 
     companion object {
-        const val DEFAULT_BASE = "http://100.x.y.z:8189"
-        const val DEFAULT_FALLBACK = "https://comfyui-host.tailxxxx.ts.net"
+        /** 进程级证书 pin 读写锁：OkHttp/Coil 与页面各自创建的 Settings 实例共用同一份 prefs。 */
+        private val pinLock = Any()
+        const val DEFAULT_BASE = ""
+        const val DEFAULT_FALLBACK = ""
     }
 }

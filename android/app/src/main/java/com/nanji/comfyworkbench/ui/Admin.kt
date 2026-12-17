@@ -1,10 +1,13 @@
 package com.nanji.comfyworkbench.ui
 
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,16 +15,21 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -39,114 +47,101 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.AccountInfo
-import com.nanji.comfyworkbench.data.DeviceInfo
-import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RemoteInfo
 import com.nanji.comfyworkbench.data.TemplateInfo
-import com.nanji.comfyworkbench.data.TokenInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import org.json.JSONObject
-import java.util.UUID
 
-/** 管理页：单页分组 + 行右侧实时摘要 + 就地展开的设备/令牌卡。 */
+/**
+ * 方案 B 的管理中心（二级页面，从「我的」进入）：
+ * 工作站状态四宫格 + 账号/权限 + 公网与发布 + 本机诊断。
+ * 已移除旧设备授权 / 邀请令牌等淘汰入口，不再请求 /api/devices、/api/tokens。
+ */
 @Composable
 fun AdminRoot(
     api: WorkbenchApi,
     isAdmin: Boolean,
-    serverLabel: String,
-    onOpenSettings: () -> Unit,
-    onOpenLibrary: () -> Unit,
+    currentUsername: String = "",
+    onBack: () -> Unit = {},
 ) {
     if (!isAdmin) return
 
-    // 缓存优先：管理页第一次进来就有数字，切页签回来也不再转圈
-    var devices by remember { mutableStateOf(WorkbenchStore.devices ?: emptyList()) }
-    var tokens by remember { mutableStateOf(WorkbenchStore.tokens ?: emptyList()) }
-    var templates by remember { mutableStateOf(WorkbenchStore.adminTemplates ?: emptyList()) }
-    var runs by remember { mutableStateOf(WorkbenchStore.adminRuns ?: emptyList()) }
+    var accounts by remember { mutableStateOf<List<AccountInfo>>(emptyList()) }
+    var templates by remember {
+        mutableStateOf(WorkbenchStore.adminTemplates ?: WorkbenchStore.templates ?: emptyList())
+    }
+    var runs by remember { mutableStateOf(WorkbenchStore.adminRuns ?: WorkbenchStore.queue ?: emptyList()) }
     var remote by remember { mutableStateOf(WorkbenchStore.remote) }
-    var inviteLink by remember { mutableStateOf(WorkbenchStore.inviteLink) }
     var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
-    var prompts by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList<PromptItem>()) }
     var error by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.adminAt) }
     var reload by remember { mutableStateOf(0) }
     val listState = WorkbenchStore.adminScroll
 
-    var openDevices by remember { mutableStateOf(false) }
-    var openTokens by remember { mutableStateOf(false) }
-    var openRemote by remember { mutableStateOf(false) }
-    var openAccounts by remember { mutableStateOf(false) }
-    var accounts by remember { mutableStateOf<List<AccountInfo>>(emptyList()) }
+    var manageAccounts by remember { mutableStateOf(false) }
+    var openTemplates by remember { mutableStateOf(false) }
+    var rename by remember { mutableStateOf<TemplateInfo?>(null) }
+    var renameText by remember { mutableStateOf("") }
     var creatingAccount by remember { mutableStateOf(false) }
     var pickingAccount by remember { mutableStateOf<AccountInfo?>(null) }
     var passwordAccount by remember { mutableStateOf<AccountInfo?>(null) }
-    var openTemplates by remember { mutableStateOf(false) }
-
-    var picking by remember { mutableStateOf<DeviceInfo?>(null) }
-    var rename by remember { mutableStateOf<TemplateInfo?>(null) }
-    var renameText by remember { mutableStateOf("") }
-    var creatingToken by remember { mutableStateOf(false) }
     var confirm by remember { mutableStateOf<PendingConfirm?>(null) }
+    var remoteProvider by remember { mutableStateOf(remote?.provider?.takeIf { it.isNotBlank() } ?: "tailscale") }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(remote?.provider) {
+        val p = remote?.provider?.takeIf { it.isNotBlank() }
+        if (p != null) remoteProvider = p
+    }
 
     LaunchedEffect(reload) {
+        val epoch = WorkbenchStore.epoch
         val force = reload > 0
-        if (!force && WorkbenchStore.adminAt > 0 &&
-            !WorkbenchStore.isStale(WorkbenchStore.adminAt, WorkbenchStore.TTL_ADMIN)
-        ) {
+        error = null
+        val cacheFresh = !WorkbenchStore.isStale(WorkbenchStore.adminAt, WorkbenchStore.TTL_ADMIN)
+        if (!force && cacheFresh) {
             updatedAt = WorkbenchStore.adminAt
-            // 管理缓存里没有提示词库：一次都没拉过时补一次，分组行上的条数才是真的
-            if (WorkbenchStore.prompts == null) {
-                runCatching { api.prompts() }.onSuccess {
-                    prompts = it
-                    WorkbenchStore.savePrompts(it)
-                }
-            }
+            // 账号列表不落盘，每次进管理中心都轻量拉一次，保证会话数/权限是实时的
+            runCatching { api.accounts() }.onSuccess { if (epoch == WorkbenchStore.epoch) accounts = it }
             return@LaunchedEffect
         }
         loading = true
         error = null
         try {
-            // 5 个接口并发拉，走 Tailscale 时比串行快 3~4 倍
             coroutineScope {
-                val devicesDeferred = async { runCatching { api.devices() } }
                 val accountsDeferred = async { runCatching { api.accounts() } }
-                val tokensDeferred = async { runCatching { api.tokens() } }
                 val templatesDeferred = async { runCatching { api.templates().first } }
                 val runsDeferred = async { runCatching { api.runs(20) } }
                 val remoteDeferred = async { runCatching { api.remote() } }
-                val promptsDeferred = async { runCatching { api.prompts() } }
 
-                val d = devicesDeferred.await()
-                d.onSuccess { devices = it }.onFailure { error = it.message }
-                val t = tokensDeferred.await()
-                t.onSuccess { (list, link) -> tokens = list; inviteLink = link }
-                    .onFailure { error = it.message }
-                templatesDeferred.await().onSuccess { templates = it }
-                runsDeferred.await().onSuccess { runs = it }
-                remoteDeferred.await().onSuccess { remote = it }
-                accountsDeferred.await().onSuccess { accounts = it }
-                promptsDeferred.await().onSuccess { prompts = it; WorkbenchStore.savePrompts(it) }
-
-                if (d.isSuccess) {
+                accountsDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) accounts = it }
+                    .onFailure { if (epoch == WorkbenchStore.epoch) error = it.message }
+                templatesDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) templates = it }
+                runsDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) runs = it }
+                remoteDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) remote = it }
+                if (epoch == WorkbenchStore.epoch) {
                     WorkbenchStore.saveAdmin(
-                        devices = devices,
-                        tokens = tokens,
-                        inviteLink = inviteLink,
+                        devices = emptyList(),
+                        tokens = emptyList(),
+                        inviteLink = "",
                         templates = templates,
                         runs = runs,
                         remote = remote,
@@ -159,268 +154,141 @@ fun AdminRoot(
         }
     }
 
-    fun act(block: suspend () -> Unit) {
-        scope.launch {
-            try {
-                block()
-                reload += 1
-            } catch (e: Exception) {
-                error = e.message
-            }
-        }
-    }
-
-    // PC 的 CPU / GPU / 显存 / 内存：进管理页后每 3 秒刷一次
     LaunchedEffect(Unit) {
         while (true) {
+            val epoch = WorkbenchStore.epoch
             runCatching { api.status() }.onSuccess {
-                WorkbenchStore.status = it
-                statusJson = it
+                if (epoch == WorkbenchStore.epoch) {
+                    WorkbenchStore.status = it
+                    statusJson = it
+                }
             }
             kotlinx.coroutines.delay(3000)
         }
     }
 
-    val pending = devices.count { it.status == "pending" }
-    val running = runs.count { it.status == "running" || it.status == "queued" }
-    val limitedTokens = tokens.filter { it.quota != null }
-    val remaining = limitedTokens.sumOf { (it.quota ?: 0) - it.used }.coerceAtLeast(0)
-    val tokenSummary = when {
-        tokens.isEmpty() -> "还没有"
-        limitedTokens.isEmpty() -> "${tokens.size} 个 · 不限张数"
-        else -> "${tokens.size} 个 · 剩 $remaining 张"
+    fun act(message: String? = null, block: suspend () -> Unit) {
+        scope.launch {
+            try {
+                block()
+                if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                reload += 1
+            } catch (e: Exception) {
+                error = e.message ?: "操作失败"
+                Toast.makeText(context, error, Toast.LENGTH_LONG).show()
+            }
+        }
     }
-    val remoteOn = remote?.status == "running"
 
-    LazyColumn(
-        state = listState,
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            AdminHero(
-                online = remoteOn,
-                devices = devices.size,
-                tokens = tokens.size,
-                templates = templates.size,
+    BackHandler(enabled = manageAccounts) { manageAccounts = false }
+
+    Box(Modifier.fillMaxSize()) {
+        if (manageAccounts) {
+            AccountManager(
+                api = api,
+                accounts = accounts,
+                templates = templates,
+                currentUsername = currentUsername,
+                loading = loading,
+                error = error,
+                onBack = { manageAccounts = false },
+                onCreate = { creatingAccount = true },
+                onPassword = { passwordAccount = it },
+                onPickTemplates = { pickingAccount = it },
+                onLogoutAll = {
+                    confirm = PendingConfirm(
+                        title = "让其它所有会话下线？",
+                        message = "其它设备会退出登录。",
+                        confirmLabel = "全部下线",
+                    ) { act("已让其它会话下线") { api.adminLogoutAll() } }
+                },
+                onToggleRole = { a ->
+                    act { api.updateAccount(a.id, role = if (a.role == "admin") "user" else "admin") }
+                },
+                onToggleDisabled = { a ->
+                    act { api.updateAccount(a.id, disabled = !a.disabled) }
+                },
+                onKick = { a ->
+                    confirm = PendingConfirm(
+                        title = "让「${a.username}」全部下线？",
+                        message = "该账号所有设备会退出登录。",
+                        confirmLabel = "踢下线",
+                    ) { act { api.logoutAccount(a.id) } }
+                },
+                onDelete = { a ->
+                    confirm = PendingConfirm(
+                        title = "删除账号「${a.username}」？",
+                        message = "删除后无法登录，图片保留。",
+                        confirmLabel = "删除",
+                    ) { act { api.deleteAccount(a.id) } }
+                },
+            )
+        } else {
+            AdminCenter(
+                api = api,
+                accounts = accounts,
+                templates = templates,
+                runs = runs,
+                remote = remote,
+                statusJson = statusJson,
+                remoteProvider = remoteProvider,
                 loading = loading,
                 updatedAt = updatedAt,
-                onRefresh = { if (!loading) reload += 1 },
-            )
-        }
-
-        item { GlassSectionLabel("访问与权限") }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Phone,
-                title = "账号",
-                summary = "${accounts.size} 个 · 管理员 ${accounts.count { it.role == "admin" }}",
-                expanded = openAccounts,
-                onClick = { openAccounts = !openAccounts },
-            )
-        }
-        if (openAccounts) {
-            item {
-                GlassButton(onClick = { creatingAccount = true }, filled = true) {
-                    GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建账号", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-            items(accounts, key = { it.id }) { a ->
-                AccountCard(
-                    account = a,
-                    onToggleRole = { act { api.updateAccount(a.id, role = if (a.role == "admin") "user" else "admin") } },
-                    onToggleDisabled = { act { api.updateAccount(a.id, disabled = !a.disabled) } },
-                    onPassword = { passwordAccount = a },
-                    onPickTemplates = { pickingAccount = a },
-                    onDelete = {
-                        confirm = PendingConfirm(
-                            title = "删除账号「${a.username}」？",
-                            message = "删除后这个账号立刻无法登录；它出的图仍保留在电脑上（只有管理员看得到）。",
-                            confirmLabel = "删除",
-                        ) { act { api.deleteAccount(a.id) } }
-                    },
-                )
-            }
-            if (accounts.isEmpty()) item { GlassHint("还没有账号：点上面「新建账号」给朋友开一个。") }
-        }
-
-        item { GlassSectionLabel("内容") }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Book,
-                title = "提示词库",
-                summary = "${prompts.size} 条 · 共享 ${prompts.count { it.shared }}",
-                expanded = false,
-                onClick = onOpenLibrary,
-            )
-        }
-
-        item { GlassSectionLabel("发布与运行") }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Globe,
-                title = "公网试用",
-                summary = when {
-                    remoteOn -> "● 已开 · ${remote?.provider.orEmpty()}"
-                    remote?.status == "starting" -> "正在建立…"
-                    remote?.status == "error" -> "失败"
-                    else -> "已关闭"
+                error = error,
+                openTemplates = openTemplates,
+                onToggleTemplates = { openTemplates = !openTemplates },
+                onToggleRemoteProvider = { remoteProvider = it },
+                onRemoteToggle = { on ->
+                    if (on) act("已开启公网试用") { api.remoteStart(remoteProvider) }
+                    else act("已关闭公网试用") { api.remoteStop() }
                 },
-                warn = remote?.status == "error",
-                expanded = openRemote,
-                onClick = { openRemote = !openRemote },
-            )
-        }
-        if (openRemote) {
-            item {
-                RemotePanel(
-                    info = remote,
-                    onStart = { provider -> act { api.remoteStart(provider) } },
-                    onStop = { act { api.remoteStop() } },
-                )
-            }
-        }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Folder,
-                title = "模板管理",
-                summary = "${templates.size} 个工作流",
-                expanded = openTemplates,
-                onClick = { openTemplates = !openTemplates },
-            )
-        }
-        if (openTemplates) {
-            items(templates, key = { it.id }) { tpl ->
-                GlassCard(Modifier.fillMaxWidth()) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                tpl.name,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Medium,
-                                color = GlassColors.Ink,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                onApplyRemoteProvider = {
+                    act("已切换公网线路") { api.remoteStart(remoteProvider) }
+                },
+                onCopyRemote = {
+                    clipboard.setText(AnnotatedString(remote?.url.orEmpty()))
+                    Toast.makeText(context, "已复制公网地址", Toast.LENGTH_SHORT).show()
+                },
+                onOpenRemote = {
+                    val url = remote?.url.orEmpty().trim()
+                    val uri = runCatching { Uri.parse(url) }.getOrNull()
+                    val activeProvider = remote?.provider?.takeIf { it.isNotBlank() } ?: remoteProvider
+                    val host = uri?.host.orEmpty().trim().lowercase().trimEnd('.')
+                    if (uri != null &&
+                        uri.scheme.equals("https", ignoreCase = true) &&
+                        uri.userInfo == null &&
+                        allowedRemoteHost(host, activeProvider)
+                    ) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
-                            Text(
-                                "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = GlassColors.InkSoft,
-                            )
+                        }.onFailure {
+                            Toast.makeText(context, "无法打开链接", Toast.LENGTH_SHORT).show()
                         }
-                        GlassChip(
-                            label = "重命名",
-                            selected = false,
-                            onClick = { rename = tpl; renameText = tpl.name },
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        GlassChip(
-                            label = "删除",
-                            selected = false,
-                            onClick = {
-                                confirm = PendingConfirm(
-                                    title = "删除这个工作流？",
-                                    message = "「${tpl.name}」会从工作台下线（PC 上的 ComfyUI 原文件不动），已生成的图还在图库。",
-                                    confirmLabel = "删除",
-                                ) { act { api.deleteTemplate(tpl.id) } }
-                            },
-                        )
+                    } else if (url.isNotBlank()) {
+                        Toast.makeText(context, "只允许打开当前隧道服务商的 HTTPS 地址", Toast.LENGTH_SHORT).show()
                     }
-                }
-            }
-        }
-
-        item { GlassSectionLabel("运行状态") }
-
-        item { PcStatusCard(statusJson) }
-
-        item {
-            GlassCard(Modifier.fillMaxWidth()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            "生成队列",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.Medium,
-                            color = GlassColors.Ink,
-                        )
-                        Text(
-                            if (runs.isEmpty()) "还没有任务" else "最近 ${runs.size} 条",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = GlassColors.InkSoft,
-                        )
-                    }
-                    Text(
-                        if (running > 0) "$running 个在跑" else "空闲",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (running > 0) GlassColors.Info else GlassColors.InkSoft,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-            }
-        }
-
-        error?.let { item { Text(it, color = GlassColors.Danger, style = MaterialTheme.typography.bodySmall) } }
-
-        item { GlassSectionLabel("本机") }
-
-        item {
-            AdminRow(
-                icon = GlassIcon.Server,
-                title = "服务器与口令",
-                summary = serverLabel.removePrefix("http://").removePrefix("https://"),
-                expanded = false,
-                onClick = onOpenSettings,
+                },
+                onRenameTemplate = { tpl ->
+                    rename = tpl
+                    renameText = tpl.name
+                },
+                onDeleteTemplate = { tpl ->
+                    confirm = PendingConfirm(
+                        title = "删除这个工作流？",
+                        message = "只从工作台下线，电脑上的原文件不变。",
+                        confirmLabel = "删除",
+                    ) { act { api.deleteTemplate(tpl.id) } }
+                },
+                onOpenAccounts = { manageAccounts = true },
+                onRefresh = { if (!loading) reload += 1 },
+                onBack = onBack,
             )
         }
     }
 
     /* ── 弹层 ── */
-
-    picking?.let { device ->
-        // 必须是不可变 Set：原地改 MutableSet 不会触发重组，勾选要等下次刷新才显示（旧 bug）
-        val selected = remember(device.id) {
-            mutableStateOf(device.templates?.toSet() ?: emptySet<String>())
-        }
-        val all = remember(device.id) { mutableStateOf(device.templates == null) }
-        TemplatePickerSheet(
-            templates = templates,
-            selected = selected.value,
-            all = all.value,
-            onToggleAll = { on ->
-                all.value = on
-                if (on) selected.value = emptySet()
-            },
-            onToggle = { id ->
-                selected.value = if (id in selected.value) selected.value - id else selected.value + id
-            },
-            onDismiss = { picking = null },
-            onSave = {
-                val allNow = all.value
-                val value: List<String>? = if (allNow) null else selected.value.toList()
-                picking = null
-                // allTemplates=true 时显式发 templates:null，否则后端会当成“没改”
-                act { api.updateDevice(device.id, templates = value, allTemplates = allNow) }
-            },
-        )
-    }
-
-    if (creatingToken) {
-        CreateTokenSheet(
-            linkOpen = inviteLink.isNotBlank(),
-            onDismiss = { creatingToken = false },
-            onCreate = { token, label, days, images ->
-                creatingToken = false
-                act { api.createToken(token, label, days, images) }
-            },
-        )
-    }
 
     rename?.let { tpl ->
         GlassDialogSurface(onDismiss = { rename = null }) {
@@ -429,25 +297,25 @@ fun AdminRoot(
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
                 color = GlassColors.Ink,
-                modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+                modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )
             Spacer(Modifier.height(14.dp))
             GlassTextField(
                 value = renameText,
                 onValueChange = { renameText = it },
                 label = "新名字",
-                modifier = Modifier.padding(horizontal = 8.dp),
                 placeholder = tpl.name,
                 singleLine = true,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(16.dp))
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             ) {
                 Spacer(Modifier.weight(1f))
-                GlassButton(onClick = { rename = null }) {
+                GlassButton(onClick = { rename = null }, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                     Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
                 }
                 GlassButton(
@@ -457,13 +325,9 @@ fun AdminRoot(
                         if (name.isNotBlank()) act { api.renameTemplate(tpl.id, name) }
                     },
                     filled = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Text(
-                        "保存",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
+                    Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelLarge)
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -513,17 +377,6 @@ fun AdminRoot(
         )
     }
 
-    BackHandler(enabled = picking != null || creatingToken || rename != null || confirm != null ||
-        creatingAccount || passwordAccount != null || pickingAccount != null) {
-        picking = null
-        creatingToken = false
-        rename = null
-        confirm = null
-        creatingAccount = false
-        passwordAccount = null
-        pickingAccount = null
-    }
-
     confirm?.let { c ->
         GlassDialog(
             title = c.title,
@@ -539,7 +392,6 @@ fun AdminRoot(
     }
 }
 
-/** 危险操作前的确认（撤销设备 / 删令牌 / 删模板）。 */
 private class PendingConfirm(
     val title: String,
     val message: String,
@@ -547,57 +399,734 @@ private class PendingConfirm(
     val action: () -> Unit,
 )
 
+/* ───────────────────────── 管理中心主页 ───────────────────────── */
 
-/* ───────────────────────── 账号卡与弹窗（权限完全由账号决定） ───────────────────────── */
+@Composable
+private fun AdminCenter(
+    api: WorkbenchApi,
+    accounts: List<AccountInfo>,
+    templates: List<TemplateInfo>,
+    runs: List<QueueRun>,
+    remote: RemoteInfo?,
+    statusJson: JSONObject?,
+    remoteProvider: String,
+    loading: Boolean,
+    updatedAt: Long,
+    error: String?,
+    openTemplates: Boolean,
+    onToggleTemplates: () -> Unit,
+    onToggleRemoteProvider: (String) -> Unit,
+    onRemoteToggle: (Boolean) -> Unit,
+    onApplyRemoteProvider: () -> Unit,
+    onCopyRemote: () -> Unit,
+    onOpenRemote: () -> Unit,
+    onRenameTemplate: (TemplateInfo) -> Unit,
+    onDeleteTemplate: (TemplateInfo) -> Unit,
+    onOpenAccounts: () -> Unit,
+    onRefresh: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val context = LocalContext.current
+    val running = runs.count { it.status == "running" || it.status == "queued" }
+
+    Column(Modifier.fillMaxSize()) {
+        IosNavBar(
+            title = "管理中心",
+            backLabel = "我的",
+            onBack = onBack,
+            trailing = {
+                NavTextButton(
+                    text = if (loading) "刷新中…" else "刷新",
+                    enabled = !loading,
+                    onClick = onRefresh,
+                )
+            },
+        )
+        LazyColumn(
+            state = WorkbenchStore.adminScroll,
+            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp),
+        ) {
+            item(key = "admin-health") {
+                AdminHealthCard(statusJson, updatedAt)
+            }
+
+            item(key = "admin-section-access") { AdminSectionLabel("账号与权限") }
+            item(key = "admin-access-group") {
+                SettingsGroup {
+                    SettingsRow(
+                        icon = GlassIcon.Users,
+                        title = "账号管理",
+                        trailing = {
+                            Text(
+                                "${accounts.size} 个 · ${accounts.count { it.role == "admin" }} 管理员",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = GlassColors.InkFaint,
+                                maxLines = 1,
+                            )
+                        },
+                        onClick = onOpenAccounts,
+                    )
+                }
+            }
+
+            item(key = "admin-section-publish") { AdminSectionLabel("公网与发布") }
+            item(key = "admin-publish-group") {
+                SettingsGroup {
+                    RemoteRow(
+                        remote = remote,
+                        onToggle = onRemoteToggle,
+                    )
+                    RemoteDetail(
+                        remote = remote,
+                        provider = remoteProvider,
+                        onPickProvider = onToggleRemoteProvider,
+                        onApplyProvider = onApplyRemoteProvider,
+                        onCopy = onCopyRemote,
+                        onOpen = onOpenRemote,
+                    )
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = GlassIcon.Folder,
+                        title = "模板管理",
+                        iconTint = Color(0xFF168C42),
+                        iconBg = GlassColors.GreenSoft,
+                        showChevron = false,
+                        trailing = {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    "${templates.size} 个工作流",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = GlassColors.InkFaint,
+                                    maxLines = 1,
+                                )
+                                GlassChevron(
+                                    Modifier.size(16.dp),
+                                    down = openTemplates,
+                                )
+                            }
+                        },
+                        onClick = onToggleTemplates,
+                    )
+                }
+            }
+            if (openTemplates) {
+                item(key = "admin-template-list") {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(top = 8.dp)
+                            .background(GlassColors.Surface, RoundedCornerShape(20.dp))
+                            .border(1.dp, GlassColors.Line.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                            .padding(vertical = 2.dp),
+                    ) {
+                        templates.forEachIndexed { index, tpl ->
+                            if (index > 0) SettingsDivider(startIndent = 14.dp)
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        tpl.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = GlassColors.Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        color = GlassColors.InkSoft,
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                                MiniButton("重命名", onClick = { onRenameTemplate(tpl) })
+                                Spacer(Modifier.width(5.dp))
+                                MiniButton(
+                                    "删除",
+                                    color = Color(0xFFC62D25),
+                                    background = GlassColors.RedSoft,
+                                    onClick = { onDeleteTemplate(tpl) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            error?.let { message ->
+                item(key = "admin-error") {
+                    Text(
+                        message,
+                        color = GlassColors.Danger,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                        modifier = Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminSectionLabel(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp, letterSpacing = 0.4.sp),
+        fontWeight = FontWeight.Bold,
+        color = GlassColors.InkSoft,
+        modifier = Modifier.padding(start = 3.dp, top = 18.dp, bottom = 7.dp),
+    )
+}
+
+@Composable
+private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
+    val load = status?.optJSONObject("load")
+    val gpu = load?.optJSONObject("gpu")
+    val ram = load?.optJSONObject("ram")
+    val cpu = load?.optDouble("cpu", -1.0)?.takeIf { it >= 0 }
+    val gpuUtil = gpu?.optInt("util", -1)?.takeIf { it >= 0 }
+    val gpuTemp = gpu?.optInt("temp", -1)?.takeIf { it >= 0 }
+    val vramUsed = gpu?.optLong("mem_used", 0) ?: 0
+    val vramTotal = gpu?.optLong("mem_total", 0) ?: 0
+    val vramPct = if (vramTotal > 0) (vramUsed * 100.0 / vramTotal).toInt() else null
+    val ramUsed = ram?.optLong("used", 0) ?: 0
+    val ramTotal = ram?.optLong("total", 0) ?: 0
+    val ramPct = ram?.optDouble("percent", -1.0)?.takeIf { it >= 0 }
+
+    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "工作站运行状态",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                fontWeight = FontWeight.Bold,
+                color = GlassColors.Ink,
+                modifier = Modifier.weight(1f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Box(Modifier.size(6.dp).background(if (status == null) GlassColors.InkFaint else GlassColors.Green, CircleShape))
+                Text(
+                    if (status == null) "读取中…"
+                    else buildString {
+                        append("运行正常")
+                        if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 更新")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (status == null) GlassColors.InkSoft else Color(0xFF167C3B),
+                    maxLines = 1,
+                )
+            }
+        }
+        Spacer(Modifier.height(13.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HealthMetric(
+                icon = GlassIcon.Cpu,
+                label = "GPU",
+                value = gpuUtil?.let { "$it%" } ?: "—",
+                suffix = gpuTemp?.let { "$it°C" } ?: "",
+                fraction = (gpuUtil ?: 0) / 100f,
+                barColor = GlassColors.Green,
+                modifier = Modifier.weight(1f),
+            )
+            HealthMetric(
+                icon = GlassIcon.Bolt,
+                label = "显存",
+                value = if (vramTotal > 0) gbText(vramUsed) else "—",
+                suffix = if (vramTotal > 0) "/ ${gbText(vramTotal)}${vramPct?.let { "  $it%" } ?: ""}" else "",
+                fraction = if (vramTotal > 0) vramUsed.toFloat() / vramTotal else 0f,
+                barColor = GlassColors.Blue,
+                modifier = Modifier.weight(1f),
+            )
+        }
+        Spacer(Modifier.height(8.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            HealthMetric(
+                icon = GlassIcon.Server,
+                label = "CPU",
+                value = cpu?.let { "${it.toInt()}%" } ?: "—",
+                suffix = if (cpu != null) "正常" else "",
+                fraction = (cpu?.toFloat() ?: 0f) / 100f,
+                barColor = GlassColors.Green,
+                modifier = Modifier.weight(1f),
+            )
+            HealthMetric(
+                icon = GlassIcon.Drive,
+                label = "内存",
+                value = ramPct?.let { "${it.toInt()}%" } ?: "—",
+                suffix = if (ramTotal > 0) "${gbText(ramUsed)} / ${gbText(ramTotal)}" else "",
+                fraction = (ramPct?.toFloat() ?: 0f) / 100f,
+                barColor = GlassColors.Warn,
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun HealthMetric(
+    icon: GlassIcon,
+    label: String,
+    value: String,
+    suffix: String,
+    fraction: Float,
+    barColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier
+            .background(GlassColors.Surface2, RoundedCornerShape(14.dp))
+            .padding(11.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            GlassIconView(icon, Modifier.size(12.dp), tint = GlassColors.InkSoft)
+            Text(
+                label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.InkSoft,
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(
+                value,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                fontWeight = FontWeight.Bold,
+                color = GlassColors.Ink,
+                maxLines = 1,
+                modifier = Modifier.weight(1f),
+            )
+            if (suffix.isNotBlank()) {
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    suffix,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    color = GlassColors.InkFaint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFFE4E4E9)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(barColor),
+            )
+        }
+    }
+}
+
+@Composable
+private fun RemoteRow(
+    remote: RemoteInfo?,
+    onToggle: (Boolean) -> Unit,
+) {
+    val status = remote?.status.orEmpty()
+    val on = status == "running" || status == "starting"
+    val summary = when (status) {
+        "running" -> "${remote?.provider?.ifBlank { "tailscale" }?.let { providerLabel(it) } ?: "公网线路"} · 固定 HTTPS 地址"
+        "starting" -> "正在建立隧道…"
+        "error" -> "失败：${remote?.error.orEmpty().take(30)}"
+        else -> "已关闭 · 打开后可从公网访问"
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(34.dp).background(GlassColors.OrangeSoft, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassIconView(GlassIcon.Globe, Modifier.size(18.dp), tint = GlassColors.Warn)
+        }
+        Spacer(Modifier.width(11.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                "公网试用",
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.Ink,
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                summary,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                color = if (status == "error") GlassColors.Danger else GlassColors.InkSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        GlassSwitch(checked = on, onCheckedChange = onToggle)
+    }
+}
+
+private fun providerLabel(value: String): String = when (value) {
+    "tailscale" -> "Tailscale Funnel"
+    "cloudflare" -> "Cloudflare Tunnel"
+    "localhost-run" -> "localhost.run"
+    "auto" -> "自动线路"
+    else -> value
+}
+
+/** 只允许打开当前隧道服务商的 HTTPS 域名，防恶意服务端把管理员导到任意站点。 */
+private fun allowedRemoteHost(host: String, provider: String): Boolean {
+    if (host.isBlank()) return false
+    return when (provider.trim().lowercase()) {
+        "tailscale" -> host.endsWith(".ts.net")
+        "cloudflare" -> host.endsWith(".trycloudflare.com")
+        "localhost-run", "localhost.run" -> host.endsWith(".lhr.life")
+        else -> false
+    }
+}
+
+@Composable
+private fun RemoteDetail(
+    remote: RemoteInfo?,
+    provider: String,
+    onPickProvider: (String) -> Unit,
+    onApplyProvider: () -> Unit,
+    onCopy: () -> Unit,
+    onOpen: () -> Unit,
+) {
+    val status = remote?.status.orEmpty()
+    val running = status == "running"
+    Column(Modifier.fillMaxWidth().padding(start = 13.dp, end = 13.dp, bottom = 12.dp)) {
+        if (running && !remote?.url.isNullOrBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(GlassColors.Surface2, RoundedCornerShape(13.dp))
+                    .padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    remote?.url.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    color = GlassColors.InkSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(6.dp))
+                RemoteIconAction(GlassIcon.Copy, "复制公网地址", onCopy)
+                Spacer(Modifier.width(5.dp))
+                RemoteIconAction(GlassIcon.Globe, "打开公网地址", onOpen)
+            }
+            Spacer(Modifier.height(9.dp))
+        }
+        if (status == "error") {
+            Text(
+                "开启失败：${remote?.error.orEmpty()}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = GlassColors.Danger,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        val enableUrl = remote?.enableUrl.orEmpty()
+        if (enableUrl.isNotBlank() && !running) {
+            Text(
+                "需要先去后台启用 Funnel：$enableUrl",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = GlassColors.Warn,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "线路",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.InkSoft,
+            )
+            Spacer(Modifier.width(8.dp))
+            Row(
+                Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                listOf(
+                    "tailscale" to "Funnel",
+                    "cloudflare" to "Cloudflare",
+                    "localhost-run" to "localhost.run",
+                    "auto" to "自动",
+                ).forEach { (value, label) ->
+                    ChoicePill(
+                        label = label,
+                        selected = provider == value,
+                        onClick = { onPickProvider(value) },
+                        modifier = Modifier.height(38.dp),
+                    )
+                }
+            }
+            if (running && remote?.provider?.isNotBlank() == true && remote?.provider != provider) {
+                Spacer(Modifier.width(6.dp))
+                MiniButton(
+                    "切换",
+                    onClick = onApplyProvider,
+                    color = GlassColors.BlueDeep,
+                    background = GlassColors.BlueSoft,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun RemoteIconAction(icon: GlassIcon, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier
+            .size(44.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(Color.White)
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        GlassIconView(icon, Modifier.size(18.dp), tint = GlassColors.InkSoft)
+    }
+}
+
+/* ───────────────────────── 账号管理页 ───────────────────────── */
+
+@Composable
+private fun AccountManager(
+    api: WorkbenchApi,
+    accounts: List<AccountInfo>,
+    templates: List<TemplateInfo>,
+    currentUsername: String,
+    loading: Boolean,
+    error: String?,
+    onBack: () -> Unit,
+    onCreate: () -> Unit,
+    onPassword: (AccountInfo) -> Unit,
+    onPickTemplates: (AccountInfo) -> Unit,
+    onLogoutAll: () -> Unit,
+    onToggleRole: (AccountInfo) -> Unit,
+    onToggleDisabled: (AccountInfo) -> Unit,
+    onKick: (AccountInfo) -> Unit,
+    onDelete: (AccountInfo) -> Unit,
+) {
+    Column(Modifier.fillMaxSize()) {
+        IosNavBar(
+            title = "账号",
+            backLabel = "管理",
+            onBack = onBack,
+            trailing = {
+                NavTextButton("全部下线", onClick = onLogoutAll)
+            },
+        )
+        Column(
+            Modifier
+                .fillMaxSize()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
+        ) {
+            GlassButton(
+                onClick = onCreate,
+                filled = true,
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(vertical = 13.dp),
+            ) {
+                GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
+                Spacer(Modifier.width(6.dp))
+                Text("新建账号", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+            }
+            Spacer(Modifier.height(10.dp))
+            if (loading && accounts.isEmpty()) {
+                Box(Modifier.fillMaxWidth().height(84.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                }
+            }
+            accounts.forEach { account ->
+                AccountCard(
+                    account = account,
+                    templates = templates,
+                    isCurrent = account.username.equals(currentUsername, ignoreCase = true),
+                    onPickTemplates = { onPickTemplates(account) },
+                    onPassword = { onPassword(account) },
+                    onKick = { onKick(account) },
+                    onToggleRole = { onToggleRole(account) },
+                    onToggleDisabled = { onToggleDisabled(account) },
+                    onDelete = { onDelete(account) },
+                )
+                Spacer(Modifier.height(10.dp))
+            }
+            if (accounts.isEmpty() && !loading) {
+                Text(
+                    "还没有账号",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = GlassColors.InkSoft,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+                )
+            }
+            error?.let {
+                Text(
+                    it,
+                    color = GlassColors.Danger,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun AccountCard(
     account: AccountInfo,
+    templates: List<TemplateInfo>,
+    isCurrent: Boolean,
+    onPickTemplates: () -> Unit,
+    onPassword: () -> Unit,
+    onKick: () -> Unit,
     onToggleRole: () -> Unit,
     onToggleDisabled: () -> Unit,
-    onPassword: () -> Unit,
-    onPickTemplates: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val isAdmin = account.role == "admin"
-    val templatesText = when {
-        isAdmin -> "全部工作流（管理员）"
+    val visibleText = when {
+        isAdmin -> "全部 ${templates.size} 个工作流"
         account.templates == null -> "全部工作流"
-        account.templates.isEmpty() -> "还没有分配工作流"
-        else -> "${account.templates.size} 个工作流"
+        account.templates.isEmpty() -> "0 个工作流"
+        else -> {
+            val names = account.templates.map { id -> templates.firstOrNull { it.id == id }?.name ?: id }
+            "可见 ${names.size} 个工作流（${names.take(2).joinToString("、")}${if (names.size > 2) "…" else ""}）"
+        }
     }
-    GlassCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassIconTile(icon = GlassIcon.Gear, size = 36.dp)
-            Spacer(Modifier.width(12.dp))
+    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Row(verticalAlignment = Alignment.Top) {
+            GradientAvatar(account.username, size = 42.dp, corner = 14.dp, guest = !isAdmin)
+            Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        account.username,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = GlassColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    IosPill(
+                        if (isAdmin) "管理员" else "普通账号",
+                        if (isAdmin) GlassColors.BlueDeep else GlassColors.InkSoft,
+                        if (isAdmin) GlassColors.BlueSoft else Color(0xFFEFEFF3),
+                    )
+                    if (isCurrent) IosPill("当前账号", Color(0xFF167C3B), GlassColors.GreenSoft)
+                    if (account.disabled) IosPill("已禁用", Color(0xFFC62D25), GlassColors.RedSoft)
+                }
+                Spacer(Modifier.height(4.dp))
                 Text(
-                    account.username,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = GlassColors.Ink,
+                    "$visibleText · ${account.sessions} 个会话",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                    color = GlassColors.InkSoft,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                Text(templatesText, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
-            }
-            Badge(if (isAdmin) "管理员" else "普通", if (isAdmin) GlassColors.MintDeep else GlassColors.InkSoft)
-            if (account.disabled) {
-                Spacer(Modifier.width(6.dp))
-                Badge("已禁用", GlassColors.Danger)
             }
         }
+        Spacer(Modifier.height(12.dp))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
         Spacer(Modifier.height(10.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.horizontalScroll(rememberScrollState()),
-        ) {
-            if (!isAdmin) GlassChip("可见工作流", false, onClick = onPickTemplates)
-            GlassChip(if (isAdmin) "取消管理员" else "设为管理员", false, onClick = onToggleRole)
-            GlassChip("改密码", false, onClick = onPassword)
-            GlassChip(if (account.disabled) "启用" else "禁用", false, onClick = onToggleDisabled)
-            GlassChip("删除", false, onClick = onDelete)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AccountAction(
+                label = "可见工作流",
+                primaryBlue = true,
+                enabled = !isAdmin,
+                modifier = Modifier.weight(1f),
+                onClick = onPickTemplates,
+            )
+            AccountAction("改密码", modifier = Modifier.weight(1f), onClick = onPassword)
+            AccountAction("踢下线", modifier = Modifier.weight(1f), onClick = onKick)
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            AccountAction(
+                if (isAdmin) "取消管理员" else "设为管理员",
+                modifier = Modifier.weight(1f),
+                onClick = onToggleRole,
+            )
+            AccountAction(
+                if (account.disabled) "启用" else "禁用",
+                modifier = Modifier.weight(1f),
+                onClick = onToggleDisabled,
+            )
+            AccountAction(
+                "删除",
+                danger = true,
+                modifier = Modifier.weight(1f),
+                onClick = onDelete,
+            )
         }
     }
 }
+
+@Composable
+private fun AccountAction(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    primaryBlue: Boolean = false,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+) {
+    Box(
+        modifier
+            .height(44.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(
+                when {
+                    danger -> GlassColors.RedSoft
+                    primaryBlue -> GlassColors.BlueSoft
+                    else -> GlassColors.Surface2
+                }
+            )
+            .clickable(
+                enabled = enabled,
+                interactionSource = null,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = when {
+                !enabled -> GlassColors.InkFaint.copy(alpha = 0.55f)
+                danger -> Color(0xFFC62D25)
+                primaryBlue -> GlassColors.BlueDeep
+                else -> Color(0xFF45454D)
+            },
+            maxLines = 1,
+        )
+    }
+}
+
+/* ───────────────────────── 弹窗 / 选择器 ───────────────────────── */
 
 @Composable
 private fun CreateAccountDialog(
@@ -622,7 +1151,7 @@ private fun CreateAccountDialog(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = GlassColors.Ink,
-            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
         GlassTextField(
@@ -630,7 +1159,7 @@ private fun CreateAccountDialog(
             onValueChange = { name = it },
             label = "用户名",
             singleLine = true,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(10.dp))
         GlassTextField(
@@ -638,41 +1167,37 @@ private fun CreateAccountDialog(
             onValueChange = { password = it },
             label = "初始密码（至少 4 位）",
             singleLine = true,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+            ),
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         ) {
-            GlassChip("普通账号", !isAdmin, onClick = { isAdmin = false })
-            GlassChip("管理员", isAdmin, onClick = { isAdmin = true })
+            ChoicePill("普通账号", selected = !isAdmin, onClick = { isAdmin = false })
+            ChoicePill("管理员", selected = isAdmin, onClick = { isAdmin = true })
         }
-        Spacer(Modifier.height(6.dp))
-        Text(
-            if (isAdmin) "管理员：看全部工作流和全部图片，能改权限、开账号。"
-            else "普通账号：只能看分配给他的工作流、自己出的图和自己的提示词。",
-            style = MaterialTheme.typography.labelSmall,
-            color = GlassColors.InkFaint,
-            modifier = Modifier.padding(horizontal = 8.dp),
-        )
         if (problem.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             Text(
                 problem,
-                style = MaterialTheme.typography.labelSmall,
-                color = GlassColors.InkFaint,
-                modifier = Modifier.padding(horizontal = 8.dp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = GlassColors.Warn,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss) {
+            GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
             GlassButton(
@@ -682,6 +1207,7 @@ private fun CreateAccountDialog(
                 },
                 enabled = problem.isEmpty(),
                 filled = true,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
@@ -703,14 +1229,14 @@ private fun PasswordDialog(
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
             color = GlassColors.Ink,
-            modifier = Modifier.padding(start = 8.dp, top = 8.dp),
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Spacer(Modifier.height(4.dp))
         Text(
-            "保存后这个账号已登录的设备会立刻掉线，需要用新密码重新登录。",
-            style = MaterialTheme.typography.labelSmall,
+            "保存后该账号需用新密码重新登录。",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
             color = GlassColors.InkFaint,
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
         GlassTextField(
@@ -719,24 +1245,25 @@ private fun PasswordDialog(
             label = "新密码（至少 4 位）",
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
-                keyboardType = androidx.compose.ui.text.input.KeyboardType.Password,
+                keyboardType = KeyboardType.Password,
             ),
             visualTransformation = PasswordVisualTransformation(),
-            modifier = Modifier.padding(horizontal = 8.dp),
+            modifier = Modifier.padding(horizontal = 4.dp),
         )
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(16.dp))
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss) {
+            GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
             GlassButton(
                 onClick = { if (password.length >= 4) onSave(password) },
                 filled = true,
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
@@ -745,495 +1272,7 @@ private fun PasswordDialog(
     }
 }
 
-/* ───────────────────────── 概览卡 ───────────────────────── */
-
-@Composable
-private fun AdminHero(
-    online: Boolean,
-    devices: Int,
-    tokens: Int,
-    templates: Int,
-    loading: Boolean,
-    updatedAt: Long,
-    onRefresh: () -> Unit,
-) {
-    // 绿色渐变不再是死色块：走统一玻璃材质（薄荷实心玻璃），高光/描边/阴影都跟着全局走。
-    Box(
-        Modifier
-            .fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(26.dp), GlassTone.Mint, elevation = 10.dp)
-            .padding(18.dp),
-    ) {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.86f)),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    if (online) "公网试用已开启" else "仅供本机 / 局域网使用",
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
-                )
-                RefreshChip(loading = loading, onClick = onRefresh, onDark = true)
-            }
-            Spacer(Modifier.height(14.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(26.dp)) {
-                HeroStat(devices.toString(), "设备")
-                HeroStat(tokens.toString(), "令牌")
-                HeroStat(templates.toString(), "工作流")
-            }
-            if (updatedAt > 0) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "最近刷新 ${formatClock(updatedAt)}",
-                    color = Color.White.copy(alpha = 0.8f),
-                    style = MaterialTheme.typography.labelSmall,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun HeroStat(value: String, label: String) {
-    Column {
-        Text(
-            value,
-            color = Color.White,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.SemiBold,
-        )
-        Text(label, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
-    }
-}
-
-/* ───────────────────────── 分组 / 行 ───────────────────────── */
-
-@Composable
-private fun AdminRow(
-    icon: GlassIcon,
-    title: String,
-    summary: String,
-    expanded: Boolean,
-    onClick: () -> Unit,
-    warn: Boolean = false,
-) {
-    GlassCard(
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassIconTile(icon = icon, size = 36.dp)
-            Spacer(Modifier.width(12.dp))
-            Text(
-                title,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                color = GlassColors.Ink,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                summary,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (warn) GlassColors.Warn else GlassColors.InkFaint,
-            )
-            Spacer(Modifier.width(6.dp))
-            GlassChevron(down = expanded)
-        }
-    }
-}
-
-/* ───────────────────────── 设备卡 ───────────────────────── */
-
-@Composable
-private fun DeviceCard(
-    device: DeviceInfo,
-    onApprove: () -> Unit,
-    onReject: () -> Unit,
-    onRevoke: () -> Unit,
-    onToggleAdmin: () -> Unit,
-    onPickTemplates: () -> Unit,
-) {
-    val approved = device.status == "approved"
-    GlassCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(40.dp).liquidGlass(CircleShape, GlassTone.Mint, elevation = 2.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    device.name.trim().take(1).ifBlank { "?" },
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        device.name,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium,
-                        color = GlassColors.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    if (device.admin) {
-                        Spacer(Modifier.width(6.dp))
-                        Badge("管理员", GlassColors.Mint)
-                    }
-                }
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    listOfNotNull(
-                        device.addr.takeIf { it.isNotBlank() } ?: "局域网/本机",
-                        device.templates?.let { "${it.size} 个可见工作流" } ?: "全部工作流",
-                    ).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.InkSoft,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Badge(if (approved) "已授权" else "待确认", if (approved) GlassColors.Ok else GlassColors.Warn)
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (!approved) {
-                GlassChip(label = "允许", selected = true, onClick = onApprove, leadingIcon = GlassIcon.Check)
-                GlassChip(label = "拒绝", selected = false, onClick = onReject, leadingIcon = GlassIcon.Close)
-            } else {
-                GlassChip(label = "撤销", selected = false, onClick = onRevoke)
-                GlassChip(
-                    label = if (device.admin) "取消管理员" else "设为管理员",
-                    selected = device.admin,
-                    onClick = onToggleAdmin,
-                )
-            }
-            GlassChip(label = "可见工作流", selected = false, onClick = onPickTemplates, leadingIcon = GlassIcon.Folder)
-        }
-    }
-}
-
-/** 状态徽标：玻璃胶囊 + 状态色文字（不再用老式的淡底色块）。 */
-@Composable
-private fun Badge(text: String, color: Color) {
-    Box(
-        Modifier
-            .liquidGlass(RoundedCornerShape(50), GlassTone.Clear, elevation = 0.dp)
-            .padding(horizontal = 9.dp, vertical = 3.dp),
-    ) {
-        Text(text, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Medium)
-    }
-}
-
-/* ───────────────────────── 令牌卡 ───────────────────────── */
-
-@Composable
-private fun TokenCard(
-    token: TokenInfo,
-    inviteLink: String,
-    onReset: () -> Unit,
-    onClear: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val clipboard = LocalClipboardManager.current
-    val quota = token.quota
-    val fraction = if (quota == null || quota <= 0) 0f else (token.used.toFloat() / quota).coerceIn(0f, 1f)
-    GlassCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(
-                    token.label.ifBlank { token.token },
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = GlassColors.Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (token.label.isNotBlank()) {
-                    Text(
-                        token.token,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.InkSoft,
-                        maxLines = 1,
-                    )
-                } else {
-                    Text(
-                        "未填备注",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.InkSoft,
-                    )
-                }
-            }
-            Badge(
-                when {
-                    token.expired -> "已过期"
-                    token.exhausted -> "已用完"
-                    token.deviceId != null -> "使用中"
-                    else -> "未领用"
-                },
-                when {
-                    token.expired || token.exhausted -> GlassColors.Danger
-                    token.deviceId != null -> GlassColors.Ok
-                    else -> GlassColors.InkFaint
-                },
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .weight(1f)
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(GlassColors.Mint.copy(alpha = 0.16f)),
-            ) {
-                if (fraction > 0f) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(fraction)
-                            .height(6.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(if (fraction >= 1f) GlassColors.Danger else GlassColors.Mint),
-                    )
-                }
-            }
-            Spacer(Modifier.width(10.dp))
-            Text(
-                quota?.let { "${token.used}/$it 张" } ?: "不限张数",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-            )
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassChip(
-                label = "复制邀请",
-                selected = false,
-                onClick = {
-                    clipboard.setText(
-                        AnnotatedString(
-                            "${inviteLink.ifBlank { "（公网未开启）" }}/workbench\n令牌：${token.token}",
-                        )
-                    )
-                },
-                leadingIcon = GlassIcon.Copy,
-            )
-            if (token.deviceId != null) GlassChip(label = "重置", selected = false, onClick = onReset)
-            if (token.used > 0) GlassChip(label = "清零", selected = false, onClick = onClear)
-            GlassChip(label = "删除", selected = false, onClick = onDelete)
-        }
-    }
-}
-
-/* ───────────────────────── 公网面板 ───────────────────────── */
-
-@Composable
-private fun RemotePanel(
-    info: RemoteInfo?,
-    onStart: (String) -> Unit,
-    onStop: () -> Unit,
-) {
-    var provider by remember(info?.provider) {
-        mutableStateOf(info?.provider?.takeIf { it.isNotBlank() } ?: "tailscale")
-    }
-    val clipboard = LocalClipboardManager.current
-    val status = info?.status.orEmpty()
-
-    GlassCard(Modifier.fillMaxWidth()) {
-        Text("线路", style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft)
-        Spacer(Modifier.height(6.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("tailscale" to "Funnel", "cloudflare" to "Cloudflare", "localhost-run" to "localhost.run", "auto" to "自动")
-                .forEach { (value, label) ->
-                    GlassChip(
-                        label = label,
-                        selected = provider == value,
-                        role = Role.RadioButton,
-                        onClick = { provider = value },
-                    )
-                }
-        }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            when (status) {
-                "running" -> "已开启：${info?.url.orEmpty()}"
-                "starting" -> "正在建立隧道…"
-                "error" -> "失败：${info?.error.orEmpty()}"
-                else -> "当前关闭"
-            },
-            style = MaterialTheme.typography.bodySmall,
-            color = if (status == "error") GlassColors.Danger else GlassColors.InkSoft,
-        )
-        if (status == "running" && !info?.url.isNullOrBlank()) {
-            Spacer(Modifier.height(8.dp))
-            GlassChip(
-                label = "复制地址",
-                selected = false,
-                onClick = { clipboard.setText(AnnotatedString(info?.url.orEmpty())) },
-                leadingIcon = GlassIcon.Link,
-            )
-        }
-        info?.enableUrl?.takeIf { it.isNotBlank() }?.let {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "Funnel 未开启，先去后台启用：$it",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.Warn,
-            )
-        }
-        Spacer(Modifier.height(12.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassButton(onClick = { onStart(provider) }, filled = true) {
-                Text("开启", color = Color.White, fontWeight = FontWeight.SemiBold)
-            }
-            GlassButton(onClick = onStop) {
-                Text("关闭", color = GlassColors.InkSoft)
-            }
-        }
-    }
-}
-
-/* ───────────────────────── 底部面板外壳 ───────────────────────── */
-
-/** 统一底部面板：浅薄荷底、28dp 圆角、一条 38×4 的半透明抓握条。 */
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun AdminSheet(
-    onDismiss: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFFF3FAF6),
-        scrimColor = Color(0x66001810),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 12.dp, bottom = 8.dp)) {
-                Box(
-                    Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0x33000000)),
-                )
-            }
-        },
-        content = content,
-    )
-}
-
-/* ───────────────────────── 新建令牌 ───────────────────────── */
-
-@Composable
-private fun CreateTokenSheet(
-    linkOpen: Boolean,
-    onDismiss: () -> Unit,
-    onCreate: (token: String, label: String, days: Int?, images: Int?) -> Unit,
-) {
-    var token by remember { mutableStateOf("") }
-    var label by remember { mutableStateOf("") }
-    var days by remember { mutableStateOf("") }
-    var images by remember { mutableStateOf("") }
-    var localError by remember { mutableStateOf<String?>(null) }
-
-    AdminSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 24.dp)) {
-            Text(
-                "新建邀请令牌",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "填了有效期/张数才是试用：过期或张数用完会自动停。",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-            )
-            if (!linkOpen) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    "公网试用还没开：令牌要绑定当前公网地址，先去「公网试用」开一条线路再建。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.Warn,
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            GlassTextField(
-                value = token,
-                onValueChange = { token = it; localError = null },
-                label = "令牌（3~60 个字符）",
-                placeholder = "留空自动生成",
-                singleLine = true,
-            )
-            Spacer(Modifier.height(12.dp))
-            GlassTextField(
-                value = label,
-                onValueChange = { label = it },
-                label = "备注（给谁用）",
-                singleLine = true,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                GlassTextField(
-                    value = days,
-                    onValueChange = { days = it.filter(Char::isDigit) },
-                    label = "有效天数",
-                    modifier = Modifier.weight(1f),
-                    placeholder = "空=永久",
-                    singleLine = true,
-                )
-                GlassTextField(
-                    value = images,
-                    onValueChange = { images = it.filter(Char::isDigit) },
-                    label = "张数上限",
-                    modifier = Modifier.weight(1f),
-                    placeholder = "空=不限",
-                    singleLine = true,
-                )
-            }
-            localError?.let {
-                Spacer(Modifier.height(8.dp))
-                Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassButton(
-                    onClick = {
-                        val name = token.trim().ifBlank {
-                            // 后端要求令牌 3~60 字符（不认空），这里补一个随机可读名
-                            "wb" + UUID.randomUUID().toString().replace("-", "").take(6)
-                        }
-                        when {
-                            name.length < 3 -> localError = "令牌至少 3 个字符"
-                            name.length > 60 -> localError = "令牌最多 60 个字符"
-                            name.any { it.isWhitespace() } -> localError = "令牌里不能有空格"
-                            else -> onCreate(name, label.trim(), days.toIntOrNull(), images.toIntOrNull())
-                        }
-                    },
-                    enabled = linkOpen,
-                    filled = true,
-                ) {
-                    Text("创建", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-                GlassButton(onClick = onDismiss) {
-                    Text("取消", color = GlassColors.InkSoft)
-                }
-            }
-        }
-    }
-}
-
-/* ───────────────────────── 可见工作流 ───────────────────────── */
-
 @Composable
 private fun TemplatePickerSheet(
     templates: List<TemplateInfo>,
@@ -1244,22 +1283,32 @@ private fun TemplatePickerSheet(
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
-    AdminSheet(onDismiss = onDismiss) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Color(0xFFF8F8FB),
+        scrimColor = Color(0x61101218),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 22.dp)) {
             Text(
                 "可见工作流",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                fontWeight = FontWeight.Bold,
                 color = GlassColors.Ink,
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                if (all) "全部工作流可见（含以后新发布的）" else "已选 ${selected.size} / ${templates.size} 个",
-                style = MaterialTheme.typography.labelSmall,
+                if (all) "全部工作流" else "已选 ${selected.size} / ${templates.size} 个",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = GlassColors.InkSoft,
             )
             Spacer(Modifier.height(10.dp))
-            // 整行可点：点“全部”就切到全部模式；点具体某个工作流会自动从“全部”切到单独选择
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1270,7 +1319,7 @@ private fun TemplatePickerSheet(
                     .padding(vertical = 6.dp, horizontal = 4.dp),
             ) {
                 GlassCheckbox(checked = all, onCheckedChange = { onToggleAll(it) })
-                Text("全部（新发布的自动可见）", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
+                Text("全部", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
             }
             Spacer(Modifier.height(4.dp))
             LazyColumn(
@@ -1286,7 +1335,6 @@ private fun TemplatePickerSheet(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .clickable {
-                                // 从“全部”切到单选时，先关掉全部，再选中这一项
                                 if (all) {
                                     onToggleAll(false)
                                     onToggle(tpl.id)
@@ -1317,167 +1365,22 @@ private fun TemplatePickerSheet(
                     }
                 }
             }
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlassButton(onClick = onDismiss) {
+            Spacer(Modifier.height(14.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Spacer(Modifier.weight(1f))
+                GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                     Text("取消", color = GlassColors.InkSoft)
                 }
-                GlassButton(onClick = onSave, filled = true) {
-                    Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-    }
-}
-
-/* ───────────────────────── 电脑占用（CPU / GPU / 显存 / 内存） ───────────────────────── */
-
-@Composable
-private fun PcStatusCard(status: JSONObject?) {
-    GlassCard(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "电脑占用",
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = GlassColors.Ink,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                if (status == null) "读取中…" else "每 3 秒刷新",
-                style = MaterialTheme.typography.labelSmall,
-                color = GlassColors.InkFaint,
-            )
-        }
-
-        if (status == null) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "正在读取电脑的 CPU / 显卡 / 内存占用…",
-                style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.InkSoft,
-            )
-            return@GlassCard
-        }
-
-        val load = status.optJSONObject("load")
-        val gpu = load?.optJSONObject("gpu")
-        val ram = load?.optJSONObject("ram")
-        val cpu = load?.optDouble("cpu", -1.0)?.takeIf { it >= 0 }
-        val gpuUtil = gpu?.optInt("util", -1)?.takeIf { it >= 0 }
-        val gpuTemp = gpu?.optInt("temp", -1)?.takeIf { it >= 0 }
-        val vramUsed = gpu?.optLong("mem_used", 0) ?: 0
-        val vramTotal = gpu?.optLong("mem_total", 0) ?: 0
-        val ramUsed = ram?.optLong("used", 0) ?: 0
-        val ramTotal = ram?.optLong("total", 0) ?: 0
-        val ramPct = ram?.optDouble("percent", -1.0)?.takeIf { it >= 0 }
-
-        Spacer(Modifier.height(10.dp))
-        MetricBar(
-            label = "显卡",
-            value = buildString {
-                append(gpuUtil?.let { "$it%" } ?: "—")
-                if (gpuTemp != null) append(" · ${gpuTemp}°C")
-            },
-            fraction = (gpuUtil ?: 0) / 100f,
-            color = GlassColors.MintDeep,
-            sub = if (vramTotal > 0) "显存 ${gbText(vramUsed)} / ${gbText(vramTotal)}" else null,
-            subFraction = if (vramTotal > 0) vramUsed.toFloat() / vramTotal else null,
-            subColor = GlassColors.Cyan,
-        )
-        Spacer(Modifier.height(10.dp))
-        MetricBar(
-            label = "CPU",
-            value = cpu?.let { "${it.toInt()}%" } ?: "—",
-            fraction = (cpu?.toFloat() ?: 0f) / 100f,
-            color = GlassColors.Info,
-        )
-        Spacer(Modifier.height(10.dp))
-        MetricBar(
-            label = "内存",
-            value = ramPct?.let { "${it.toInt()}%" } ?: "—",
-            fraction = (ramPct?.toFloat() ?: 0f) / 100f,
-            color = GlassColors.Warn,
-            sub = if (ramTotal > 0) "${gbText(ramUsed)} / ${gbText(ramTotal)}" else null,
-            subFraction = if (ramTotal > 0) ramUsed.toFloat() / ramTotal else null,
-            subColor = GlassColors.Peach,
-        )
-
-        val disk = status.optJSONObject("disk")
-        val diskFree = disk?.optLong("free", 0) ?: 0
-        val diskTotal = disk?.optLong("total", 0) ?: 0
-        if (diskTotal > 0) {
-            Spacer(Modifier.height(8.dp))
-            Text(
-                "磁盘剩余 ${gbText(diskFree)} / ${gbText(diskTotal)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = GlassColors.InkSoft,
-            )
-        }
-        val queue = status.optJSONObject("queue")
-        if (queue != null) {
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "队列：运行 ${queue.optInt("running")} · 排队 ${queue.optInt("pending")}",
-                style = MaterialTheme.typography.labelSmall,
-                color = GlassColors.InkSoft,
-            )
-        }
-    }
-}
-
-@Composable
-private fun MetricBar(
-    label: String,
-    value: String,
-    fraction: Float,
-    color: Color,
-    sub: String? = null,
-    subFraction: Float? = null,
-    subColor: Color = GlassColors.Mint,
-) {
-    Column(Modifier.fillMaxWidth()) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(label, style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft, modifier = Modifier.weight(1f))
-            Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.SemiBold)
-        }
-        Spacer(Modifier.height(5.dp))
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(50))
-                .background(GlassColors.Mint.copy(alpha = 0.16f)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(color),
-            )
-        }
-        if (sub != null) {
-            Spacer(Modifier.height(5.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(sub, style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft, modifier = Modifier.weight(1f))
-            }
-            if (subFraction != null) {
-                Spacer(Modifier.height(4.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(4.dp)
-                        .clip(RoundedCornerShape(50))
-                        .background(GlassColors.Cyan.copy(alpha = 0.14f)),
+                GlassButton(
+                    onClick = onSave,
+                    filled = true,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
                 ) {
-                    Box(
-                        Modifier
-                            .fillMaxWidth(subFraction.coerceIn(0f, 1f))
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(subColor),
-                    )
+                    Text("保存", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
             }
         }

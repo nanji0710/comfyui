@@ -9,6 +9,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import com.nanji.comfyworkbench.data.CrashLog
+import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.WorkbenchApi
@@ -18,9 +19,26 @@ import com.nanji.comfyworkbench.ui.WorkbenchTheme
 
 class MainActivity : ComponentActivity() {
 
+    private var lastLocalNetGranted = false
+
     /** Android 13+ 通知权限：只申请一次，拒绝后 Notifications 里会自动静默跳过。 */
     private val notificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            requestLocalNetworkIfNeeded()
+        }
+
+    /** Android 17 本地网络权限：没有它系统会拦截 192.168.x.x 局域网请求。 */
+    private val localNetworkPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            lastLocalNetGranted = LocalNetworkPermission.isGranted(this)
+            LocalNetworkPermission.notifyChanged()
+        }
+
+    private fun requestLocalNetworkIfNeeded() {
+        if (LocalNetworkPermission.isRequired(this) && !LocalNetworkPermission.isGranted(this)) {
+            localNetworkPermission.launch(LocalNetworkPermission.PERMISSION)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
@@ -30,19 +48,31 @@ class MainActivity : ComponentActivity() {
         window.isNavigationBarContrastEnforced = false
         window.isStatusBarContrastEnforced = false
         Notifications.ensureChannel(applicationContext)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
+        lastLocalNetGranted = LocalNetworkPermission.isGranted(this)
+        val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!notificationsGranted) {
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestLocalNetworkIfNeeded()
         }
         val settings = Settings(applicationContext)
         // 先把上次的模板/图库/队列从磁盘装回内存：冷启动第一帧就有内容，再后台刷新
-        WorkbenchStore.load(applicationContext, settings.baseUrl)
+        WorkbenchStore.load(applicationContext, settings.cacheKey())
         val api = WorkbenchApi(settings)
         setContent {
             WorkbenchTheme {
                 AppRoot(api, settings)
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val granted = LocalNetworkPermission.isGranted(this)
+        if (granted != lastLocalNetGranted) {
+            lastLocalNetGranted = granted
+            LocalNetworkPermission.notifyChanged()
         }
     }
 }
