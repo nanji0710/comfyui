@@ -18,18 +18,21 @@ for %%i in ("%APP_HOME%") do set APP_HOME=%%~fi
 set CLASSPATH=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
 
 @rem Execute Gradle
-if not defined JAVA_HOME (
-    set JAVA_HOME=<JDK路径>
-)
-set JAVACMD=%JAVA_HOME%\bin\java.exe
+set "JAVACMD=java.exe"
+if defined JAVA_HOME set "JAVACMD=%JAVA_HOME%\bin\java.exe"
+if defined JAVA_HOME if exist "%JAVA_HOME%\bin\java.exe" goto execute
+where java.exe >NUL 2>&1
+if errorlevel 1 goto noJava
+set "JAVACMD=java.exe"
+goto execute
 
-if exist "%JAVACMD%" goto execute
-
+:noJava
 echo.
 echo ERROR: JAVA_HOME is not set and no 'java' command could be found in your PATH.
 echo.
 echo Please set the JAVA_HOME variable in your environment to match the
 echo location of your Java installation.
+exit /b 1
 
 :execute
 @rem Setup the command line

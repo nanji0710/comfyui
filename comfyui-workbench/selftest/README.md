@@ -4,7 +4,7 @@
 
 ```powershell
 # 一条命令跑完（起实例 → 跑用例 → 关进程）
-& "<ComfyUI目录>\python\python.exe" comfyui-workbench\selftest\run_all.py
+python comfyui-workbench\selftest\run_all.py
 ```
 
 覆盖的回归项（40 条）：
