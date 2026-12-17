@@ -1,0 +1,164 @@
+name: 自动发布
+
+# 每次 push 到 main：自动递增版本号 → 更新 version.json / README 版本日志 → 打包签名 Release APK
+# → 提交版本号并打 Tag → 发布 GitHub Release 并上传 APK。
+# 后续只要普通 git push 到 main，手机 App 的「检查更新」就能看到并下载新版本。
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# 同一个分支的发布串行执行，避免两个版本互相打 Tag 冲突
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: 版本递增并发布
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: main
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android SDK
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - name: 缓存 Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: 改用官方 Gradle/Maven 源
+        run: |
+          set -euo pipefail
+          sed -i 's|^networkTimeout=.*|networkTimeout=60000|' android/gradle/wrapper/gradle-wrapper.properties
+          sed -i '/maven\.aliyun\.com/d' android/settings.gradle.kts
+          echo "--- gradle-wrapper.properties ---"
+          grep -E 'distributionUrl|networkTimeout' android/gradle/wrapper/gradle-wrapper.properties
+          echo "--- settings.gradle.kts ---"
+          grep -nE 'maven|google|gradlePluginPortal' android/settings.gradle.kts
+
+      - name: 检查 HEAD 是否已经打过发布 Tag（重跑时复用当前版本）
+        id: detect
+        run: |
+          set -euo pipefail
+          if TAG=$(git describe --exact-match --tags HEAD 2>/dev/null) && [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "HEAD 已是发布提交（$TAG），重跑不再递增版本号"
+            echo "reuse=1" >> "$GITHUB_OUTPUT"
+          else
+            echo "reuse=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 递增版本号并生成更新日志
+        id: ver
+        env:
+          BUMP: patch
+          REUSE_VERSION: ${{ steps.detect.outputs.reuse }}
+        run: python3 tools/ci_release.py
+
+      - name: 准备签名 keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.COMFYWORKBENCH_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::缺少仓库 Secret：COMFYWORKBENCH_KEYSTORE_BASE64（当前 App 使用的签名 keystore 的 base64）"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
+          chmod 600 "$RUNNER_TEMP/signing/release.keystore"
+          chmod +x android/gradlew
+
+      - name: 构建 Release APK
+        env:
+          COMFYWORKBENCH_KEYSTORE_PATH: ${{ runner.temp }}/signing/release.keystore
+          # 与本地 release 共用的 debug keystore 使用公开固定的默认口令/别名
+          COMFYWORKBENCH_KEYSTORE_PASSWORD: android
+          COMFYWORKBENCH_KEY_ALIAS: androiddebugkey
+          COMFYWORKBENCH_KEY_PASSWORD: android
+        run: |
+          set -euo pipefail
+          cd android
+          ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
+          ls -l app/build/outputs/apk/release/
+
+      - name: 校验签名并重命名 APK
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          APK="android/app/build/outputs/apk/release/app-release.apk"
+          [ -f "$APK" ] || { echo "::error::没找到产物 $APK"; ls -l android/app/build/outputs/apk/release/; exit 1; }
+          SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          APKSIGNER="$SDK/build-tools/36.0.0/apksigner"
+          [ -x "$APKSIGNER" ] || { echo "::error::没找到 apksigner：$APKSIGNER"; exit 1; }
+          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 -i 'SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          EXPECTED="6db22352744ef56270bbc8e1c166d51a601af962c48edcc05893f87585146f3e"
+          echo "实际签名指纹: $ACTUAL"
+          echo "期望签名指纹: $EXPECTED"
+          if [ "$ACTUAL" != "$EXPECTED" ]; then
+            echo "::error::签名指纹不匹配！该 APK 无法覆盖安装旧版本，停止发布。"
+            exit 1
+          fi
+          cp "$APK" "$APK_NAME"
+          echo "APK: $APK_NAME ($(stat -c%s "$APK_NAME") 字节)"
+          sha256sum "$APK_NAME"
+
+      - name: 提交版本号、更新日志并打 Tag
+        if: ${{ steps.ver.outputs.reuse != '1' }}
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add android/app/build.gradle.kts version.json README.md
+          git commit -m "chore(release): v${VERSION} [skip ci]"
+          git push origin HEAD:refs/heads/main
+          git tag -a "$TAG" -m "ComfyUI Workbench $VERSION"
+          git push origin "refs/tags/$TAG"
+          echo "已提交并打标签 $TAG -> $(git rev-parse HEAD)"
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          jq -r '.updateLog' version.json > "$RUNNER_TEMP/notes.md"
+          TITLE="ComfyUI Workbench ${VERSION}"
+          echo "----- Release 说明 -----"
+          cat "$RUNNER_TEMP/notes.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$TAG" "$APK_NAME" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+      - name: 上传构建产物备份
+        uses: actions/upload-artifact@v4
+        with:
+          name: ComfyWorkbench-${{ steps.ver.outputs.version }}
+          path: ${{ steps.ver.outputs.apk_name }}
+          if-no-files-found: error
