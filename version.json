@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.6",
-  "versionCode": 86,
+  "versionName": "1.0.7",
+  "versionCode": 87,
   "updateDate": "2026-12-18",
-  "updateLog": "v1.0.6 更新\n- 按确认方案移除词库完整正向原文，只保留自动拆分后的分类片段\n- 现有 102 条正向提示词已迁移为 780 条分类片段，反向 74 条保持不动\n- 新建、粘贴、小黑盒导入和编辑正向提示词时只写入分类片段\n- 正向提示词卡片直接显示分类标签，分类筛选与按类混抽保持一致\n- 提示词库、首页和我的数量统计同步改成分类片段与反向条目",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.6/ComfyWorkbench-1.0.6.apk"
+  "updateLog": "v1.0.7 更新\n- 创作页新增小黑盒提示词入口，首次进入强制登录小黑盒\n- 服务端按关键词轮换抓取并过滤 AI 生图提示词相关帖子\n- 推荐页支持上滑无限加载，点击帖子自动识别正向/反向提示词\n- 识别结果可编辑并存入词库，正向自动分类，反向保持不变\n- 暂不做 OCR，只识别帖子正文中的文字提示词",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.7/ComfyWorkbench-1.0.7.apk"
 }
