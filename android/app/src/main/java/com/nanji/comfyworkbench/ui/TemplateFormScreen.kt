@@ -72,6 +72,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
+import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIsland
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
@@ -1409,6 +1410,7 @@ private fun GeneratingView(
                 done -> DoneBody(
                     api = api,
                     template = template,
+                    run = run,
                     images = images,
                     promptText = promptText,
                     elapsedSec = elapsedSec,
@@ -1714,12 +1716,37 @@ private fun StepConnector(active: Boolean) {
 private fun DoneBody(
     api: WorkbenchApi,
     template: TemplateDetail,
+    run: RunInfo?,
     images: List<ImageRef>,
     promptText: String,
     elapsedSec: Long,
     onOpenGallery: () -> Unit,
 ) {
     val columns = if (images.size > 4) 4 else 2
+    val negativePrompt = run?.params?.let { params ->
+        template.params.firstOrNull { spec ->
+            spec.type == "text" && (
+                spec.key.contains("negative", true) ||
+                    spec.label.contains("负面") ||
+                    spec.label.contains("反向")
+                )
+        }?.let { spec -> params[spec.key]?.toString().orEmpty() }.orEmpty()
+    }.orEmpty()
+    val galleryRun = remember(run, template.id, template.name, images, promptText, negativePrompt) {
+        GalleryRun(
+            id = run?.id.orEmpty(),
+            templateId = run?.templateId?.takeIf { it.isNotBlank() } ?: template.id,
+            templateName = run?.templateName?.takeIf { it.isNotBlank() } ?: template.name,
+            createdAt = run?.createdAt ?: 0.0,
+            images = images,
+            prompt = promptText,
+            negative = negativePrompt,
+            params = run?.params.orEmpty(),
+        )
+    }
+    val viewerItems = remember(galleryRun) { images.map { GalleryItem(it, galleryRun) } }
+    var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     Column(
         Modifier
             .fillMaxSize()
@@ -1766,7 +1793,9 @@ private fun DoneBody(
                                     .aspectRatio(1f)
                                     .clip(RoundedCornerShape(if (columns > 2) 15.dp else 20.dp))
                                     .background(GlassColors.Surface3)
-                                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenGallery),
+                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                        viewerItem = viewerItems.getOrNull(index) ?: GalleryItem(image, galleryRun)
+                                    },
                             ) {
                                 AuthedImage(
                                     api = api,
@@ -1804,6 +1833,19 @@ private fun DoneBody(
             Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
             ResultInfoRow("完成通知", "已发送")
         }
+    }
+    viewerItem?.let { item ->
+        GalleryViewer(
+            api = api,
+            items = viewerItems,
+            startIndex = viewerItems.indexOfFirst { favKey(it.image) == favKey(item.image) }.coerceAtLeast(0),
+            favorites = favorites,
+            onFavorites = { updated ->
+                favorites = updated
+                WorkbenchStore.saveGallery(WorkbenchStore.gallery.orEmpty(), updated)
+            },
+            onClose = { viewerItem = null },
+        )
     }
 }
 

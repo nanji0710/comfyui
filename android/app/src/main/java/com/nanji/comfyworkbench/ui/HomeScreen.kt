@@ -111,6 +111,7 @@ internal fun HomeScreen(
     var prompts by remember { mutableStateOf(WorkbenchStore.prompts) }
     var gallery by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
+    var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
     val monitorState by RunMonitor.state.collectAsState()
     val queueRuns = monitorState?.runs ?: WorkbenchStore.queue
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -294,11 +295,11 @@ internal fun HomeScreen(
 
     val galleryItems = remember(gallery) {
         val seen = HashSet<String>()
-        gallery.orEmpty().flatMap { run -> run.images.map { image -> image to run } }
-            .filter { seen.add(favKey(it.first)) }
+        gallery.orEmpty().flatMap { run -> run.images.map { image -> GalleryItem(image, run) } }
+            .filter { seen.add(favKey(it.image)) }
     }
     val favCount = remember(galleryItems, favorites) {
-        galleryItems.count { favKey(it.first) in favorites }
+        galleryItems.count { favKey(it.image) in favorites }
     }
     val recent = remember(galleryItems) { galleryItems.take(8) }
 
@@ -487,8 +488,8 @@ internal fun HomeScreen(
                                 .padding(start = 16.dp, end = 16.dp, bottom = 4.dp),
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
-                            recent.forEach { (image, run) ->
-                                RecentTile(api, image, run, onClick = onOpenGallery)
+                            recent.forEach { item ->
+                                RecentTile(api, item.image, item.run, onClick = { viewerItem = item })
                             }
                         }
                     }
@@ -496,6 +497,19 @@ internal fun HomeScreen(
                 }
             }
         }
+    }
+    viewerItem?.let { item ->
+        GalleryViewer(
+            api = api,
+            items = galleryItems,
+            startIndex = galleryItems.indexOfFirst { favKey(it.image) == favKey(item.image) }.coerceAtLeast(0),
+            favorites = favorites,
+            onFavorites = { updated ->
+                favorites = updated
+                WorkbenchStore.saveGallery(gallery.orEmpty(), updated)
+            },
+            onClose = { viewerItem = null },
+        )
     }
 }
 
