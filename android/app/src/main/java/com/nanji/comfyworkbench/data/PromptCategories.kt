@@ -15,17 +15,11 @@ object PromptCategories {
         "other" to "其他",
     )
 
-    const val FULL_KEY = "full"
-    const val FULL_LABEL = "完整"
-
     val labels: Map<String, String> = positive.toMap()
     val drawOrder: List<String> = positive.map { it.first }
 
-    fun label(key: String): String = when (key) {
-        FULL_KEY -> FULL_LABEL
-        else -> labels[key].orEmpty()
-    }
+    fun label(key: String): String = labels[key].orEmpty()
 
     fun isDrawablePart(item: PromptItem): Boolean =
-        !item.isNegative && item.parentId.isNotBlank() && item.category in labels
+        !item.isNegative && item.category in labels
 }

@@ -67,17 +67,16 @@ import kotlinx.coroutines.launch
  *  - 管理员能改 / 删全部，也能把某条设成 shared；
  *  - 普通账号只能改 / 删自己建的 —— 共享条目必然是管理员设的，所以在客户端按
  *    「shared 的不能改」判断就够了，不用额外拿账号 id。
- *  - 正向提示词保存时自动拆出分类片段（parent_id 指向原提示词）；反向提示词不分类。
+ *  - 正向提示词只保存自动拆分的分类片段，不再保存完整原文；反向提示词不分类。
  */
 
 private fun matchesPromptCategory(item: PromptItem, category: String): Boolean = when (category) {
     "", "all" -> true
-    PromptCategories.FULL_KEY -> !item.isNegative && !item.isFragment
-    else -> !item.isNegative && item.isFragment && item.category == category
+    else -> !item.isNegative && item.category == category
 }
 
 private val promptCategoryOptions: List<Pair<String, String>> =
-    listOf("all" to "全部", PromptCategories.FULL_KEY to PromptCategories.FULL_LABEL) + PromptCategories.positive
+    listOf("all" to "全部") + PromptCategories.positive
 
 /* ───────────────────────── 模板表单：输入框 + 词库入口 ───────────────────────── */
 
@@ -487,8 +486,7 @@ private fun PromptPickRow(
                 modifier = Modifier.weight(1f),
             )
             if (!item.isNegative) {
-                val tag = if (item.isFragment) item.categoryTitle.ifBlank { "其他" } else PromptCategories.FULL_LABEL
-                IosPill(tag, Color(0xFF5149D2), GlassColors.PurpleSoft)
+                IosPill(item.categoryTitle.ifBlank { "其他" }, Color(0xFF5149D2), GlassColors.PurpleSoft)
             }
             if (item.shared) {
                 IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
@@ -575,12 +573,12 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
     val positives = filtered.filter { !it.isNegative }
     val negatives = filtered.filter { it.isNegative }
-    val fullPositives = positives.filter { !it.isFragment }
-    val positiveParts = positives.filter { it.isFragment }
     val partsByCategory = PromptCategories.positive.mapNotNull { (key, label) ->
-        val items = positiveParts.filter { it.category == key }
+        val items = positives.filter { it.category == key }
         if (items.isEmpty()) null else Triple(key, label, items)
     }
+    val categorizedIds = partsByCategory.flatMap { it.third }.map { it.id }.toSet()
+    val uncategorizedPositives = positives.filter { it.id !in categorizedIds }
     val canManage: (PromptItem) -> Boolean = { item -> isAdmin || !item.shared }
 
     fun copyPrompt(text: String) {
@@ -612,8 +610,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         ) {
             item(key = "prompt-hero") {
                 PromptHero(
-                    positiveFull = library.count { !it.isNegative && !it.isFragment },
-                    positiveParts = library.count { !it.isNegative && it.isFragment },
+                    positives = library.count { !it.isNegative },
                     negatives = library.count { it.isNegative },
                     onNew = { creating = true },
                 )
@@ -704,11 +701,11 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         )
                     }
                 }
-                if (fullPositives.isNotEmpty()) {
-                    item(key = "group-positive-full") {
-                        PromptGroupTitle("完整正向提示词 · ${fullPositives.size}")
+                if (uncategorizedPositives.isNotEmpty()) {
+                    item(key = "group-positive-uncategorized") {
+                        PromptGroupTitle("正向提示词 · ${uncategorizedPositives.size}")
                     }
-                    items(fullPositives, key = { "full-${it.id}" }) { item ->
+                    items(uncategorizedPositives, key = { "uncat-${it.id}" }) { item ->
                         PromptCard(
                             item = item,
                             canManage = canManage(item),
@@ -762,14 +759,9 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     deleting?.let { item ->
-        val deleteMessage = if (!item.isNegative && !item.isFragment) {
-            "删除后不可恢复，并会同时删除由它自动拆出的分类片段。"
-        } else {
-            "删除后不可恢复。"
-        }
         GlassDialog(
             title = "删除这条提示词？",
-            message = deleteMessage,
+            message = "删除后不可恢复。",
             confirmLabel = "删除",
             danger = true,
             onConfirm = {
@@ -799,8 +791,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
 
 @Composable
 private fun PromptHero(
-    positiveFull: Int,
-    positiveParts: Int,
+    positives: Int,
     negatives: Int,
     onNew: () -> Unit,
 ) {
@@ -834,7 +825,7 @@ private fun PromptHero(
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                "完整 $positiveFull · 分类片段 $positiveParts · 反向 $negatives",
+                "$positives 条正向分类片段 · $negatives 条反向提示词",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = Color.White.copy(alpha = 0.72f),
                 maxLines = 1,
@@ -952,14 +943,12 @@ private fun PromptCard(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (item.isNegative) {
                     IosPill("反向", GlassColors.BlueDeep, GlassColors.BlueSoft)
-                } else if (item.isFragment) {
+                } else {
                     IosPill(
-                        item.categoryTitle.ifBlank { "其他" },
+                        item.categoryTitle.ifBlank { "正向片段" },
                         Color(0xFF5149D2),
                         GlassColors.PurpleSoft,
                     )
-                } else {
-                    IosPill("正向 · 完整", Color(0xFF167C3B), GlassColors.GreenSoft)
                 }
                 if (item.shared) {
                     IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
@@ -1040,7 +1029,7 @@ private fun PromptEditDialog(
     }
     var shared by remember(initial?.id) { mutableStateOf(initial?.shared == true) }
     var localError by remember { mutableStateOf<String?>(null) }
-    val isAutoPart = initial?.isFragment == true
+    val isPositivePrompt = initial != null && !initial.isNegative
 
     GlassDialogSurface(onDismiss = onDismiss) {
         Text(
@@ -1068,7 +1057,7 @@ private fun PromptEditDialog(
             singleLine = true,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        if (!isAutoPart) {
+        if (!isPositivePrompt) {
             Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1089,16 +1078,16 @@ private fun PromptEditDialog(
                 )
             }
         }
-        if (isAutoPart) {
+        if (isPositivePrompt) {
             Spacer(Modifier.height(8.dp))
             Text(
-                "自动分类片段，修改正文只影响当前片段。",
+                "正向提示词只保存分类片段，修改正文后会重新分类。",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = GlassColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        if (isAdmin && !isAutoPart) {
+        if (isAdmin) {
             Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1140,7 +1129,7 @@ private fun PromptEditDialog(
                     if (body.isBlank()) {
                         localError = "正文不能为空"
                     } else {
-                        onSave(body, label.trim(), kind, if (isAdmin && !isAutoPart) shared else null)
+                        onSave(body, label.trim(), kind, if (isAdmin) shared else null)
                     }
                 },
                 filled = true,

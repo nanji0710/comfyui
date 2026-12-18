@@ -137,10 +137,10 @@ data class PromptItem(
     val shared: Boolean = false,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
-    /** 正向提示词分类 key（character / clothing / ...）；原始完整正向为 full，反向为空。 */
+    /** 正向提示词分类 key（character / clothing / ...）；反向提示词为空。 */
     val category: String = "",
     val categoryLabel: String = "",
-    /** 自动拆分出的分类片段会指向来源正向提示词 id；原始完整提示词为空。 */
+    /** 兼容旧接口保留的字段；现在正向提示词只保存分类片段，不再保留完整原文。 */
     val parentId: String = "",
 ) {
     val title: String
@@ -150,8 +150,9 @@ data class PromptItem(
     val isNegative: Boolean
         get() = kind.equals("negative", ignoreCase = true)
 
+    /** 正向提示词都会按分类拆成片段；没有有效分类的正向旧数据视为未分类片段。 */
     val isFragment: Boolean
-        get() = parentId.isNotBlank()
+        get() = !isNegative
 
     val categoryTitle: String
         get() = categoryLabel.ifBlank { PromptCategories.label(category) }
