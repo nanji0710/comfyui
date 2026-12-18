@@ -1,6 +1,7 @@
 package com.nanji.comfyworkbench
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -10,7 +11,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
+import com.nanji.comfyworkbench.data.NotificationNav
 import com.nanji.comfyworkbench.data.Notifications
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -59,12 +62,37 @@ class MainActivity : ComponentActivity() {
         val settings = Settings(applicationContext)
         // 先把上次的模板/图库/队列从磁盘装回内存：冷启动第一帧就有内容，再后台刷新
         WorkbenchStore.load(applicationContext, settings.cacheKey())
+        RunMonitor.init(applicationContext, settings)
+        consumeRunIntent(intent)
         val api = WorkbenchApi(settings)
         setContent {
             WorkbenchTheme {
                 AppRoot(api, settings)
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        RunMonitor.setAppForeground(true)
+    }
+
+    override fun onStop() {
+        RunMonitor.setAppForeground(false)
+        super.onStop()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeRunIntent(intent)
+    }
+
+    /** 取出通知/灵动岛带来的 run_id 并清掉 extra，避免 Activity 重建时重复跳转。 */
+    private fun consumeRunIntent(intent: Intent?) {
+        val runId = intent?.getStringExtra("run_id") ?: return
+        intent.removeExtra("run_id")
+        NotificationNav.openRun(runId)
     }
 
     override fun onResume() {

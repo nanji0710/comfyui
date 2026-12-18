@@ -4,10 +4,12 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Handler
+import android.os.PowerManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
@@ -33,12 +35,56 @@ class GenerationIslandService : Service() {
     @Volatile
     private var stopping = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
         GenerationIsland.ensureChannel(applicationContext)
+    }
+
+    private fun acquireLocks() {
+        runCatching {
+            if (wakeLock?.isHeld != true) {
+                val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = pm?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "ComfyWorkbench:Island",
+                )?.apply {
+                    setReferenceCounted(false)
+                    // 兜底最多持有 6 小时；正常任务结束会主动释放。
+                    acquire(6 * 60 * 60 * 1000L)
+                }
+            }
+        }
+        runCatching {
+            if (wifiLock?.isHeld != true) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm?.createWifiLock(mode, "ComfyWorkbench:Island")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            }
+        }
+    }
+
+    private fun releaseLocks() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        }
+        wakeLock = null
+        runCatching {
+            if (wifiLock?.isHeld == true) wifiLock?.release()
+        }
+        wifiLock = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -65,15 +111,25 @@ class GenerationIslandService : Service() {
             Log.w(TAG, "startForeground failed: ${t.javaClass.simpleName}")
             return START_NOT_STICKY
         }
+        acquireLocks()
         if (job?.isActive != true) {
             job = scope.launch { monitor() }
         }
         return START_NOT_STICKY
     }
 
+    override fun onTimeout(startId: Int) {
+        requestStop()
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        requestStop()
+    }
+
     override fun onDestroy() {
         job?.cancel()
         scope.cancel()
+        releaseLocks()
         GenerationIsland.finish(applicationContext)
         super.onDestroy()
     }
@@ -81,82 +137,105 @@ class GenerationIslandService : Service() {
     private suspend fun monitor() {
         val ctx = applicationContext
         val settings = Settings(ctx)
-        val api = WorkbenchApi(settings)
-        var lastActive: Map<String, QueueRun> = emptyMap()
-        var failures = 0
-        while (currentCoroutineContext().isActive && !stopping) {
-            if (settings.sessionToken.isBlank()) {
-                requestStop()
-                return
-            }
-            if (Endpoints.activeBase(settings).isBlank() &&
-                System.currentTimeMillis() - Endpoints.lastResolvedAt > 10_000
-            ) {
-                runCatching { Endpoints.resolve(ctx, settings) }
-            }
-            val result = runCatching { api.runs(20) }
-            if (result.isFailure) {
-                val error = result.exceptionOrNull()
-                if ((error as? ApiException)?.code == 401) {
+        RunMonitor.init(ctx, settings)
+        val startedAt = System.currentTimeMillis()
+        var lastActive: Map<String, QueueRun> =
+            WorkbenchStore.queue.orEmpty().filter { it.isActive }.associateBy { it.id }
+        RunMonitor.setServiceActive(true)
+        RunMonitor.ensurePolling()
+        try {
+            while (currentCoroutineContext().isActive && !stopping) {
+                if (settings.sessionToken.isBlank()) {
                     requestStop()
                     return
                 }
-                failures += 1
-                if (failures >= 8) {
+                val snapshot = RunMonitor.state.value
+                if (snapshot?.sessionExpired == true) {
                     requestStop()
                     return
                 }
-                delay(1500)
-                continue
-            }
-            failures = 0
-            val runs = result.getOrThrow()
-            // 上一轮还在跑、这一轮已经结束的任务：补发一次完成/失败通知（页面轮询也会发，已去重）。
-            for ((id, _) in lastActive) {
-                val now = runs.firstOrNull { it.id == id } ?: continue
-                if (!now.isActive && now.status in FINISHED_STATUSES) {
-                    val elapsedMs = ((now.duration ?: 0.0) * 1000).toLong().coerceAtLeast(0)
-                    Notifications.notifyRunFinished(
-                        context = ctx,
-                        templateName = now.templateName,
-                        runId = now.id,
-                        status = now.status,
-                        imageCount = now.imageCount,
-                        elapsedMs = elapsedMs,
-                        error = now.error,
-                    )
-                }
-            }
-            val active = runs.filter { it.isActive }
-            val finishedNow = lastActive.keys
-                .mapNotNull { id -> runs.firstOrNull { it.id == id } }
-                .filter { !it.isActive && it.status in FINISHED_STATUSES }
-            lastActive = active.associateBy { it.id }
-            if (active.isEmpty()) {
-                // 生成刚结束时先短暂显示完成态，避免系统/页面在收尾间隙把岛切成「排队中」。
-                val finished = finishedNow.firstOrNull()
-                if (finished != null) {
-                    GenerationIsland.publish(ctx, completionState(finished))
-                    delay(2200)
-                    // 展示完成态的间隙里可能又提交了新任务：有活跃任务就继续监控，不撤岛。
-                    val after = runCatching { api.runs(20) }.getOrNull()
-                    val activeAfter = after.orEmpty().filter { it.isActive }
-                    if (activeAfter.isNotEmpty()) {
-                        lastActive = activeAfter.associateBy { it.id }
-                        GenerationIsland.publish(ctx, stateFor(activeAfter))
-                        delay(1500)
-                        continue
+                if (snapshot != null) {
+                    val fresh = snapshot.updatedAt >= startedAt
+                    val runs = snapshot.runs
+                    val finishedNow = mutableListOf<QueueRun>()
+                    for ((id, _) in lastActive) {
+                        val now = runs.firstOrNull { it.id == id } ?: continue
+                        if (!now.isActive && now.status in FINISHED_STATUSES) {
+                            finishedNow.add(now)
+                            val elapsedMs = ((now.duration ?: 0.0) * 1000).toLong().coerceAtLeast(0)
+                            Notifications.notifyRunFinished(
+                                context = ctx,
+                                templateName = now.templateName,
+                                runId = now.id,
+                                status = now.status,
+                                imageCount = now.imageCount,
+                                elapsedMs = elapsedMs,
+                                error = now.error,
+                            )
+                        }
+                    }
+                    val active = runs.filter { it.isActive }
+                    val anchor = maxOf(startedAt, snapshot.lastSuccessAt)
+                    if (snapshot.reconnecting && System.currentTimeMillis() - anchor > 120_000) {
+                        requestStop()
+                        return
+                    }
+                    if (active.isNotEmpty()) {
+                        lastActive = active.associateBy { it.id }
+                        GenerationIsland.publish(
+                            ctx,
+                            stateFor(active, reconnecting = snapshot.reconnecting),
+                        )
+                    } else if (snapshot.reconnecting) {
+                        if (lastActive.isNotEmpty()) {
+                            GenerationIsland.publish(
+                                ctx,
+                                stateFor(lastActive.values.toList(), reconnecting = true),
+                            )
+                        }
+                    } else if (fresh) {
+                        if (lastActive.isNotEmpty()) {
+                            // 生成刚结束时先短暂显示完成态，避免收尾间隙把岛切成「排队中」。
+                            finishedNow.firstOrNull()?.let { finished ->
+                                GenerationIsland.publish(ctx, completionState(finished))
+                            }
+                            lastActive = emptyMap()
+                            delay(2200)
+                            val after = RunMonitor.refreshNow()
+                            val activeAfter = after.orEmpty().filter { it.isActive }
+                            if (activeAfter.isNotEmpty()) {
+                                lastActive = activeAfter.associateBy { it.id }
+                                GenerationIsland.publish(ctx, stateFor(activeAfter))
+                                delay(500)
+                                continue
+                            }
+                        }
+                        requestStop()
+                        return
+                    } else if (lastActive.isNotEmpty()) {
+                        // 服务刚启动、共享快照还来自本地缓存：先展示缓存状态，等待 RunMonitor 拉取新状态。
+                        GenerationIsland.publish(ctx, stateFor(lastActive.values.toList()))
                     }
                 }
-                requestStop()
-                return
+                delay(1000)
             }
-            GenerationIsland.publish(ctx, stateFor(active))
-            delay(1500)
+        } finally {
+            RunMonitor.setServiceActive(false)
         }
     }
 
-    private fun stateFor(active: List<QueueRun>): GenerationIsland.State {
+    private fun effectiveProgress(run: QueueRun): Int {
+        if (run.progress in 0..100) return run.progress
+        val total = run.totalCount.coerceAtLeast(1)
+        val remaining = run.remainingCount.coerceIn(0, total)
+        val done = (total - remaining).coerceIn(0, total)
+        return done * 100 / total
+    }
+
+    private fun stateFor(
+        active: List<QueueRun>,
+        reconnecting: Boolean = false,
+    ): GenerationIsland.State {
         val anyExecuting = active.any { it.isActuallyGenerating }
         val primary = active.firstOrNull { it.isActuallyGenerating }
             ?: active.firstOrNull { it.status == "running" }
@@ -164,33 +243,50 @@ class GenerationIslandService : Service() {
         val total = primary.totalCount.coerceAtLeast(1)
         val remaining = primary.remainingCount.coerceIn(0, total)
         val done = (total - remaining).coerceIn(0, total)
-        val progress = if (total > 0) done * 100 / total else 0
+        val primaryReal = primary.progress.takeIf { it in 0..100 }
+        val primaryFallback = done * 100 / total
+        val totalRemaining = active.sumOf { it.remainingCount }
+        val multi = active.size > 1
+        val anyRealProgress = active.any { it.progress in 0..100 }
+        val weightSum = active.sumOf { it.totalCount.coerceAtLeast(1) }.coerceAtLeast(1)
+        val aggregate = active.sumOf { effectiveProgress(it) * it.totalCount.coerceAtLeast(1) } / weightSum
+        val progress = if (multi) aggregate else (primaryReal ?: primaryFallback)
+        val hasProgress = if (multi) anyRealProgress else primaryReal != null
         // status=running 但 executing=false 且没有其他任务在跑，通常是 ComfyUI 已出图、
         // workbench 还在收尾写 history 的 1~2 秒间隙：不能误报成「排队中」。
         val busy = primary.isActuallyGenerating || (primary.status == "running" && !anyExecuting)
+        val anyBusy = busy || anyExecuting
         val elapsed = (System.currentTimeMillis() / 1000.0 - primary.createdAt).coerceAtLeast(0.0).toLong()
-        val totalRemaining = active.sumOf { it.remainingCount }
-        val detail = when {
-            active.size > 1 -> {
-                val verb = if (anyExecuting) "正在生成" else "排队中"
-                "$verb · ${active.size} 个任务 · 剩余 $totalRemaining 张"
+        val detail = (when {
+            multi && anyBusy -> {
+                val pct = if (hasProgress) " · 总进度 $progress%" else ""
+                "${active.size} 个任务 · 剩余 $totalRemaining 张$pct"
             }
+            multi -> "排队中 · ${active.size} 个任务 · 共 $totalRemaining 张"
             busy && remaining == 0 -> "生成完成，正在保存结果…"
-            busy && total > 1 -> "正在生成 · 已完成 $done/$total · 剩余 $remaining 张 · 已用 ${formatElapsed(elapsed)}"
+            busy && hasProgress -> "正在生成 · 已完成 $done/$total · $progress% · 已用 ${formatElapsed(elapsed)}"
+            busy && total > 1 -> "正在生成 · 已完成 $done/$total · 已用 ${formatElapsed(elapsed)}"
             busy -> "正在生成 · 已用 ${formatElapsed(elapsed)}"
             else -> "排队中 · 共 $total 张"
+        }) + if (reconnecting) " · 网络较慢，重连中…" else ""
+        val indeterminate = if (multi) {
+            anyBusy && !hasProgress
+        } else {
+            busy && primaryReal == null && total <= 1 && remaining > 0
         }
-        val indeterminate = busy && total <= 1 && remaining > 0
         val shortText = when {
+            multi && anyBusy -> if (hasProgress) "${active.size}个 $progress%" else "${active.size}个任务"
+            multi -> "排队 ${active.size}个"
             busy && remaining == 0 -> "即将完成"
-            indeterminate -> "生成中"
-            active.size > 1 -> "${active.size}个任务"
-            busy -> "$done/$total"
+            busy && hasProgress -> "$progress%"
+            busy && total > 1 -> "$done/$total"
+            busy -> "生成中"
             else -> "排队中"
         }
+        val title = primary.templateName.ifBlank { "像素光束" }
         return GenerationIsland.State(
             runId = primary.id,
-            title = primary.templateName.ifBlank { "像素光束" },
+            title = if (multi) "$title +${active.size - 1}" else title,
             detail = detail,
             shortText = shortText,
             progress = progress,
@@ -243,6 +339,7 @@ class GenerationIslandService : Service() {
         stopping = true
         job?.cancel()
         mainHandler.post {
+            releaseLocks()
             GenerationIsland.finish(applicationContext)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -257,6 +354,7 @@ class GenerationIslandService : Service() {
     private fun finishAndStop() {
         stopping = true
         job?.cancel()
+        releaseLocks()
         GenerationIsland.finish(applicationContext)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             stopForeground(STOP_FOREGROUND_REMOVE)

@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <!-- Android 16 部分版本把提升常驻通知作为单独权限；旧系统会忽略未知权限 -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
+    <!-- 灵动岛前台服务在锁屏/后台时保持 CPU 与 Wi-Fi 活跃，避免进度冻结或延迟飙升 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- 应用内检查更新：下载 GitHub Release 的 APK 后拉起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 

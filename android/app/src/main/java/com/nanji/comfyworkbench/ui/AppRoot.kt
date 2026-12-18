@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,6 +71,8 @@ import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.InstallOutcome
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.Me
+import com.nanji.comfyworkbench.data.NotificationNav
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.TemplateDetail
@@ -323,6 +326,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 
     fun dropSession(message: String) {
         GenerationIslandService.stop(context)
+        RunMonitor.reset()
         settings.sessionToken = ""
         WorkbenchStore.clear()
         accountRole = ""
@@ -357,7 +361,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
             if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
                 if (epoch == WorkbenchStore.epoch) {
-                    dropSession("该账号已在其他设备登录或被停用，请重新登录")
+                    dropSession("登录已过期，或已在其他设备登录/被停用，请重新登录")
                 }
                 return@LaunchedEffect
             }
@@ -397,12 +401,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 if (epoch == WorkbenchStore.epoch) WorkbenchStore.saveGallery(it, null)
             }
         }
-        scope.launch {
-            val epoch = WorkbenchStore.epoch
-            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) WorkbenchStore.saveQueue(it)
-            }
-        }
+        scope.launch { runCatching { RunMonitor.refreshNow(minIntervalMs = 800L) } }
         scope.launch {
             val epoch = WorkbenchStore.epoch
             runCatching { api.prompts() }.onSuccess {
@@ -461,12 +460,42 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         )
     }
 
+    val navRunId by NotificationNav.runId.collectAsState()
+    LaunchedEffect(navRunId, pairGate, routeResolved) {
+        if (pairGate || !routeResolved || navRunId.isNullOrBlank()) return@LaunchedEffect
+        val target = navRunId.orEmpty()
+        NotificationNav.consume()
+        val info = runCatching { api.run(target) }.getOrNull()
+        if (info != null) {
+            val active = info.status == "queued" || info.status == "running"
+            if (active && info.templateId.isNotBlank()) {
+                val started = if (info.createdAt > 0) (info.createdAt * 1000).toLong() else System.currentTimeMillis()
+                WorkbenchStore.saveActiveRun(info.id, info.templateId, started, "")
+                val templateDetail = WorkbenchStore.detail(info.templateId)
+                    ?: runCatching { api.template(info.templateId) }.getOrNull()
+                if (templateDetail != null) {
+                    WorkbenchStore.saveDetail(templateDetail)
+                    detail = templateDetail
+                    tab = Tab.Create
+                    subStack = emptyList()
+                    return@LaunchedEffect
+                }
+            }
+            resetNavigation()
+            tab = if (info.status == "done") Tab.Gallery else Tab.Tasks
+        } else {
+            resetNavigation()
+            tab = Tab.Tasks
+        }
+    }
+
     if (pairGate) {
         LoginScreen(api, settings, booting) { loginRole ->
             pairGate = false
             booting = null
             baseUrl = settings.baseUrl
             resetNavigation()
+            RunMonitor.reset()
             WorkbenchStore.clear()
             WorkbenchStore.setServer(settings.cacheKey())
             accountRole = loginRole.ifBlank {
@@ -491,6 +520,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 // 从系统设置打开「实时通知/灵动胶囊」开关回来后，正在跑的任务要立刻补启动岛服务。
                 if (!pairGate &&
                     (WorkbenchStore.activeRuns.isNotEmpty() ||
+                        RunMonitor.state.value?.runs?.any { it.isActive } == true ||
                         WorkbenchStore.queue?.any { it.isActive } == true)
                 ) {
                     GenerationIslandService.ensureStarted(context)
@@ -605,6 +635,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     updateAvailableVersion = (updateState as? UpdateUiState.Available)?.info?.versionName,
                     onSwitchAccount = { name ->
                         GenerationIslandService.stop(context)
+                        RunMonitor.reset()
                         val token = settings.tokenFor(name)
                         subStack = emptyList()
                         if (token.isNullOrBlank()) {
@@ -636,11 +667,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     },
                     onAddAccount = {
                         GenerationIslandService.stop(context)
+                        RunMonitor.reset()
                         resetNavigation()
                         pairGate = true
                     },
                     onLogout = {
                         GenerationIslandService.stop(context)
+                        RunMonitor.reset()
                         val session = settings.sessionToken
                         scope.launch { api.logout(session) }
                         settings.forgetAccount(settings.savedUsername)
@@ -704,6 +737,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             // 主/备用/局域网地址变化时 Settings 已清空旧凭据与证书 pin：
                             // 丢掉旧账号缓存，回到登录页重新验证服务器身份。
                             GenerationIslandService.stop(context)
+                            RunMonitor.reset()
                             baseUrl = settings.baseUrl
                             WorkbenchStore.clear()
                             WorkbenchStore.setServer(settings.cacheKey())

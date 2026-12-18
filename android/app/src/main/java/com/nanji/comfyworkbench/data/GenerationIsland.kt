@@ -292,11 +292,22 @@ object GenerationIsland {
         indeterminate: Boolean,
         shortText: String,
     ) {
+        // 系统/厂商渲染进度条时只接受 ProgressStyle 的分段与颜色；用多段蓝紫渐变并随时间平移，
+        // 形成类似「波浪起伏」的流动色带，而不是单色一条来回闪。
+        val phase = ((System.currentTimeMillis() / 1000L) % WAVE_COLORS.size).toInt()
         val style = Notification.ProgressStyle()
-            .addProgressSegment(Notification.ProgressStyle.Segment(100))
-            .setProgress(progress)
-            .setProgressIndeterminate(indeterminate)
-            .setStyledByProgress(true)
+        repeat(20) { index ->
+            val color = WAVE_COLORS[(index + phase) % WAVE_COLORS.size]
+            style.addProgressSegment(Notification.ProgressStyle.Segment(5).setColor(color))
+        }
+        if (indeterminate) {
+            // 不确定进度：系统负责滚动动画，用固定波浪色带显示所有分段。
+            style.setStyledByProgress(false).setProgressIndeterminate(true)
+        } else {
+            style.setProgress(progress)
+                .setProgressIndeterminate(false)
+                .setStyledByProgress(true)
+        }
         builder.setStyle(style)
         builder.setShortCriticalText(shortText)
         builder.addExtras(Bundle().apply { putString("android.shortCriticalText", shortText) })
@@ -307,6 +318,16 @@ object GenerationIsland {
                 .invoke(builder, true)
         }
     }
+
+    /** 蓝→靛→紫的柔和波浪色带（循环使用）。 */
+    private val WAVE_COLORS = intArrayOf(
+        0xFF56CCF2.toInt(),
+        0xFF4A9DFF.toInt(),
+        0xFF5B6CFF.toInt(),
+        0xFF8B6CFF.toInt(),
+        0xFF5B6CFF.toInt(),
+        0xFF4A9DFF.toInt(),
+    )
 
     private fun isXiaomi(): Boolean {
         val brand = (Build.BRAND + " " + Build.MANUFACTURER).lowercase(Locale.ROOT)
@@ -548,13 +569,13 @@ object GenerationIsland {
                         put("milestone", JSONObject().put("code", 10).put("text", "running"))
                         put(
                             "capsule",
-                            JSONObject().put("leftText", title).put("rightText", "${state.shortText} $progress%"),
+                            JSONObject().put("leftText", title).put("rightText", state.shortText),
                         )
                         put(
                             "primary",
                             JSONObject()
                                 .put("title", title)
-                                .put("content", "$content · $progress%")
+                                .put("content", content)
                                 .put("clickAction", "comfyworkbench://task"),
                         )
                         put(

@@ -47,6 +47,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -78,7 +79,9 @@ import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.PromptCategories
 import com.nanji.comfyworkbench.data.PromptItem
+import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RunInfo
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -137,6 +140,25 @@ internal fun TemplateFormScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val listState = rememberLazyListState()
+
+    // 生成中状态/进度全部来自共享 RunMonitor；只在终态时拉一次完整详情拿结果图/错误信息。
+    var liveRun by remember(template.id) { mutableStateOf<QueueRun?>(null) }
+    val liveRunId = currentRunId ?: restored?.runId
+    LaunchedEffect(liveRunId) {
+        val id = liveRunId
+        if (id.isNullOrBlank()) {
+            liveRun = null
+            return@LaunchedEffect
+        }
+        RunMonitor.state.collect { snapshot ->
+            val next = snapshot?.runs?.firstOrNull { it.id == id }
+            if (liveRun != next) liveRun = next
+        }
+    }
+    DisposableEffect(Unit) {
+        RunMonitor.watch("template")
+        onDispose { RunMonitor.unwatch("template") }
+    }
 
     fun isNegative(spec: ParamSpec): Boolean =
         spec.key.contains("negative", true) || spec.label.contains("负面") || spec.label.contains("反向")
@@ -268,63 +290,136 @@ internal fun TemplateFormScreen(
         }
     }
 
+    fun timeoutRun(id: String, started: Long) {
+        error = "生成超时（已超过 30 分钟），请到「任务」查看结果"
+        WorkbenchStore.clearActiveRun(template.id)
+        Notifications.notifyRunFinished(
+            context = context,
+            templateName = template.name,
+            runId = id,
+            status = "error",
+            imageCount = 0,
+            elapsedMs = System.currentTimeMillis() - started,
+            error = "轮询超时（30 分钟）",
+        )
+    }
+
+    fun finishTerminalRun(id: String, started: Long, info: RunInfo) {
+        run = info
+        hydratePromptValues(info.params)
+        WorkbenchStore.clearActiveRun(template.id)
+        if (info.status == "done" || info.status == "error") {
+            Notifications.notifyRunFinished(
+                context = context,
+                templateName = template.name,
+                runId = id,
+                status = info.status,
+                imageCount = info.items.flatMap { it.images }.distinctBy { favKey(it) }.size,
+                elapsedMs = System.currentTimeMillis() - started,
+                error = info.items.firstOrNull { !it.error.isNullOrBlank() }?.error,
+            )
+        }
+    }
+
     val pollRun: suspend (String, Long) -> Unit = poll@{ id, started ->
         GenerationIslandService.ensureStarted(context)
-        var failures = 0
         val deadline = started + MAX_POLL_MS
+        // 共享快照里还没有这条新任务时，先让它拉一次；之后状态/进度都读 RunMonitor。
+        if (RunMonitor.state.value?.runs?.none { it.id == id } == true) {
+            runCatching { RunMonitor.refreshNow() }
+        }
+        var fallbackFailures = 0
         while (true) {
             if (System.currentTimeMillis() >= deadline) {
-                error = "生成超时（已超过 30 分钟），请到「任务」查看结果"
-                WorkbenchStore.clearActiveRun(template.id)
-                Notifications.notifyRunFinished(
-                    context, template.name, id, "error", 0,
-                    System.currentTimeMillis() - started, "轮询超时（30 分钟）",
-                )
+                timeoutRun(id, started)
                 return@poll
             }
-            val info = try {
-                api.run(id)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // 任务记录已经不存在（例如历史记录被清理）：别再重试 3 次，直接结束恢复并清掉残留 activeRun
-                if ((e as? ApiException)?.code == 404) {
-                    WorkbenchStore.clearActiveRun(template.id)
-                    run = null
-                    return@poll
+            val queued = RunMonitor.state.value?.runs?.firstOrNull { it.id == id }
+            if (queued == null) {
+                // 共享快照里暂时找不到（例如任务被后续 100 条挤出或共享轮询暂时失败）：低频兜底单查。
+                val probe = try {
+                    api.run(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val code = (e as? ApiException)?.code
+                    if (code == 404 || code == 403) {
+                        WorkbenchStore.clearActiveRun(template.id)
+                        run = null
+                        return@poll
+                    }
+                    fallbackFailures += 1
+                    if (fallbackFailures >= 3) {
+                        error = "连续 3 次获取生成进度失败：${e.message ?: "网络错误"}"
+                        WorkbenchStore.clearActiveRun(template.id)
+                        Notifications.notifyRunFinished(
+                            context = context,
+                            templateName = template.name,
+                            runId = id,
+                            status = "error",
+                            imageCount = 0,
+                            elapsedMs = System.currentTimeMillis() - started,
+                            error = e.message ?: "网络错误",
+                        )
+                        return@poll
+                    }
+                    delay(1500L * fallbackFailures)
+                    continue
                 }
-                failures += 1
-                if (failures >= 3) {
-                    error = "连续 3 次获取生成进度失败：${e.message ?: "网络错误"}"
-                    WorkbenchStore.clearActiveRun(template.id)
-                    Notifications.notifyRunFinished(
-                        context, template.name, id, "error", 0,
-                        System.currentTimeMillis() - started, e.message ?: "网络错误",
-                    )
-                    return@poll
+                fallbackFailures = 0
+                if (probe.status == "queued" || probe.status == "running") {
+                    run = probe
+                    hydratePromptValues(probe.params)
+                    delay(1500L)
+                    continue
                 }
-                delay(1500L * failures)
+                finishTerminalRun(id, started, probe)
+                return@poll
+            }
+            fallbackFailures = 0
+            if (queued.isActive) {
+                delay(500L)
                 continue
             }
-            failures = 0
-            run = info
-            hydratePromptValues(info.params)
-            if (info.status != "queued" && info.status != "running") {
-                WorkbenchStore.clearActiveRun(template.id)
-                if (info.status == "done" || info.status == "error") {
-                    Notifications.notifyRunFinished(
-                        context = context,
-                        templateName = template.name,
-                        runId = id,
-                        status = info.status,
-                        imageCount = info.items.flatMap { it.images }.distinctBy { favKey(it) }.size,
-                        elapsedMs = System.currentTimeMillis() - started,
-                        error = info.items.firstOrNull { !it.error.isNullOrBlank() }?.error,
-                    )
+            // RunMonitor 已确认终态：只拉一次完整详情（结果图、错误文案、参数）。
+            var info: RunInfo? = null
+            var detailFailures = 0
+            while (info == null) {
+                if (System.currentTimeMillis() >= deadline) {
+                    timeoutRun(id, started)
+                    return@poll
                 }
-                return@poll
+                try {
+                    info = api.run(id)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    val code = (e as? ApiException)?.code
+                    if (code == 404 || code == 403) {
+                        WorkbenchStore.clearActiveRun(template.id)
+                        run = null
+                        return@poll
+                    }
+                    detailFailures += 1
+                    if (detailFailures >= 3) {
+                        error = "连续 3 次获取生成进度失败：${e.message ?: "网络错误"}"
+                        WorkbenchStore.clearActiveRun(template.id)
+                        Notifications.notifyRunFinished(
+                            context = context,
+                            templateName = template.name,
+                            runId = id,
+                            status = "error",
+                            imageCount = 0,
+                            elapsedMs = System.currentTimeMillis() - started,
+                            error = e.message ?: "网络错误",
+                        )
+                        return@poll
+                    }
+                    delay(1000L * detailFailures)
+                }
             }
-            delay(1500L)
+            finishTerminalRun(id, started, info)
+            return@poll
         }
     }
 
@@ -473,6 +568,7 @@ internal fun TemplateFormScreen(
         scope.launch {
             try {
                 val cancelled = api.cancel(id)
+                runCatching { RunMonitor.refreshNow() }
                 if (cancelled) {
                     Toast.makeText(context, "已取消生成", Toast.LENGTH_SHORT).show()
                 } else {
@@ -983,6 +1079,7 @@ internal fun TemplateFormScreen(
                 api = api,
                 template = template,
                 run = run,
+                liveRun = liveRun,
                 busy = busy,
                 error = error,
                 currentRunId = currentRunId,
@@ -1262,6 +1359,7 @@ private fun GeneratingView(
     api: WorkbenchApi,
     template: TemplateDetail,
     run: RunInfo?,
+    liveRun: QueueRun?,
     busy: Boolean,
     error: String?,
     currentRunId: String?,
@@ -1276,10 +1374,21 @@ private fun GeneratingView(
     onAdjust: () -> Unit,
     onGoCreate: () -> Unit,
 ) {
-    val status = run?.status
+    val detailStatus = run?.status
+    val liveStatus = liveRun?.status
+    val detailTerminal = detailStatus != null && detailStatus != "queued" && detailStatus != "running"
+    val status = when {
+        detailTerminal -> detailStatus
+        liveStatus == "queued" || liveStatus == "running" -> liveStatus
+        liveRun != null -> detailStatus ?: "running"
+        else -> detailStatus
+    }
+    val progress = liveRun?.progress?.takeIf { it in 0..100 }
+        ?: run?.progress?.takeIf { it in 0..100 }
+        ?: -1
     val done = status == "done"
     val cancelled = status == "cancelled"
-    val failed = status == "error" || (!busy && run == null && error != null)
+    val failed = status == "error" || status == "partial" || (!busy && run == null && error != null)
     val title = if (done) "生成完成" else "生成任务"
     val images = remember(run) {
         run?.items?.flatMap { it.images }?.distinctBy { favKey(it) }.orEmpty()
@@ -1307,13 +1416,14 @@ private fun GeneratingView(
                 failed -> FailedBody(
                     message = error
                         ?: run?.items?.firstOrNull { !it.error.isNullOrBlank() }?.error
-                        ?: "未产生图片，参数已保留。",
+                        ?: if (status == "partial") "部分图片生成失败，参数已保留。" else "未产生图片，参数已保留。",
                 )
                 else -> RunningBody(
                     template = template,
                     promptText = promptText,
                     elapsedSec = elapsedSec,
-                    queued = status == "queued" || (run == null && currentRunId == null),
+                    queued = status == "queued" || (run == null && liveRun == null && currentRunId == null),
+                    progress = progress,
                     error = error,
                 )
             }
@@ -1394,6 +1504,7 @@ private fun RunningBody(
     promptText: String,
     elapsedSec: Long,
     queued: Boolean,
+    progress: Int = -1,
     error: String?,
 ) {
     Column(
@@ -1430,7 +1541,11 @@ private fun RunningBody(
                     ) {
                         Box(Modifier.size(6.dp).background(Color(0xFF8FF2BA), CircleShape))
                         Text(
-                            if (queued) "等待显卡空闲" else "模型正在生成",
+                            when {
+                                queued -> "等待显卡空闲"
+                                progress in 0..100 -> "模型正在生成 · $progress%"
+                                else -> "模型正在生成"
+                            },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             fontWeight = FontWeight.Bold,
                             color = Color.White,

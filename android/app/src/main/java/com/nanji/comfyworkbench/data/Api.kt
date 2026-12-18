@@ -58,11 +58,15 @@ data class RunItem(
 
 data class RunInfo(
     val id: String,
+    val templateId: String = "",
     val templateName: String,
     val status: String,
     val items: List<RunItem>,
     /** 提交时保存的参数（包含正/反向提示词）：从任务页重进时用来恢复提示词展示。 */
     val params: Map<String, Any?> = emptyMap(),
+    /** 服务端推送的真实进度 0~100；-1 表示暂无数据。 */
+    val progress: Int = -1,
+    val createdAt: Double = 0.0,
 )
 
 data class GalleryRun(
@@ -79,6 +83,7 @@ data class GalleryRun(
 /** 队列页一行：一次生成任务（/api/runs）。 */
 data class QueueRun(
     val id: String,
+    val templateId: String = "",
     val templateName: String,
     val status: String,
     val createdAt: Double,
@@ -93,6 +98,8 @@ data class QueueRun(
     val remaining: Int = -1,
     /** 是否真的有 prompt 在 ComfyUI 的 queue_running 中执行；旧服务端未返回时按 running 兜底。 */
     val executing: Boolean = true,
+    /** ComfyUI 实际采样步数换算的整体进度 0~100；-1 表示暂无数据。 */
+    val progress: Int = -1,
 ) {
     val isActive: Boolean
         get() = status == "queued" || status == "running"
@@ -249,6 +256,13 @@ data class RemoteInfo(
 )
 
 class ApiException(message: String, val code: Int = 0, val errorCode: String = "") : IOException(message)
+
+data class PromptSaveResult(
+    val prompt: PromptItem?,
+    val saved: Int = 0,
+    val skipped: Int = 0,
+    val duplicate: Boolean = false,
+)
 
 /**
  * 老版本缓存里没有 `random` 字段（升级前存的 TemplateDetail），
@@ -430,7 +444,10 @@ class WorkbenchApi(private val settings: Settings) {
             if (method != "GET") throw e
             for (target in Endpoints.retryBases(settings)) {
                 try {
-                    val result = readJson(openAt(target, path, method, body), epoch)
+                    val result = readJson(
+                        openAt(target, path, method, body, connectTimeoutMs, readTimeoutMs),
+                        epoch,
+                    )
                     ensureEpoch()
                     return result
                 } catch (e2: ApiException) {
@@ -574,10 +591,13 @@ class WorkbenchApi(private val settings: Settings) {
         } ?: emptyMap()
         RunInfo(
             id = json.optString("id"),
+            templateId = json.optString("template_id"),
             templateName = json.text("template_name"),
             status = json.text("status"),
             items = parsed,
             params = params,
+            progress = json.optInt("progress", -1),
+            createdAt = json.optDouble("created_at", 0.0),
         )
     }
 
@@ -608,13 +628,22 @@ class WorkbenchApi(private val settings: Settings) {
         }
     }
 
-    suspend fun runs(limit: Int = 30): List<QueueRun> = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/runs?limit=$limit")
+    suspend fun runs(
+        limit: Int = 30,
+        connectTimeoutMs: Int = 8000,
+        readTimeoutMs: Int = 20000,
+    ): List<QueueRun> = withContext(Dispatchers.IO) {
+        val json = call(
+            "/workbench/api/runs?limit=$limit",
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
         val list = json.optJSONArray("runs") ?: JSONArray()
         (0 until list.length()).map { i ->
             val run = list.getJSONObject(i)
             QueueRun(
                 id = run.optString("id"),
+                templateId = run.optString("template_id"),
                 templateName = run.optString("template_name"),
                 status = run.optString("status"),
                 createdAt = run.optDouble("created_at", 0.0),
@@ -626,6 +655,7 @@ class WorkbenchApi(private val settings: Settings) {
                 token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 remaining = run.optInt("remaining", -1),
                 executing = run.optBoolean("executing", true),
+                progress = run.optInt("progress", -1),
             )
         }
     }
@@ -651,7 +681,7 @@ class WorkbenchApi(private val settings: Settings) {
         kind: String = "positive",
         template: String? = null,
         shared: Boolean? = null,
-    ): PromptItem? = withContext(Dispatchers.IO) {
+    ): PromptSaveResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("text", text)
             put("label", label)
@@ -660,7 +690,7 @@ class WorkbenchApi(private val settings: Settings) {
             if (shared != null) put("shared", shared)
         }
         val json = call("/workbench/api/prompts", "POST", body.toString())
-        json.optJSONObject("prompt")?.let { parsePrompt(it) }
+        val prompt = json.optJSONObject("prompt")?.let { parsePrompt(it) }
             ?: json.optString("id").takeIf { it.isNotBlank() }?.let {
                 PromptItem(
                     id = it,
@@ -671,6 +701,16 @@ class WorkbenchApi(private val settings: Settings) {
                     shared = shared == true,
                 )
             }
+        PromptSaveResult(
+            prompt = prompt,
+            saved = json.optInt("saved", 1),
+            skipped = json.optInt("skipped", 0),
+            duplicate = json.optBoolean("duplicate", false),
+        )
+    }
+
+    suspend fun dedupePrompts(): Int = withContext(Dispatchers.IO) {
+        call("/workbench/api/prompts/dedupe", "POST", "{}").optInt("removed", 0)
     }
 
     /** 改一条提示词：只提交传进来的字段（null = 不改）。 */

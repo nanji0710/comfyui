@@ -2,6 +2,7 @@ package com.nanji.comfyworkbench.ui
 
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,7 +29,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.QueueRun
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.delay
@@ -120,10 +124,11 @@ fun QueueScreen(
     onOpenGallery: () -> Unit = {},
     onOpenTemplate: (String) -> Unit = {},
 ) {
-    var runs by remember { mutableStateOf(WorkbenchStore.queue) }
+    val monitorState by RunMonitor.state.collectAsState()
+    val runs = monitorState?.runs ?: WorkbenchStore.queue
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(WorkbenchStore.queueAt) }
+    val updatedAt = monitorState?.updatedAt?.takeIf { it > 0 } ?: WorkbenchStore.queueAt
     var tick by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(QUEUE_PAGE) }
     var filterIndex by remember { mutableStateOf(0) }
@@ -131,49 +136,30 @@ fun QueueScreen(
     val listState = WorkbenchStore.queueScroll
     val context = LocalContext.current
 
+    DisposableEffect(Unit) {
+        RunMonitor.watch("queue")
+        onDispose { RunMonitor.unwatch("queue") }
+    }
+
     LaunchedEffect(tick) {
         val force = tick > 0
         if (!force && runs != null &&
             !WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE)
         ) {
-            updatedAt = WorkbenchStore.queueAt
             return@LaunchedEffect
         }
         loading = true
         failed = null
-        val epoch = WorkbenchStore.epoch
-        try {
-            runCatching { api.runs(QUEUE_FETCH_LIMIT) }
-                .onSuccess {
-                    if (epoch == WorkbenchStore.epoch) {
-                        WorkbenchStore.saveQueue(it)
-                        runs = it
-                        updatedAt = WorkbenchStore.queueAt
-                    }
-                }
-                .onFailure {
-                    failed = it.message
-                    if (runs == null) runs = emptyList()
-                }
-        } finally {
-            loading = false
-        }
+        val refreshed = RunMonitor.refreshNow(minIntervalMs = if (force) 0L else 600L)
+        if (refreshed == null) failed = "刷新失败，请检查网络"
+        loading = false
     }
 
     val hasActive = runs?.any { it.status == "queued" || it.status == "running" } == true
     LaunchedEffect(hasActive) {
-        if (hasActive) GenerationIslandService.ensureStarted(context)
-        while (hasActive) {
-            // 立刻拉一次再定时刷新，任务完成状态/剩余张数不必先等 2 秒。
-            val epoch = WorkbenchStore.epoch
-            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    WorkbenchStore.saveQueue(it)
-                    runs = it
-                    updatedAt = WorkbenchStore.queueAt
-                }
-            }
-            delay(1000)
+        if (hasActive) {
+            GenerationIslandService.ensureStarted(context)
+            RunMonitor.ensurePolling()
         }
     }
 
@@ -307,6 +293,7 @@ private fun TaskCard(
     val displayStatus = run.displayStatus
     val look = statusLook(displayStatus)
     val active = run.isActive
+    val progressKnown = active && run.progress in 0..100
     var liveSeconds by remember(run.id) { mutableStateOf(0.0) }
     LaunchedEffect(run.id, active) {
         if (!active) return@LaunchedEffect
@@ -376,7 +363,20 @@ private fun TaskCard(
         }
         if (active) {
             Spacer(Modifier.height(12.dp))
-            TaskProgressBar()
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) {
+                    TaskProgressBar(if (progressKnown) run.progress else null)
+                }
+                if (progressKnown) {
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "${run.progress}%",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = GlassColors.BlueDeep,
+                    )
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
@@ -428,7 +428,29 @@ private fun TaskCard(
 }
 
 @Composable
-private fun TaskProgressBar() {
+private fun TaskProgressBar(progress: Int? = null) {
+    if (progress != null) {
+        val fraction by animateFloatAsState(
+            targetValue = progress.coerceIn(0, 100) / 100f,
+            label = "task-progress-value",
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0xFFE8EDF5)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Brush.horizontalGradient(listOf(GlassColors.Blue, Color(0xFF8B6CFF)))),
+            )
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "task-progress")
     val progress by transition.animateFloat(
         initialValue = 0f,

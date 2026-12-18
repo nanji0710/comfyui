@@ -2,6 +2,7 @@ package com.nanji.comfyworkbench.ui
 
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -32,7 +33,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,6 +62,7 @@ import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.QueueRun
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -107,10 +111,16 @@ internal fun HomeScreen(
     var prompts by remember { mutableStateOf(WorkbenchStore.prompts) }
     var gallery by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
-    var queueRuns by remember { mutableStateOf(WorkbenchStore.queue) }
+    val monitorState by RunMonitor.state.collectAsState()
+    val queueRuns = monitorState?.runs ?: WorkbenchStore.queue
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    DisposableEffect(Unit) {
+        RunMonitor.watch("home")
+        onDispose { RunMonitor.unwatch("home") }
+    }
 
     LaunchedEffect(reload) {
         val force = reload > 0
@@ -204,15 +214,11 @@ internal fun HomeScreen(
                 }
             }
             launch {
-                if (force || WorkbenchStore.queue == null || WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE)) {
-                    runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                        if (epoch == WorkbenchStore.epoch) {
-                            WorkbenchStore.saveQueue(it)
-                            queueRuns = it
-                        }
-                    }
-                } else {
-                    queueRuns = WorkbenchStore.queue
+                if (force || WorkbenchStore.queue == null ||
+                    WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE) ||
+                    WorkbenchStore.queue?.any { it.isActive } == true
+                ) {
+                    runCatching { RunMonitor.refreshNow(minIntervalMs = if (force) 0L else 600L) }
                 }
             }
         }
@@ -283,17 +289,7 @@ internal fun HomeScreen(
     LaunchedEffect(hasActiveRuns) {
         if (!hasActiveRuns) return@LaunchedEffect
         GenerationIslandService.ensureStarted(context)
-        while (true) {
-            // 立刻拉一次再定时刷新，不要先等 2 秒；实况卡片/剩余张数需要紧跟生成进度。
-            val epoch = WorkbenchStore.epoch
-            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    WorkbenchStore.saveQueue(it)
-                    queueRuns = it
-                }
-            }
-            delay(1000)
-        }
+        RunMonitor.ensurePolling()
     }
 
     val galleryItems = remember(gallery) {
@@ -315,13 +311,7 @@ internal fun HomeScreen(
                         if (cancelled) "已取消生成" else "任务已经结束",
                         Toast.LENGTH_SHORT,
                     ).show()
-                    val epoch = WorkbenchStore.epoch
-                    runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                        if (epoch == WorkbenchStore.epoch) {
-                            WorkbenchStore.saveQueue(it)
-                            queueRuns = it
-                        }
-                    }
+                    runCatching { RunMonitor.refreshNow() }
                 }
                 .onFailure { Toast.makeText(context, "取消失败：${it.message}", Toast.LENGTH_LONG).show() }
         }
@@ -633,6 +623,7 @@ private fun LiveTaskCard(
     val shape = RoundedCornerShape(22.dp)
     // status=running 即使 executing=false 也只是收尾/批次间隙，不能显示成「排队中」。
     val generating = run.status == "running" || run.isActuallyGenerating
+    val progressKnown = generating && run.progress in 0..100
     Column(
         Modifier
             .fillMaxWidth()
@@ -721,7 +712,23 @@ private fun LiveTaskCard(
             }
         }
         Spacer(Modifier.height(13.dp))
-        LiveProgressBar()
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.weight(1f)) {
+                LiveProgressBar(if (progressKnown) run.progress else null)
+            }
+            if (progressKnown) {
+                Text(
+                    "${run.progress}%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
         Spacer(Modifier.height(9.dp))
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Box(
@@ -759,9 +766,35 @@ private fun LiveTaskCard(
     }
 }
 
-/** 实况卡片的动态加载条：后端没有进度百分比，用循环移动的高亮段表示任务仍在进行。 */
+/** 实况卡片进度条：有真实百分比就显示填充进度，暂未拿到进度时用循环高亮段表示进行中。 */
 @Composable
-private fun LiveProgressBar() {
+private fun LiveProgressBar(progress: Int?) {
+    if (progress != null) {
+        val fraction by animateFloatAsState(
+            targetValue = progress.coerceIn(0, 100) / 100f,
+            label = "live-progress-value",
+        )
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.22f)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(fraction.coerceIn(0f, 1f))
+                    .height(4.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(Color(0xFF9BE7FF), Color.White, Color(0xFFD4C8FF)),
+                        ),
+                    ),
+            )
+        }
+        return
+    }
     val transition = rememberInfiniteTransition(label = "live-progress")
     val phase by transition.animateFloat(
         initialValue = 0f,
