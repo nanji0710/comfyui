@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.5",
-  "versionCode": 85,
+  "versionName": "1.0.6",
+  "versionCode": 86,
   "updateDate": "2026-12-18",
-  "updateLog": "v1.0.5 更新\n- 正向提示词自动拆分为人物、服装配饰、姿势、动作、表情、场景、镜头、光线、画质等分类片段\n- 现有 102 条正向提示词已全部完成分类，新增 780 条分类片段并保留完整原文\n- 提示词库支持按分类筛选和分组浏览，卡片显示完整或分类标签\n- 新建、粘贴、小黑盒导入和编辑正向提示词都会自动重新分类\n- 正向抽卡改为每个分类随机抽一条拼成完整提示词，反向抽卡不变\n- 删除原文或修改正文会同步清理和重建对应分类片段",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.5/ComfyWorkbench-1.0.5.apk"
+  "updateLog": "v1.0.6 更新\n- 按确认方案移除词库完整正向原文，只保留自动拆分后的分类片段\n- 现有 102 条正向提示词已迁移为 780 条分类片段，反向 74 条保持不动\n- 新建、粘贴、小黑盒导入和编辑正向提示词时只写入分类片段\n- 正向提示词卡片直接显示分类标签，分类筛选与按类混抽保持一致\n- 提示词库、首页和我的数量统计同步改成分类片段与反向条目",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.6/ComfyWorkbench-1.0.6.apk"
 }
