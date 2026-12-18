@@ -3543,6 +3543,23 @@ async def api_xhh_extract(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, **result})
 
 
+@routes.get("/workbench/api/xhh/feed")
+async def api_xhh_feed(request: web.Request) -> web.Response:
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
+    cursor = str(request.query.get("cursor") or "").strip()[:64]
+    try:
+        limit = int(request.query.get("limit") or 12)
+    except ValueError:
+        limit = 12
+    try:
+        result = await _xhh_run("feed", owner, cursor, limit)
+    except XhhError as exc:
+        return _json_error(exc.message, exc.status, exc.code)
+    return web.json_response({"ok": True, **result})
+
+
 @routes.post("/workbench/api/xhh/login/qr")
 async def api_xhh_qr_start(request: web.Request) -> web.Response:
     owner = _xhh_owner(request)

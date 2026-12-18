@@ -90,6 +90,7 @@ internal fun HomeScreen(
     onOpenPrompts: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenTasks: () -> Unit,
+    onOpenXhhFeed: () -> Unit = {},
     refreshKey: Int = 0,
 ) {
     var items by remember { mutableStateOf(WorkbenchStore.templates) }
@@ -428,6 +429,20 @@ internal fun HomeScreen(
                             title = "作品画廊",
                             subtitle = "${galleryItems.size} 张 · $favCount 张收藏",
                             onClick = onOpenGallery,
+                        )
+                    }
+                }
+
+                item(key = "home-xhh-feed") {
+                    Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
+                        ResourceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = GlassIcon.Sparkles,
+                            iconTint = GlassColors.BlueDeep,
+                            iconBg = GlassColors.BlueSoft,
+                            title = "小黑盒提示词",
+                            subtitle = "AI 生图提示词帖子 · 点开自动识别",
+                            onClick = onOpenXhhFeed,
                         )
                     }
                 }

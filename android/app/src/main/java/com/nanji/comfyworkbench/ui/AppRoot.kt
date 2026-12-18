@@ -92,7 +92,7 @@ private enum class Tab(val label: String, val icon: GlassIcon) {
     Profile("我的", GlassIcon.User),
 }
 
-private enum class SubPage { Prompts, Admin, Connection, Update }
+private enum class SubPage { Prompts, Admin, Connection, Update, XhhFeed }
 
 @Composable
 fun AppRoot(api: WorkbenchApi, settings: Settings) {
@@ -543,6 +543,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         subStack = emptyList()
                         tab = Tab.Tasks
                     },
+                    onOpenXhhFeed = { push(SubPage.XhhFeed) },
                     refreshKey = subStack.hashCode(),
                 )
                 Tab.Gallery -> GalleryScreen(
@@ -651,6 +652,11 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         },
                         onCheck = { checkForUpdates() },
                         onDownloadOrInstall = { downloadOrInstallUpdate() },
+                        onBack = { pop() },
+                    )
+                    SubPage.XhhFeed -> XhhFeedScreen(
+                        api = api,
+                        isAdmin = isAdmin,
                         onBack = { pop() },
                     )
                     SubPage.Connection -> ConnectionScreen(
