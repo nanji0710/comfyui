@@ -216,7 +216,10 @@ internal fun TemplateFormScreen(
                                 }
                                 category to pool.random()
                             }
-                            combined = chosen.joinToString("，") { it.second.text.trim() }
+                            combined = chosen.joinToString("\n") { (category, item) ->
+                                val label = PromptCategories.label(category).ifBlank { "其他" }
+                                "【$label】${item.text.trim()}"
+                            }
                             pickedByCategory = chosen.associate { it.first to it.second }
                             attempt += 1
                         } while (
