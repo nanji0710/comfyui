@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.13",
-  "versionCode": 93,
+  "versionName": "1.0.14",
+  "versionCode": 94,
   "updateDate": "2026-12-18",
-  "updateLog": "v1.0.13 更新\n- 冷启动无活跃任务不再误弹“正在同步生成进度”灵动岛，统一由新鲜 RunMonitor 活跃快照触发\n- 修复登录页输入框偶发不弹输入法：显式请求焦点/键盘并在首帧后申请权限\n- 移除提示词库“其他”分类，正向抽卡与库/选择面板隐藏 other，无法归类片段不入库\n- 小黑盒导入提取支持中文序号负面标题、负面短词与标签清单，剔除前言元信息且保留未标注正向正文\n- 分类器 v2 基于真实样本补充常见维度词、修复短句标题误丢弃并按版本自动重分类提示词库",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.13/ComfyWorkbench-1.0.13.apk"
+  "updateLog": "v1.0.14 更新\n- 最近作品缩略图点击直接打开图片查看器并定位对应图片，不再跳转作品页\n- 生成完成任务页/工作流结果网格点击缩略图直接打开对应大图，支持滑动、缩放、收藏、保存原图与按参数再生成\n- 查看器在非作品页隐藏删除操作，收藏状态同步写回本地图库缓存",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.14/ComfyWorkbench-1.0.14.apk"
 }
