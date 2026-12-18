@@ -58,6 +58,7 @@ try:
         PROMPT_CATEGORIES,
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
         CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
+        CLASSIFIER_VERSION as _PROMPT_CLASSIFIER_VERSION,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -66,6 +67,7 @@ except ImportError:
         PROMPT_CATEGORIES,
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
         CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
+        CLASSIFIER_VERSION as _PROMPT_CLASSIFIER_VERSION,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -2256,7 +2258,8 @@ def _fragment_base_label(label: Any) -> str:
     while changed:
         changed = False
         updated = re.sub(r"\s*[·・]\s*(?:正向|正向提示词)$", "", base).strip()
-        for category_label in PROMPT_CATEGORY_LABELS.values():
+        # 兼容旧片段标签：旧「其他」分类已移除，但历史标签后缀仍需在重分类时剥掉。
+        for category_label in (*PROMPT_CATEGORY_LABELS.values(), "其他"):
             updated = re.sub(r"\s*[·・]\s*" + re.escape(category_label) + r"$", "", updated).strip()
         if updated != base:
             base = updated
@@ -2266,7 +2269,10 @@ def _fragment_base_label(label: Any) -> str:
 
 def _fragment_label(label: Any, category: str) -> str:
     base = _fragment_base_label(label)
-    suffix = " · " + (_prompt_category_label(category) or "其他")
+    category_label = _prompt_category_label(category)
+    suffix = (" · " + category_label) if category_label else ""
+    if not suffix:
+        return base[:60]
     return (base[: max(1, 60 - len(suffix))].rstrip() + suffix)[:60]
 
 
@@ -2428,7 +2434,8 @@ def _save_prompt(
     owner_value = str(owner or "").strip() or None
     template_value = str(template or "").strip()[:60] or None
     if normalized_kind == "positive":
-        fragments = _split_positive_prompt(stored_text) or [("other", stored_text)]
+        # 仅保存能归入 9 个分类的片段；无法归类的片段直接跳过，不再建「其他」分类。
+        fragments = _split_positive_prompt(stored_text)
     else:
         fragments = [("", stored_text)]
     with closing(_connect()) as conn:
@@ -2496,7 +2503,7 @@ def _update_prompt(pid: str, fields: dict) -> dict | None:
         if needs_split:
             fragments = _split_positive_prompt(new_text)
             if not fragments:
-                fragments = [("other", new_text)]
+                return None
             first_category, first_text = fragments[0]
             conn.execute(
                 "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?, category=?, parent_id=NULL"
@@ -2567,6 +2574,58 @@ def _delete_prompt(pid: str, owner: str | None = None) -> bool:
         return cur.rowcount > 0
 
 
+def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
+    """按当前分类规则重组已入库的正向片段：保留首段 id，其余分类生成新片段。"""
+    rows = conn.execute(
+        f"SELECT {_PROMPT_COLUMNS} FROM prompts"
+        " WHERE kind='positive' ORDER BY created_at ASC, id ASC"
+    ).fetchall()
+    changed = False
+    for row in rows:
+        category = str(row["category"] or "")
+        if category not in PROMPT_CATEGORY_KEYS:
+            continue
+        text = str(row["text"] or "")
+        parts = _split_positive_prompt(text)
+        if not parts:
+            # 无法按新规则拆分的旧片段保留原文与原分类，绝不因重分类丢数据。
+            continue
+        pid = str(row["id"])
+        first_category, first_text = parts[0]
+        first_label = _fragment_label(row["label"], first_category)
+        if (
+            first_category != category
+            or first_text != text
+            or first_label != str(row["label"] or "")
+        ):
+            conn.execute(
+                "UPDATE prompts SET text=?, label=?, category=? WHERE id=?",
+                (first_text[:8000], first_label[:60], first_category, pid),
+            )
+            changed = True
+        base_time = float(row["created_at"] or time.time())
+        for index, (part_category, part_text) in enumerate(parts[1:], start=1):
+            conn.execute(
+                "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    uuid.uuid4().hex[:12],
+                    part_text[:8000],
+                    _fragment_label(row["label"], part_category)[:60],
+                    "positive",
+                    row["template"],
+                    row["owner"],
+                    row["shared"],
+                    base_time + index * 0.000001,
+                    row["updated_at"] or base_time,
+                    part_category,
+                    None,
+                ),
+            )
+            changed = True
+    return changed
+
+
 def _backfill_prompt_categories() -> None:
     """把旧版完整正向提示词迁移为分类片段（只保留片段）；反向提示词原样保留。幂等。"""
     with closing(_connect()) as conn:
@@ -2631,9 +2690,16 @@ def _backfill_prompt_categories() -> None:
                     )
             conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
             changed = True
+        if _meta_get(conn, "prompt_classifier_version") != str(_PROMPT_CLASSIFIER_VERSION):
+            if _reclassify_prompt_fragments(conn):
+                LOGGER.info(
+                    "workbench: reclassified prompt fragments with classifier v%s",
+                    _PROMPT_CLASSIFIER_VERSION,
+                )
+            _meta_set(conn, "prompt_classifier_version", str(_PROMPT_CLASSIFIER_VERSION))
+            changed = True
         if changed:
             conn.commit()
-            LOGGER.info("workbench: migrated prompts to classified fragments only")
 
 
 # --------------------------------------------------------------------------
@@ -3788,12 +3854,15 @@ async def api_prompt_save(request: web.Request) -> web.Response:
     # 共享只有管理员能开：普通账号存的一律只归自己；默认不共享，必须显式 opt-in
     shared = _as_flag(data.get("shared", False)) if access["admin"] else False
     request_owner = _request_owner(request)
+    request_kind = _prompt_kind(data.get("kind"))
+    if request_kind == "positive" and not _split_positive_prompt(text[:8000]):
+        return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
     result = _save_prompt(
         text,
         str(data.get("label") or "").strip() or None,
         template or None,
         request_owner,
-        _prompt_kind(data.get("kind")),
+        request_kind,
         shared,
         dedupe_owner=None if access["admin"] else request_owner,
     )
@@ -3844,10 +3913,12 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         with closing(_connect()) as conn:
             existing = _prompt_dedupe_map(conn, dedupe_owner, new_kind, exclude_id=pid)
         fragments = (
-            _split_positive_prompt(new_text) or [("other", new_text)]
+            _split_positive_prompt(new_text)
             if new_kind == "positive"
             else [("", new_text)]
         )
+        if new_kind == "positive" and not fragments:
+            return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
         for _, fragment in fragments:
             key = _prompt_dedupe_key(fragment)
             if key and key in existing:

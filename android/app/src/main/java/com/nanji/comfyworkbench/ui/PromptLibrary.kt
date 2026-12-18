@@ -226,7 +226,8 @@ fun PromptPickerSheet(
             val kindOk = if (filter == "negative") {
                 item.isNegative
             } else {
-                !item.isNegative && matchesPromptCategory(item, categoryFilter)
+                !item.isNegative && !PromptCategories.isHidden(item.category) &&
+                    matchesPromptCategory(item, categoryFilter)
             }
             kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
                 .any { it.contains(keyword, ignoreCase = true) })
@@ -491,7 +492,7 @@ private fun PromptPickRow(
                 modifier = Modifier.weight(1f),
             )
             if (!item.isNegative) {
-                IosPill(item.categoryTitle.ifBlank { "其他" }, Color(0xFF5149D2), GlassColors.PurpleSoft)
+                IosPill(item.categoryTitle.ifBlank { "正向片段" }, Color(0xFF5149D2), GlassColors.PurpleSoft)
             }
             if (item.shared) {
                 IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
@@ -570,7 +571,8 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         library.filter { item ->
             val kindOk = when (filter) {
                 "negative" -> item.isNegative
-                else -> !item.isNegative && matchesPromptCategory(item, categoryFilter)
+                else -> !item.isNegative && !PromptCategories.isHidden(item.category) &&
+                    matchesPromptCategory(item, categoryFilter)
             }
             kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
                 .any { it.contains(keyword, ignoreCase = true) })
@@ -615,7 +617,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         ) {
             item(key = "prompt-hero") {
                 PromptHero(
-                    positives = library.count { !it.isNegative },
+                    positives = library.count { !it.isNegative && !PromptCategories.isHidden(it.category) },
                     negatives = library.count { it.isNegative },
                     onNew = { creating = true },
                 )

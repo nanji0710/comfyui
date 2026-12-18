@@ -673,9 +673,16 @@ def main():
         and admin_pos.get("shared") is False
         and admin_pos.get("category") in {
             "character", "clothing", "pose", "action", "expression",
-            "scene", "camera", "lighting", "style", "other",
+            "scene", "camera", "lighting", "style",
         },
         f"{status} {str(data)[:120]}",
+    )
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    category_keys = {row.get("key") for row in data.get("categories") or []}
+    check(
+        "prompts: 分类列表已移除其他",
+        status == 200 and len(category_keys) == 9 and "other" not in category_keys,
+        str(sorted(category_keys)),
     )
 
     class_text = (
@@ -714,7 +721,7 @@ def main():
             row.get("kind") == "positive"
             and row.get("category") in {
                 "character", "clothing", "pose", "action", "expression",
-                "scene", "camera", "lighting", "style", "other",
+                "scene", "camera", "lighting", "style",
             }
             and (row.get("parent_id") or "") == ""
             for row in positives_list
@@ -731,6 +738,29 @@ def main():
             for row in class_parts
         ),
         str(class_parts[:2])[:200],
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {
+            "text": "后膝在画面右下方贴地，手持透明玻璃杯，画面无文字无水印，3:4竖幅人物占画面约65%",
+            "label": "真实样本规则",
+            "kind": "positive",
+            "shared": False,
+        },
+        headers=admin_h,
+    )
+    status2, data2 = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    rule_parts = [
+        row for row in (data2.get("prompts") or [])
+        if (row.get("label") or "").startswith("真实样本规则 · ")
+    ]
+    rule_keys = {row.get("category") for row in rule_parts}
+    check(
+        "prompts: 真实帖子常见维度增强规则生效",
+        status == 201 and {"pose", "action", "camera", "style"} <= rule_keys,
+        f"{status} {sorted(rule_keys)}",
     )
 
     status, data = jcall(
@@ -832,13 +862,13 @@ def main():
     status, data = jcall(
         f"{EXT}/workbench/api/prompts/{alice_prompt.get('id')}",
         "PATCH",
-        {"text": "alice 改过的词", "kind": "positive"},
+        {"text": "alice 改过的白色衬衫", "kind": "positive"},
         headers=alice_h,
     )
     patched = data.get("prompt") or {}
     check(
         "prompts: 本人能 PATCH 文本和类型",
-        status == 200 and patched.get("text") == "alice 改过的词" and patched.get("kind") == "positive",
+        status == 200 and patched.get("text") == "alice 改过的白色衬衫" and patched.get("kind") == "positive",
         f"{status} {str(data)[:120]}",
     )
     status, _ = jcall(
@@ -861,16 +891,17 @@ def main():
         f"{status} {str(data)[:120]}",
     )
 
-    status, data = jcall(f"{EXT}/workbench/api/prompts", "POST", {"text": "老客户端存的词"}, headers=admin_h)
+    status, data = jcall(f"{EXT}/workbench/api/prompts", "POST", {"text": "老客户端存的白色衬衫"}, headers=admin_h)
     legacy = data.get("prompt") or {}
     check(
         "prompts: 旧客户端不带 kind/shared 默认正向且不共享",
-        status in (200, 201) and legacy.get("kind") == "positive" and legacy.get("shared") is False,
+        status in (200, 201) and legacy.get("kind") == "positive" and legacy.get("shared") is False
+        and legacy.get("category") == "clothing",
         f"{status} {str(data)[:120]}",
     )
 
     # 本机管理员创建的提示词 owner 落库为 NULL：普通账号不能拿空 owner 匹配并改写它。
-    status, data = jcall(f"{BASE}/workbench/api/prompts", "POST", {"text": "本机管理员私有提示词"})
+    status, data = jcall(f"{BASE}/workbench/api/prompts", "POST", {"text": "本机管理员私有的白色衬衫"})
     local_prompt_id = (data.get("prompt") or {}).get("id") or ""
     check(
         "prompts: 本机管理员默认不共享且 owner 为空",
@@ -888,7 +919,7 @@ def main():
     status, data = jcall(
         f"{EXT}/workbench/api/prompts",
         "POST",
-        {"text": "alice 第二条", "label": "alice-2"},
+        {"text": "alice 第二条黑色长发", "label": "alice-2"},
         headers=alice_h,
     )
     alice_second = data.get("prompt") or {}
@@ -980,6 +1011,32 @@ def main():
         status == 201 and status2 == 201 and data2.get("saved") == 1
         and data2.get("duplicate") is False,
         f"{status} {status2} {str(data2)[:120]}",
+    )
+
+    # ---- 移除「其他」分类：无法归类片段不入库、不全部分类时报错 ----
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "selftest无其他片段微笑。紫霞踏步机", "label": "小黑盒混排测试", "kind": "positive", "template": "小黑盒"},
+        headers=admin_h,
+    )
+    mixed_prompt = data.get("prompt") or {}
+    check(
+        "prompts: 小黑盒入库只保存已分类片段且不产生其他分类",
+        status == 201 and data.get("saved") == 1
+        and mixed_prompt.get("category") == "expression"
+        and "紫霞踏步机" not in str(mixed_prompt.get("text") or "")
+        and "· 其他" not in str(mixed_prompt.get("label") or "") and "· 其他" not in str(mixed_prompt.get("category_label") or ""),
+        f"{status} {str(data)[:180]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "紫霞踏步机", "label": "全部无法归类", "kind": "positive"},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 无法归类的正向提示词拒绝保存且不入其他",
+        status == 400 and data.get("ok") is False and "其他" in str(data.get("error") or ""),
+        f"{status} {str(data)[:140]}",
     )
 
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
@@ -1548,6 +1605,48 @@ def main():
         and _xhh_tutorial["positive"] == ""
         and _xhh_tutorial["negative"] == "",
         f"{str(_xhh_steps)[:170]} | {str(_xhh_tutorial)[:100]}",
+    )
+
+    _xhh_cn_neg = _xhh.extract_prompt_fields(
+        "一位成年女性站在窗边，暖色日光，写实摄影，真实皮肤纹理。\n"
+        "七、负面提示词\n"
+        "低清晰度，模糊，水印，塑料皮肤。"
+    )
+    _xhh_short_neg = _xhh.extract_prompt_fields(
+        "生成一张室内人像：年轻成年女性坐在沙发上，柔和自然光，写实摄影。\n"
+        "负面短词：低清晰度、模糊、水印、手机状态栏、电量图标、播放按钮、控制条、界面UI"
+    )
+    _xhh_meta_label = _xhh.extract_prompt_fields(
+        "写在前面：最近拖更抱歉，图片生成来自GPT\n"
+        "保存这段完整提示词分享如下：\n"
+        "[整体风格] 商业时尚摄影质感，暗调私房氛围\n"
+        "服饰提示词：白色蕾丝长裙，珍珠配饰\n"
+        "七、负面提示词：低清晰度、模糊、水印、播放按钮"
+    )
+    check(
+        "xhh extract: 中文序号负面标题/负面短词/标签清单不被清洗流程吞掉",
+        "真实皮肤纹理" in _xhh_cn_neg["positive"]
+        and "低清晰度" in _xhh_cn_neg["negative"]
+        and "塑料皮肤" not in _xhh_cn_neg["positive"]
+        and "负面提示词" not in _xhh_cn_neg["negative"]
+        and "沙发上" in _xhh_short_neg["positive"]
+        and "播放按钮" in _xhh_short_neg["negative"]
+        and "界面UI" in _xhh_short_neg["negative"]
+        and "播放按钮" not in _xhh_short_neg["positive"]
+        and "负面短词" not in _xhh_short_neg["negative"],
+        f"{str(_xhh_cn_neg)[:130]} | {str(_xhh_short_neg)[:130]}",
+    )
+    check(
+        "xhh extract: 帖子前言/元信息剔除且中段分类标签不吞前面的正向正文",
+        "商业时尚摄影质感" in _xhh_meta_label["positive"]
+        and "白色蕾丝长裙" in _xhh_meta_label["positive"]
+        and "低清晰度" in _xhh_meta_label["negative"]
+        and all(
+            word not in _xhh_meta_label["positive"] + _xhh_meta_label["negative"]
+            for word in ("写在前面", "拖更", "图片生成来自", "分享如下")
+        )
+        and "负面提示词" not in _xhh_meta_label["negative"],
+        str(_xhh_meta_label)[:220],
     )
 
     # ---- 限流：账户级失败桶只用于观察/退避，绝不能在验密前拦住正确密码 ----

@@ -139,6 +139,17 @@ object RunMonitor {
         ensureLoop()
     }
 
+    /**
+     * 本轮进程里网络刚确认过存在活跃任务。
+     * 冷启动磁盘缓存（lastSuccessAt == 0）和过期快照不算，避免无任务时误弹灵动岛。
+     */
+    fun hasFreshActive(maxAgeMs: Long = 10_000L): Boolean {
+        val snapshot = _state.value ?: return false
+        if (snapshot.lastSuccessAt <= 0L) return false
+        if (System.currentTimeMillis() - snapshot.lastSuccessAt > maxAgeMs) return false
+        return snapshot.runs.any { it.isActive }
+    }
+
     private fun hasActive(): Boolean = _state.value?.runs?.any { it.isActive } == true
 
     private fun canLoop(): Boolean =
