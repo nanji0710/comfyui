@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.7",
-  "versionCode": 87,
+  "versionName": "1.0.8",
+  "versionCode": 88,
   "updateDate": "2026-12-18",
-  "updateLog": "v1.0.7 更新\n- 创作页新增小黑盒提示词入口，首次进入强制登录小黑盒\n- 服务端按关键词轮换抓取并过滤 AI 生图提示词相关帖子\n- 推荐页支持上滑无限加载，点击帖子自动识别正向/反向提示词\n- 识别结果可编辑并存入词库，正向自动分类，反向保持不变\n- 暂不做 OCR，只识别帖子正文中的文字提示词",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.7/ComfyWorkbench-1.0.7.apk"
+  "updateLog": "v1.0.8 更新\n- 正向抽卡改为按分类分行显示，每个分类前带【分类名】标题\n- 每类随机片段独立成行，不再拼成一大段，方便检查与修改\n- 反向抽卡与分类逻辑保持不变",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.8/ComfyWorkbench-1.0.8.apk"
 }
