@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +53,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.PromptCategories
 import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -64,7 +67,17 @@ import kotlinx.coroutines.launch
  *  - 管理员能改 / 删全部，也能把某条设成 shared；
  *  - 普通账号只能改 / 删自己建的 —— 共享条目必然是管理员设的，所以在客户端按
  *    「shared 的不能改」判断就够了，不用额外拿账号 id。
+ *  - 正向提示词保存时自动拆出分类片段（parent_id 指向原提示词）；反向提示词不分类。
  */
+
+private fun matchesPromptCategory(item: PromptItem, category: String): Boolean = when (category) {
+    "", "all" -> true
+    PromptCategories.FULL_KEY -> !item.isNegative && !item.isFragment
+    else -> !item.isNegative && item.isFragment && item.category == category
+}
+
+private val promptCategoryOptions: List<Pair<String, String>> =
+    listOf("all" to "全部", PromptCategories.FULL_KEY to PromptCategories.FULL_LABEL) + PromptCategories.positive
 
 /* ───────────────────────── 模板表单：输入框 + 词库入口 ───────────────────────── */
 
@@ -185,6 +198,7 @@ fun PromptPickerSheet(
     var library by remember { mutableStateOf(WorkbenchStore.prompts ?: emptyList()) }
     var loading by remember { mutableStateOf(library.isEmpty()) }
     var filter by remember { mutableStateOf(if (kind == "negative") "negative" else "positive") }
+    var categoryFilter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -208,9 +222,13 @@ fun PromptPickerSheet(
     }
 
     val keyword = query.trim()
-    val visible = remember(library, filter, keyword) {
+    val visible = remember(library, filter, categoryFilter, keyword) {
         library.filter { item ->
-            val kindOk = if (filter == "negative") item.isNegative else !item.isNegative
+            val kindOk = if (filter == "negative") {
+                item.isNegative
+            } else {
+                !item.isNegative && matchesPromptCategory(item, categoryFilter)
+            }
             kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
                 .any { it.contains(keyword, ignoreCase = true) })
         }
@@ -284,6 +302,24 @@ fun PromptPickerSheet(
                     },
                     modifier = Modifier.fillMaxWidth(),
                 )
+            }
+            if (filter != "negative") {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    promptCategoryOptions.forEach { (key, label) ->
+                        ChoicePill(
+                            label = label,
+                            selected = categoryFilter == key,
+                            onClick = {
+                                categoryFilter = key
+                                picked = null
+                            },
+                        )
+                    }
+                }
             }
             Spacer(Modifier.height(10.dp))
             PromptSearchBox(
@@ -450,6 +486,10 @@ private fun PromptPickRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
+            if (!item.isNegative) {
+                val tag = if (item.isFragment) item.categoryTitle.ifBlank { "其他" } else PromptCategories.FULL_LABEL
+                IosPill(tag, Color(0xFF5149D2), GlassColors.PurpleSoft)
+            }
             if (item.shared) {
                 IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
             }
@@ -482,6 +522,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     var loading by remember { mutableStateOf(library.isEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("all") }
+    var categoryFilter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
     var creating by remember { mutableStateOf(false) }
@@ -522,12 +563,11 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     val keyword = query.trim()
-    val filtered = remember(library, filter, keyword) {
+    val filtered = remember(library, filter, categoryFilter, keyword) {
         library.filter { item ->
             val kindOk = when (filter) {
-                "positive" -> !item.isNegative
                 "negative" -> item.isNegative
-                else -> true
+                else -> !item.isNegative && matchesPromptCategory(item, categoryFilter)
             }
             kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
                 .any { it.contains(keyword, ignoreCase = true) })
@@ -535,6 +575,12 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
     val positives = filtered.filter { !it.isNegative }
     val negatives = filtered.filter { it.isNegative }
+    val fullPositives = positives.filter { !it.isFragment }
+    val positiveParts = positives.filter { it.isFragment }
+    val partsByCategory = PromptCategories.positive.mapNotNull { (key, label) ->
+        val items = positiveParts.filter { it.category == key }
+        if (items.isEmpty()) null else Triple(key, label, items)
+    }
     val canManage: (PromptItem) -> Boolean = { item -> isAdmin || !item.shared }
 
     fun copyPrompt(text: String) {
@@ -566,9 +612,9 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         ) {
             item(key = "prompt-hero") {
                 PromptHero(
-                    positives = library.count { !it.isNegative },
+                    positiveFull = library.count { !it.isNegative && !it.isFragment },
+                    positiveParts = library.count { !it.isNegative && it.isFragment },
                     negatives = library.count { it.isNegative },
-                    shared = library.count { it.shared },
                     onNew = { creating = true },
                 )
             }
@@ -590,6 +636,21 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         },
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    if (filter != "negative") {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            promptCategoryOptions.forEach { (key, label) ->
+                                ChoicePill(
+                                    label = label,
+                                    selected = categoryFilter == key,
+                                    onClick = { categoryFilter = key },
+                                )
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(9.dp))
                     PromptSearchBox(
                         value = query,
@@ -628,33 +689,41 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     )
                 }
             }
-            if (filter == "all") {
-                if (positives.isNotEmpty()) {
-                    item(key = "group-positive") { PromptGroupTitle("正向提示词 · ${positives.size}") }
+            if (filter != "negative") {
+                partsByCategory.forEach { (key, label, items) ->
+                    item(key = "group-part-$key") {
+                        PromptGroupTitle("$label · ${items.size}")
+                    }
+                    items(items, key = { "part-${it.id}" }) { item ->
+                        PromptCard(
+                            item = item,
+                            canManage = canManage(item),
+                            onCopy = { copyPrompt(item.text) },
+                            onEdit = { editing = item },
+                            onDelete = { deleting = item },
+                        )
+                    }
                 }
-                items(positives, key = { "p-${it.id}" }) { item ->
-                    PromptCard(
-                        item = item,
-                        canManage = canManage(item),
-                        onCopy = { copyPrompt(item.text) },
-                        onEdit = { editing = item },
-                        onDelete = { deleting = item },
-                    )
+                if (fullPositives.isNotEmpty()) {
+                    item(key = "group-positive-full") {
+                        PromptGroupTitle("完整正向提示词 · ${fullPositives.size}")
+                    }
+                    items(fullPositives, key = { "full-${it.id}" }) { item ->
+                        PromptCard(
+                            item = item,
+                            canManage = canManage(item),
+                            onCopy = { copyPrompt(item.text) },
+                            onEdit = { editing = item },
+                            onDelete = { deleting = item },
+                        )
+                    }
                 }
-                if (negatives.isNotEmpty()) {
-                    item(key = "group-negative") { PromptGroupTitle("反向提示词 · ${negatives.size}") }
+            }
+            if (negatives.isNotEmpty() && (filter == "negative" || categoryFilter == "all")) {
+                item(key = "group-negative") {
+                    PromptGroupTitle("反向提示词 · ${negatives.size}")
                 }
                 items(negatives, key = { "n-${it.id}" }) { item ->
-                    PromptCard(
-                        item = item,
-                        canManage = canManage(item),
-                        onCopy = { copyPrompt(item.text) },
-                        onEdit = { editing = item },
-                        onDelete = { deleting = item },
-                    )
-                }
-            } else {
-                items(filtered, key = { it.id }) { item ->
                     PromptCard(
                         item = item,
                         canManage = canManage(item),
@@ -693,9 +762,14 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     deleting?.let { item ->
+        val deleteMessage = if (!item.isNegative && !item.isFragment) {
+            "删除后不可恢复，并会同时删除由它自动拆出的分类片段。"
+        } else {
+            "删除后不可恢复。"
+        }
         GlassDialog(
             title = "删除这条提示词？",
-            message = "删除后不可恢复。",
+            message = deleteMessage,
             confirmLabel = "删除",
             danger = true,
             onConfirm = {
@@ -725,9 +799,9 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
 
 @Composable
 private fun PromptHero(
-    positives: Int,
+    positiveFull: Int,
+    positiveParts: Int,
     negatives: Int,
-    shared: Int,
     onNew: () -> Unit,
 ) {
     Row(
@@ -760,7 +834,7 @@ private fun PromptHero(
             )
             Spacer(Modifier.height(3.dp))
             Text(
-                "$positives 条正向 · $negatives 条反向 · $shared 条共享",
+                "完整 $positiveFull · 分类片段 $positiveParts · 反向 $negatives",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = Color.White.copy(alpha = 0.72f),
                 maxLines = 1,
@@ -876,11 +950,17 @@ private fun PromptCard(
                 modifier = Modifier.weight(1f),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                IosPill(
-                    if (item.isNegative) "反向" else "正向",
-                    if (item.isNegative) GlassColors.BlueDeep else Color(0xFF167C3B),
-                    if (item.isNegative) GlassColors.BlueSoft else GlassColors.GreenSoft,
-                )
+                if (item.isNegative) {
+                    IosPill("反向", GlassColors.BlueDeep, GlassColors.BlueSoft)
+                } else if (item.isFragment) {
+                    IosPill(
+                        item.categoryTitle.ifBlank { "其他" },
+                        Color(0xFF5149D2),
+                        GlassColors.PurpleSoft,
+                    )
+                } else {
+                    IosPill("正向 · 完整", Color(0xFF167C3B), GlassColors.GreenSoft)
+                }
                 if (item.shared) {
                     IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
                 }
@@ -960,6 +1040,7 @@ private fun PromptEditDialog(
     }
     var shared by remember(initial?.id) { mutableStateOf(initial?.shared == true) }
     var localError by remember { mutableStateOf<String?>(null) }
+    val isAutoPart = initial?.isFragment == true
 
     GlassDialogSurface(onDismiss = onDismiss) {
         Text(
@@ -987,26 +1068,37 @@ private fun PromptEditDialog(
             singleLine = true,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
-        Spacer(Modifier.height(12.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        ) {
-            Text("类型", style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft)
-            Spacer(Modifier.width(12.dp))
-            ChoicePill(
-                label = "正向",
-                selected = kind == "positive",
-                onClick = { kind = "positive" },
-            )
-            Spacer(Modifier.width(8.dp))
-            ChoicePill(
-                label = "反向",
-                selected = kind == "negative",
-                onClick = { kind = "negative" },
+        if (!isAutoPart) {
+            Spacer(Modifier.height(12.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            ) {
+                Text("类型", style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft)
+                Spacer(Modifier.width(12.dp))
+                ChoicePill(
+                    label = "正向",
+                    selected = kind == "positive",
+                    onClick = { kind = "positive" },
+                )
+                Spacer(Modifier.width(8.dp))
+                ChoicePill(
+                    label = "反向",
+                    selected = kind == "negative",
+                    onClick = { kind = "negative" },
+                )
+            }
+        }
+        if (isAutoPart) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "自动分类片段，修改正文只影响当前片段。",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = GlassColors.InkFaint,
+                modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
-        if (isAdmin) {
+        if (isAdmin && !isAutoPart) {
             Spacer(Modifier.height(12.dp))
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1048,7 +1140,7 @@ private fun PromptEditDialog(
                     if (body.isBlank()) {
                         localError = "正文不能为空"
                     } else {
-                        onSave(body, label.trim(), kind, if (isAdmin) shared else null)
+                        onSave(body, label.trim(), kind, if (isAdmin && !isAutoPart) shared else null)
                     }
                 },
                 filled = true,

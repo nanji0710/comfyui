@@ -70,6 +70,8 @@ import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
+import com.nanji.comfyworkbench.data.PromptCategories
+import com.nanji.comfyworkbench.data.PromptItem
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.WorkbenchApi
@@ -120,6 +122,7 @@ internal fun TemplateFormScreen(
     var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
+    val lastDrawnPartIds = remember(template.id) { mutableStateMapOf<String, Map<String, String>>() }
     var xhhImport by remember(template.id) { mutableStateOf(false) }
     var viewMode by remember(template.id) { mutableStateOf(FormView.Form) }
     // 只有从本页表单主动进入生成页时才把「返回」当回表单；从任务页直接查看进度时返回应回到任务页。
@@ -169,7 +172,7 @@ internal fun TemplateFormScreen(
         viewMode = FormView.Generating
     }
 
-    /** 从提示词库按正/反向随机抽一条；每次点击都尽量换一条，且不重复上一次抽到的内容。 */
+    /** 抽卡：反向仍随机抽一条反向；正向从每个分类各抽一个片段拼成完整正向提示词。 */
     fun drawRandomPrompt(spec: ParamSpec, negative: Boolean) {
         if (drawingField != null) return
         drawingField = spec.key
@@ -187,6 +190,53 @@ internal fun TemplateFormScreen(
                     WorkbenchStore.savePrompts(fetched)
                 }
                 val library = fetched ?: WorkbenchStore.prompts.orEmpty()
+                val current = values[spec.key]?.toString().orEmpty().trim()
+                val last = lastDrawnPrompts[spec.key].orEmpty().trim()
+
+                if (!negative) {
+                    val groups = library
+                        .filter { PromptCategories.isDrawablePart(it) && it.text.isNotBlank() }
+                        .groupBy { it.category }
+                    val usable = PromptCategories.drawOrder.mapNotNull { key ->
+                        val group = groups[key].orEmpty()
+                        if (group.isEmpty()) null else key to group
+                    }
+                    if (usable.isNotEmpty()) {
+                        val lastIds = lastDrawnPartIds[spec.key].orEmpty()
+                        var combined = ""
+                        var pickedByCategory: Map<String, PromptItem> = emptyMap()
+                        var attempt = 0
+                        do {
+                            val chosen = usable.map { (category, group) ->
+                                val previousId = lastIds[category]
+                                val pool = if (group.size > 1 && !previousId.isNullOrBlank()) {
+                                    group.filter { it.id != previousId }.ifEmpty { group }
+                                } else {
+                                    group
+                                }
+                                category to pool.random()
+                            }
+                            combined = chosen.joinToString("，") { it.second.text.trim() }
+                            pickedByCategory = chosen.associate { it.first to it.second }
+                            attempt += 1
+                        } while (
+                            attempt < 4 &&
+                            (combined == current || combined == last) &&
+                            usable.any { it.second.size > 1 }
+                        )
+                        values[spec.key] = combined
+                        lastDrawnPrompts[spec.key] = combined
+                        lastDrawnPartIds[spec.key] = pickedByCategory.mapValues { it.value.id }
+                        Toast.makeText(
+                            context,
+                            "抽到：${usable.size} 个分类组合",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        return@launch
+                    }
+                }
+
+                // 反向提示词沿用原逻辑；正向没有分类片段时也退回单条随机。
                 val candidates = library.filter {
                     it.text.isNotBlank() && (if (negative) it.isNegative else !it.isNegative)
                 }
@@ -198,8 +248,6 @@ internal fun TemplateFormScreen(
                     ).show()
                     return@launch
                 }
-                val current = values[spec.key]?.toString().orEmpty().trim()
-                val last = lastDrawnPrompts[spec.key].orEmpty().trim()
                 val pool = candidates.filter {
                     val text = it.text.trim()
                     text.isNotEmpty() && text != current && text != last
