@@ -1242,6 +1242,173 @@ def main():
         f"{_t_pathological:.3f}s",
     )
 
+    # ---- 小黑盒正文清洗 / 正反向识别（导入词库前剔除互动、备注、教程，避免风格词误判反向）----
+    _xhh_social = _xhh.extract_prompt_fields(
+        "最舒服的陪伴，大概就是：一个人放空，一个人忙碌，谁也不打扰谁。\n"
+        "一盏暖灯、两把椅子、一段平凡的居家时光。没有刻意摆拍，却藏着生活最自然的松弛感。\n"
+        "💬 互动一下：\n"
+        "你是喜欢慵懒放空，还是安静做自己的事？\n"
+        "如果是你，会选择哪把椅子？\n"
+        "你理想中的居家生活是什么样的？\n"
+        "评论区聊聊吧！喜欢这类生活纪实，记得点赞、收藏 ❤\n"
+        "【ChatGPT Image 2.6 完整提示词】\n"
+        "生成一张写实居家照片，25岁成年女性坐在沙发上，穿米色针织衫，柔和室内光，手机随拍质感，竖幅3:4。"
+    )
+    check(
+        "xhh extract: 剔除互动引导与完整提示词前的帖子文案",
+        "生成一张写实居家照片" in _xhh_social["positive"]
+        and all(
+            word not in _xhh_social["positive"] + _xhh_social["negative"]
+            for word in ("最舒服", "互动一下", "评论区", "点赞", "收藏", "会选择", "理想中的")
+        )
+        and "完整提示词" not in _xhh_social["positive"],
+        str(_xhh_social)[:240],
+    )
+
+    _xhh_style = _xhh.extract_prompt_fields(
+        "提示词分享：2016怀旧，夜晚卧室书房场景，年轻女生坐在书桌白色塑料椅子上，回头看向镜头，"
+        "露背细吊带闪片短裙，长发，桌面摆放打开的笔记本电脑，旧家用电脑摄像头截图，低清晰度，"
+        "JPG压缩噪点，轻微色偏，微弱镜头眩光，颗粒感，暗角，氛围感\n"
+        "2张：2016怀旧，夜晚卧室书房，年轻女生坐在深色木质靠背椅子上，低清晰度，JPG压缩噪点，画面朦胧复古"
+    )
+    check(
+        "xhh extract: 正向风格描述（低清晰度/噪点/眩光）不误判为反向",
+        _xhh_style["negative"] == ""
+        and "低清晰度" in _xhh_style["positive"]
+        and "2016怀旧" in _xhh_style["positive"]
+        and "2张：" not in _xhh_style["positive"]
+        and "提示词分享" not in _xhh_style["positive"],
+        str(_xhh_style)[:240],
+    )
+
+    _xhh_label_style = _xhh.extract_prompt_fields(
+        "【主体人设】年轻东亚女生24岁，教师，长发，穿黑色针织上衣\n"
+        "【场景环境】明亮教室，柔和自然光\n"
+        "【负面提示词】卡通，插画，动漫，畸形肢体，多余手指，过度磨皮，浓重滤镜，模糊，低分辨率。"
+    )
+    check(
+        "xhh extract: 同行【负面提示词】正文归反向且不残留标签",
+        "卡通" in _xhh_label_style["negative"]
+        and "负面提示词" not in _xhh_label_style["negative"]
+        and "黑色针织上衣" in _xhh_label_style["positive"]
+        and "卡通" not in _xhh_label_style["positive"],
+        str(_xhh_label_style)[:240],
+    )
+
+    _xhh_paren = _xhh.extract_prompt_fields(
+        "正向提示词（Positive Prompt）：\n"
+        "一张年轻东亚女性居家自拍，穿白色上衣，自然室内光。\n"
+        "反向提示词（Negative Prompt）：\n"
+        "多人入镜、男性、塑料皮肤、过度磨皮、水印、文字。"
+    )
+    check(
+        "xhh extract: 括号补注的中英文标签识别",
+        "居家自拍" in _xhh_paren["positive"]
+        and "塑料皮肤" in _xhh_paren["negative"]
+        and "Positive Prompt" not in _xhh_paren["positive"]
+        and "Negative Prompt" not in _xhh_paren["negative"],
+        str(_xhh_paren)[:240],
+    )
+
+    _xhh_figures = _xhh.extract_prompt_fields(
+        "前言评论\n"
+        "图一正向提示词\n"
+        "人物坐在饮品店木椅上，穿米白色针织衫，柔和室内光，写实摄影。\n"
+        "负向提示词\n"
+        "鞋子不一致，脚部畸形，手指畸形，过度磨皮，模糊，水印。\n"
+        "图二提示词\n"
+        "Young Chinese woman, wearing black knit top, standing sideways, city street, photo, 8k."
+    )
+    check(
+        "xhh extract: 图一/图二提示词与负向段落不串段",
+        "米白色针织衫" in _xhh_figures["positive"]
+        and "Young Chinese woman" in _xhh_figures["positive"]
+        and "鞋子不一致" in _xhh_figures["negative"]
+        and "Young Chinese woman" not in _xhh_figures["negative"]
+        and "前言评论" not in _xhh_figures["positive"]
+        and "图二提示词" not in _xhh_figures["positive"],
+        str(_xhh_figures)[:260],
+    )
+
+    _xhh_inline = _xhh.extract_prompt_fields(
+        "正向提示词（约300字）：\n"
+        "22岁成年东亚女性，甜美微笑，泳池躺椅，柔和日光，手机原相机质感。\n"
+        "负面提示词：\n"
+        "未成年、人体畸形、多余手指、塑料皮肤、模糊、水印。\n\n"
+        "生成一张竖版暗黑哥特童话风写真：年轻成年亚洲女性，黑色长直发，白色蕾丝短裙，"
+        "巨大黑色十字架，室内复古摄影棚，高清精致写真质感。负面：血腥、暴力、背景杂乱、过曝、3D渲染、水印、文字。"
+    )
+    check(
+        "xhh extract: 行内负面标签切分与新正向段落不被反向吞并",
+        "泳池躺椅" in _xhh_inline["positive"]
+        and "生成一张竖版暗黑" in _xhh_inline["positive"]
+        and "血腥、暴力" in _xhh_inline["negative"]
+        and "血腥、暴力" not in _xhh_inline["positive"]
+        and "负面：" not in _xhh_inline["negative"],
+        str(_xhh_inline)[:260],
+    )
+
+    _xhh_emphasis = _xhh.extract_prompt_fields(
+        "正文提示词：\n"
+        "超写实女性背影人像，浅香槟粉丝绸长裙，樱花枝影投在背部，暖米色墙面，9:16竖幅，85mm镜头。\n"
+        "负面提示词：\n"
+        "低清晰度，低分辨率，模糊，噪点，过度锐化，塑料皮肤，人体结构错误，水印，文字。\n\n"
+        "特别强调：\n"
+        "保持原图的人物背影角度、双臂提起裙摆、暖米色背景和低饱和暖色调。不要重新设计场景。"
+    )
+    _xhh_limit = _xhh.extract_prompt_fields(
+        "image2.5提示词：\n"
+        "9:16竖版，26岁东亚女性，黑色高马尾，浅灰色针织上衣，黑色短裙，公寓楼梯，柔和自然光，写实摄影。\n"
+        "负面限制：胸部裸露，未成年人、极端广角畸变、膝盖扭曲、水印、Logo。"
+    )
+    check(
+        "xhh extract: 特别强调归回正向，负面限制/工具前缀标签识别",
+        "保持原图的人物背影角度" in _xhh_emphasis["positive"]
+        and "保持原图的人物背影角度" not in _xhh_emphasis["negative"]
+        and "低清晰度" in _xhh_emphasis["negative"]
+        and "公寓楼梯" in _xhh_limit["positive"]
+        and "image2.5提示词" not in _xhh_limit["positive"]
+        and "胸部裸露" in _xhh_limit["negative"]
+        and "负面限制" not in _xhh_limit["negative"],
+        f"{str(_xhh_emphasis)[:150]} | {str(_xhh_limit)[:150]}",
+    )
+
+    _xhh_steps = _xhh.extract_prompt_fields(
+        "1. 打开豆包→图片生成→模型选 5.5\n"
+        "2.输入提示词：\n"
+        "一张逼真竖构图复古CCD夜间闪光全身实拍照片，25岁成年韩国女性，单膝跪地姿势，白色短衬衫，黑色短裙，"
+        "白色过膝长筒袜，旧校园走廊，柔和闪光灯，真实皮肤纹理。\n"
+        "3. 交作业\n"
+        "4.点点关注不迷路\n"
+        "人物仅供参考，换服饰和生成写真直接用你的人物替换即可\n"
+        "正向提示词：\n"
+        "单人女性剪影保持固定姿态，暗黑战斗服，金色液态熔岩长发，纯黑背景，电影级光影，超写实概念艺术。\n"
+        "负面提示词：\n"
+        "人物移动，镜头推拉，低清晰度，背景杂乱，水印[heygirl_诶嘿][heygirl_诶嘿]"
+    )
+    _xhh_tutorial = _xhh.extract_prompt_fields(
+        "一、前言\n"
+        "最近我把 ComfyUI 捡回来玩，但是用手机操作不大方便，于是让 AI 帮我写了造梦工坊。\n"
+        "二、使用\n"
+        "打开浏览器访问页面，点击卡片，输入提示词，然后生成。\n"
+        "这个工具免费分享，禁止倒卖，模型和 LoRA 下载后放到文件夹里。\n"
+        "评论区欢迎交流。"
+    )
+    check(
+        "xhh extract: 剔除使用步骤/作者备注/表情占位符，教程长文不导入",
+        "单膝跪地姿势" in _xhh_steps["positive"]
+        and "金色液态熔岩长发" in _xhh_steps["positive"]
+        and "保持固定姿态" not in _xhh_steps["negative"]
+        and all(
+            word not in _xhh_steps["positive"] + _xhh_steps["negative"]
+            for word in ("打开豆包", "交作业", "点点关注", "人物仅供参考", "heygirl")
+        )
+        and "单膝跪地姿势" in _xhh_steps["positive"]
+        and _xhh_tutorial["positive"] == ""
+        and _xhh_tutorial["negative"] == "",
+        f"{str(_xhh_steps)[:170]} | {str(_xhh_tutorial)[:100]}",
+    )
+
     # ---- 限流：账户级失败桶只用于观察/退避，绝不能在验密前拦住正确密码 ----
     for source_ip in ("203.0.113.10", "203.0.113.11"):
         for index in range(5):

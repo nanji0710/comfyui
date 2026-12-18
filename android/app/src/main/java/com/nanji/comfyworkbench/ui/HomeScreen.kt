@@ -167,49 +167,53 @@ internal fun HomeScreen(
         }
     }
 
-    // 预热词库 / 画廊 / 队列计数和最近作品；切回页面或从二级页返回时同步缓存。
-    // 手动点刷新（reload 变化）时绕过期时间，强制刷新首页所有区块。
+    // 预热词库 / 画廊 / 队列计数和最近作品；切回页面、从二级页返回或手动全局刷新时
+    // 各区块并行刷新，尤其最近作品不再排在词库后面等；画廊始终重新拉取，避免旧缓存
+    // 命中 TTL 后界面一直停在旧列表。
     LaunchedEffect(refreshKey, reload) {
         val epoch = WorkbenchStore.epoch
         val force = reload != handledReload
         if (force) handledReload = reload
-        if (force || WorkbenchStore.prompts == null || WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
-            runCatching { api.prompts() }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    WorkbenchStore.savePrompts(it)
-                    prompts = it
+        coroutineScope {
+            launch {
+                if (force || WorkbenchStore.prompts == null || WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
+                    runCatching { api.prompts() }.onSuccess {
+                        if (epoch == WorkbenchStore.epoch) {
+                            WorkbenchStore.savePrompts(it)
+                            prompts = it
+                        }
+                    }
+                } else {
+                    prompts = WorkbenchStore.prompts
                 }
             }
-        } else {
-            prompts = WorkbenchStore.prompts
-        }
-        if (force || WorkbenchStore.gallery == null || WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)) {
-            var favsNow: Set<String>? = null
-            runCatching { api.favorites() }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    favorites = it
-                    favsNow = it
+            launch {
+                // 最近作品：先用内存缓存立即显示，再拉最新覆盖；收藏与作品并行，不因 TTL 跳过
+                coroutineScope {
+                    val favDeferred = async { runCatching { api.favorites() }.getOrNull() }
+                    val galleryResult = runCatching { api.gallery(GALLERY_FETCH_LIMIT) }
+                    val favsNow = favDeferred.await()
+                    if (epoch == WorkbenchStore.epoch) {
+                        if (favsNow != null) favorites = favsNow
+                        galleryResult.onSuccess {
+                            WorkbenchStore.saveGallery(it, favsNow)
+                            gallery = it
+                        }
+                    }
                 }
             }
-            runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    WorkbenchStore.saveGallery(it, favsNow)
-                    gallery = it
+            launch {
+                if (force || WorkbenchStore.queue == null || WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE)) {
+                    runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
+                        if (epoch == WorkbenchStore.epoch) {
+                            WorkbenchStore.saveQueue(it)
+                            queueRuns = it
+                        }
+                    }
+                } else {
+                    queueRuns = WorkbenchStore.queue
                 }
             }
-        } else {
-            gallery = WorkbenchStore.gallery
-            favorites = WorkbenchStore.favorites ?: emptySet()
-        }
-        if (force || WorkbenchStore.queue == null || WorkbenchStore.isStale(WorkbenchStore.queueAt, WorkbenchStore.TTL_QUEUE)) {
-            runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
-                    WorkbenchStore.saveQueue(it)
-                    queueRuns = it
-                }
-            }
-        } else {
-            queueRuns = WorkbenchStore.queue
         }
     }
 
@@ -217,6 +221,30 @@ internal fun HomeScreen(
         queueRuns.orEmpty().filter { it.isActive }
     }
     val hasActiveRuns = activeRuns.isNotEmpty()
+    var hasSeenActiveRuns by remember { mutableStateOf(emptySet<String>()) }
+    var galleryReload by remember { mutableStateOf(0) }
+    val activeIdSet = activeRuns.map { it.id }.toSet()
+    // 任意一个任务从队列里结束时立刻补拉一次作品，不等 TTL / 手动刷新。
+    LaunchedEffect(activeIdSet) {
+        if (hasSeenActiveRuns.any { it !in activeIdSet }) galleryReload += 1
+        hasSeenActiveRuns = activeIdSet
+    }
+    LaunchedEffect(galleryReload) {
+        if (galleryReload == 0) return@LaunchedEffect
+        val epoch = WorkbenchStore.epoch
+        coroutineScope {
+            val favDeferred = async { runCatching { api.favorites() }.getOrNull() }
+            val galleryResult = runCatching { api.gallery(GALLERY_FETCH_LIMIT) }
+            val favsNow = favDeferred.await()
+            if (epoch == WorkbenchStore.epoch) {
+                if (favsNow != null) favorites = favsNow
+                galleryResult.onSuccess {
+                    WorkbenchStore.saveGallery(it, favsNow)
+                    gallery = it
+                }
+            }
+        }
+    }
     var liveRunId by remember { mutableStateOf<String?>(null) }
     val activeRunsNow by rememberUpdatedState(activeRuns)
     val livePagerState = rememberPagerState(

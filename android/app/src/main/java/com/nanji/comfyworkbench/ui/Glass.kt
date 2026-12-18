@@ -37,6 +37,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,8 +53,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -435,6 +438,16 @@ fun GlassTextField(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    // 内部保留完整 TextFieldValue（选区/光标/输入法组合态）；只有外部真正替换了正文
+    // （抽卡、词库选择、小黑盒导入等）才同步并重置光标，避免调整光标时被父级重组弹回开头。
+    var fieldValue by remember {
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+    }
+    LaunchedEffect(value, fieldValue.text) {
+        if (fieldValue.text != value) {
+            fieldValue = TextFieldValue(text = value, selection = TextRange(value.length))
+        }
+    }
     val shape = RoundedCornerShape(13.dp)
     val borderColor = when {
         focused -> GlassColors.Blue.copy(alpha = 0.55f)
@@ -463,8 +476,11 @@ fun GlassTextField(
                 .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
             BasicTextField(
-                value = value,
-                onValueChange = onValueChange,
+                value = fieldValue,
+                onValueChange = { next ->
+                    fieldValue = next
+                    if (next.text != value) onValueChange(next.text)
+                },
                 enabled = enabled,
                 interactionSource = interaction,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
@@ -481,7 +497,7 @@ fun GlassTextField(
                 modifier = Modifier.fillMaxWidth(),
                 decorationBox = { inner ->
                     Box {
-                        if (value.isEmpty() && placeholder != null) {
+                        if (fieldValue.text.isEmpty() && placeholder != null) {
                             Text(
                                 placeholder,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),

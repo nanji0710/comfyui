@@ -254,20 +254,18 @@ def _strip_html_markup(s: str) -> str:
 
 
 def _strip_emoji_placeholders(s: str) -> str:
-    """线性去掉 `[cube...]` / `[emoji...]` 占位符。"""
+    """线性去掉 `[cube...]` / `[emoji...]` / `[heygirl...]` 占位符。"""
     low = s.lower()
     out: list[str] = []
     i = 0
     n = len(s)
+    marks = ("[cube", "[emoji", "[heygirl")
     while i < n:
-        a = low.find("[cube", i)
-        b = low.find("[emoji", i)
-        if a < 0:
-            start = b
-        elif b < 0:
-            start = a
-        else:
-            start = a if a < b else b
+        start = -1
+        for mark in marks:
+            found = low.find(mark, i)
+            if found >= 0 and (start < 0 or found < start):
+                start = found
         if start < 0:
             out.append(s[i:])
             break
@@ -327,6 +325,34 @@ _BOILERPLATE_RES = [
 _TRAILING_TAGS_RE = re.compile(r"(?:\s*#[^\s#，。,]+)+\s*$")
 _URL_RE = re.compile(r"https?://\S+", re.I)
 _PURE_MD_RE = re.compile(r"^[\s\-—=_*~·`]{3,}$")
+# 互动引导/作者备注/使用步骤等非提示词文字（导入词库前统一剔除）。
+_SOCIAL_LINE_RE = re.compile(
+    r"(?:互动一下|评论区|留言区|点+点?关注|不迷路|求关注|求三连|关注我|"
+    r"记得.{0,12}(?:点赞|收藏|关注|分享)|喜欢.{0,14}(?:点赞|收藏)|"
+    r"欢迎.{0,8}(?:返图|讨论|交流|分享)|交作业|盒友们|喝油们|更多(?:作品|提示词|教程))"
+)
+_SOCIAL_QUESTION_RE = re.compile(
+    r"^(?:如果?是你|你是喜欢|你更喜欢|你会选择|你理想|你觉得|你们|大家).{0,38}[？?]$"
+)
+_META_LINE_RES = (
+    re.compile(r"^[（(]?\s*(?:ps|附注|附|注|备注|说明|叠甲|声明|温馨提示|前排提醒|前排)\s*[）)]?\s*[:：]", re.I),
+    re.compile(
+        r"^(?:仅供学习|仅供参考|仅供学习参考|禁止倒卖|禁止商用|侵权必删|侵删|"
+        r"转载请注明|无不良引导|个人观点|个人想法|不喜勿喷|纯分享|免费分享|无偿分享)"
+    ),
+    re.compile(r"(?:提示词|配方).{0,12}(?:不包含|选择性搭配|可自行|根据自己需求修改|超过千字|无法发送)"),
+    re.compile(r"^(?:以下|下方|下面).{0,12}(?:所有)?(?:图片|作品|提示词).{0,24}(?:生成|制作|来源|均)"),
+    re.compile(r"^(?:人物|服饰|五官|动作|背景|表情|发型|体型)[^，。]{0,10}仅供参考"),
+    re.compile(r"^.{0,24}(?:直接用|换成|替换).{0,12}替换即可"),
+    re.compile(r"^图\s*[一二三四五六七八九十\d]+\s*(?:由|为|使用).{0,24}(?:生成|制作|绘制)"),
+    re.compile(r"^[A-Za-z][A-Za-z0-9._+\-]{0,24}\s*(?:由|为|使用).{0,16}(?:生成|制作)"),
+    re.compile(
+        r"^(?:打开|进入|启动).{0,12}(?:豆包|即梦|微信|小黑盒|ComfyUI|Midjourney|Stable\s*Diffusion|SD).{0,40}(?:→|->)"
+    ),
+    re.compile(r"^(?:点击|点选|选择).{0,12}(?:→|->).{0,30}$"),
+    re.compile(r"^(?:交作业|作业|点+点?关注|关注不迷路|学会了?)[。.!！?？]*$"),
+    re.compile(r"^(?:欢迎|记得).{0,12}(?:评论区|讨论|交流|返图|互相学习)"),
+)
 # 小黑盒客户端会把本地图片缓存路径（如 /data/user/0/com.max.xiaoheihe/cache/
 # ucrop.../0_1797340223981.png）误粘进正文，识别提示词前要清掉这些路径/图片名。
 _MEDIA_URL_RE = re.compile(
@@ -452,7 +478,10 @@ def _clean_lines(text: str) -> list[str]:
     out: list[str] = []
     for raw in (text or "")[:MAX_PROMPT_TEXT].splitlines()[:MAX_LINES]:
         line = raw[:MAX_LINE_CHARS].replace("**", "").replace("__", "").strip()
+        line = re.sub(r"^#{1,6}\s*", "", line)
         line = re.sub(r"^\d+\s*[.、．)）]\s*", "", line)
+        # 「2张：」「图一：」这类分段前缀不属于提示词正文
+        line = re.sub(r"^(?:\d+\s*张|图\s*[一二三四五六七八九十\d]+)\s*[:：]\s*(?=\S)", "", line)
         line = re.sub(r"^[>\-•·]+\s*", "", line).strip()
         if not line:
             if out and out[-1] != "":
@@ -472,6 +501,12 @@ def _clean_lines(text: str) -> list[str]:
         if not line:
             continue
         if any(rx.search(line) for rx in _BOILERPLATE_RES):
+            continue
+        if (
+            _SOCIAL_LINE_RE.search(line)
+            or _SOCIAL_QUESTION_RE.match(line)
+            or any(rx.search(line) for rx in _META_LINE_RES)
+        ):
             continue
         # 只有话题标签的行（常见于帖子结尾）
         if re.fullmatch(r"(?:#[^\s#]+[\s，,]*)+", line):
@@ -563,86 +598,276 @@ def _negative_score(line: str) -> tuple[int, int, int]:
 
 
 def _line_is_negative(line: str) -> bool:
-    hits, total, terms = _negative_score(line)
-    if hits < 2 or total == 0:
+    """仅把真正的高密度负向标签清单判为反向，避免把含风格词的正向整句/段落误判。"""
+    line = (line or "").strip()
+    if not line:
         return False
+    hits, total, terms = _negative_score(line)
+    if total < 3 or hits < 2 or terms < 2:
+        return False
+    tokens = _tokens(line)
+    lengths = [len(re.sub(r"\s+", "", token)) for token in tokens]
+    if not lengths:
+        return False
+    avg_len = sum(lengths) / len(lengths)
+    max_len = max(lengths)
     ratio = hits / total
-    return ratio >= 0.45 or (hits >= 3 and terms >= 3 and ratio >= 0.25) or terms >= 4
+    sentences = line.count("。") + line.count("！") + line.count("？")
+    if sentences > 1 or max_len > 40 or avg_len > 18:
+        return False
+    return (ratio >= 0.6 and terms >= 3) or (
+        ratio >= 0.45 and hits >= 4 and terms >= 4 and avg_len <= 15
+    )
 
 
-# 标签：长标签（提示词）或带冒号/括号/独立成行的短标签才算，避免正文里的「正向/反向」误伤
-_NEG_LABEL = (
-    r"(?:反向提示词|负面提示词|负向提示词|反向词|负面词|负向词|negative\s*prompt|negative|"
-    r"反向\s*prompt|反向|负面|负向)"
+def _line_is_tag_list(line: str) -> bool:
+    """短词堆叠的标签清单（正向/反向都有），用于区分整句画面描述。"""
+    tokens = _tokens(line)
+    if len(tokens) < 4:
+        return False
+    lengths = [len(re.sub(r"\s+", "", token)) for token in tokens]
+    avg_len = sum(lengths) / len(lengths)
+    sentences = line.count("。") + line.count("！") + line.count("？")
+    return sentences <= 1 and avg_len <= 12 and max(lengths) <= 24
+
+
+# 标签词表：覆盖 【负面提示词】/【ChatGPT Image 2.6 完整提示词】/正向提示词（Positive Prompt）/
+# 负向提示词使用如下：/图一正向提示词/图二提示词/正文提示词/image2.5提示词：/提示词分享： 等写法。
+_NEG_LABEL_TERMS = (
+    "反向负面提示词", "负面反向提示词", "反向负面词", "负面反向词",
+    "反向主提示词", "负面主提示词", "负向主提示词", "反向词", "负面词", "负向词",
+    "反向提示词", "负面提示词", "负向提示词",
+    "负面限制", "反向限制", "负面约束", "反向约束",
+    "negative prompts", "negative prompt", "reverse prompt",
+    "反向 prompt", "反向prompt", "negative", "反向", "负面", "负向",
 )
-_POS_LABEL = (
-    r"(?:正向提示词|正面提示词|正像提示词|正向词|正面词|positive\s*prompt|positive|"
-    r"正向\s*prompt|prompt|正向|正面)"
+_POS_LABEL_TERMS = (
+    "完整图片生成提示词", "完整图片提示词", "完整生成提示词", "完整提示词",
+    "图片生成提示词", "图片提示词", "生成图片提示词", "生图提示词", "生成提示词",
+    "画图提示词", "文生图提示词", "绘画提示词", "正向主提示词", "正面主提示词", "正向主词",
+    "正向提示词", "正面提示词", "正像提示词", "正向词", "正面词",
+    "正文提示词", "输入提示词", "提示词分享", "提示词使用如下", "提示词如下",
+    "提示词模板", "提示词参考", "提示词", "main prompt", "full prompt",
+    "positive prompts", "positive prompt", "prompt prompt", "positive", "prompt",
 )
-_DELIM_TAIL = r"(?P<tail>(?:\s*[】\]）)])?\s*(?:[:：]\s*|\s+|$))(?P<rest>.*)$"
+_NEG_BARE = frozenset({"反向", "负面", "负向", "negative"})
+_POS_BARE = frozenset({"正向", "正面", "positive", "prompt"})
 
 
-def _label_matcher(label: str, allow_bare_short: bool) -> re.Pattern[str]:
-    # 先匹配带冒号/括号/行尾的长标签；positive/prompt/短词中文只有在冒号/括号/行尾或
-    # 后面接空白时才算，避免「正向思考」「prompt engineering」这种正文误判。
-    prefix = r"^\s*(?:[>\-*•·]+\s*)?(?:[【\[（(]\s*)?"
-    return re.compile(prefix + r"(?P<label>" + label + r")(?P<after>[】\]）)]?\s*[:：]?\s*)(?P<rest>.*)$", re.I)
+def _terms_re(terms) -> str:
+    return "|".join(re.escape(term) for term in sorted(set(terms), key=len, reverse=True))
 
 
-_NEG_LINE_RE = re.compile(
-    r"^\s*(?:[>\-*•·]+\s*)?(?:[【\[（(]\s*)?"
-    r"(?P<label>反向提示词|负面提示词|负向提示词|反向词|负面词|负向词|negative\s*prompt|reverse\s*prompt|"
-    r"negative|反向\s*prompt|反向|负面|负向)"
-    r"(?P<close>[】\]）)])?(?P<sep>\s*[:：]|\s+|$)(?P<rest>.*)$",
-    re.I,
+_IMAGE_MARK = r"(?:(?:图片|图|第)\s*[0-9一二三四五六七八九十]{1,3}\s*张?\s*[:：]?\s*|[Pp]\d{1,2}\s*[:：.]?\s*)?"
+_TOOL_PREFIX = (
+    r"(?:(?:chatgpt(?:\s*image)?|gpt(?:\s*image)?|image|豆包|即梦|seedream|comfyui|"
+    r"midjourney|nano\s*banana)\s*[\d.+\-]*\s*)?"
 )
-_POS_LINE_RE = re.compile(
-    r"^\s*(?:[>\-*•·]+\s*)?(?:[【\[（(]\s*)?"
-    r"(?P<label>正向提示词|正面提示词|正像提示词|正向词|正面词|positive\s*prompt|prompt\s*prompt|"
-    r"positive|正向\s*prompt|prompt|正向|正面)"
-    r"(?P<close>[】\]）)])?(?P<sep>\s*[:：]|\s+|$)(?P<rest>.*)$",
-    re.I,
-)
+_PAREN_OPT = r"(?:\s*[（(][^）)\n]{1,36}[）)])?"
+_SUFFIX_OPT = r"(?:\s*(?:使用)?(?:如下|方法|示例|模板|参考))?"
 
-# 行内第二个标签：只在有冒号/括号的完整标签处切
+
+def _compile_label_regex(terms, bare: frozenset[str]) -> re.Pattern[str]:
+    long_terms = [term for term in terms if term not in bare]
+    alt = _terms_re(long_terms)
+    return re.compile(
+        r"^\s*(?:[>\-*•·]+\s*)?"
+        + _IMAGE_MARK
+        + _TOOL_PREFIX
+        + r"(?P<label>"
+        + alt
+        + r")"
+        + _PAREN_OPT
+        + _SUFFIX_OPT
+        + r"\s*(?P<sep>[:：]|\s+|$)(?P<rest>.*)$",
+        re.I,
+    )
+
+
+def _compile_bare_regex(bare: frozenset[str]) -> re.Pattern[str]:
+    alt = _terms_re(bare)
+    return re.compile(
+        r"^\s*(?:[>\-*•·]+\s*)?"
+        + _IMAGE_MARK
+        + _TOOL_PREFIX
+        + r"(?P<label>"
+        + alt
+        + r")"
+        + _PAREN_OPT
+        + _SUFFIX_OPT
+        + r"\s*(?P<sep>[:：]|$)(?P<rest>.*)$",
+        re.I,
+    )
+
+
+_NEG_LABEL_LINE_RE = _compile_label_regex(_NEG_LABEL_TERMS, _NEG_BARE)
+_POS_LABEL_LINE_RE = _compile_label_regex(_POS_LABEL_TERMS, _POS_BARE)
+_NEG_BARE_LINE_RE = _compile_bare_regex(_NEG_BARE)
+_POS_BARE_LINE_RE = _compile_bare_regex(_POS_BARE)
+
+_BRACKET_LINE_RE = re.compile(
+    r"^\s*(?:[>\-*•·]+\s*)?[【\[]\s*(?P<head>[^】\]\n]{1,48})\s*[】\]]\s*(?P<rest>.*)$"
+)
+_NEG_WORD_RE = re.compile(r"反向|负面|负向|negative|reverse", re.I)
+_POS_WORD_RE = re.compile(r"正向|正面|正像|positive", re.I)
+
+_NEG_INLINE_TERMS = tuple(
+    term for term in _NEG_LABEL_TERMS if term not in _NEG_BARE
+) + tuple(sorted(_NEG_BARE, key=len, reverse=True))
+_POS_INLINE_TERMS = (
+    "完整图片生成提示词", "完整图片提示词", "完整生成提示词", "完整提示词",
+    "图片生成提示词", "生成图片提示词", "生图提示词", "生成提示词", "画图提示词",
+    "正向主提示词", "正面主提示词", "正向提示词", "正面提示词", "正向词", "正面词",
+    "正文提示词", "输入提示词", "正向", "正面", "positive prompt", "positive", "prompt prompt",
+)
+_INLINE_BOUNDARY = r"(?:^|(?<=[\s，,。；;|]))"
 _NEG_INLINE_RE = re.compile(
-    r"(?:^|[\s，,。；;|])(?:【\s*)?(?:反向提示词|负面提示词|负向提示词|reverse\s*prompt|negative\s*prompt|negative)"
-    r"\s*(?:】|\])?\s*[:：]\s*",
+    _INLINE_BOUNDARY
+    + r"(?:【\s*|\[\s*)?(?:"
+    + _terms_re(_NEG_INLINE_TERMS)
+    + r")(?:\s*[（(][^）)\n]{1,20}[）)])?\s*(?:】|\])?\s*[:：]\s*",
     re.I,
 )
 _POS_INLINE_RE = re.compile(
-    r"(?:^|[\s，,。；;|])(?:【\s*)?(?:正向提示词|正面提示词|positive\s*prompt|positive)"
-    r"\s*(?:】|\])?\s*[:：]\s*",
+    _INLINE_BOUNDARY
+    + r"(?:【\s*|\[\s*)?(?:"
+    + _terms_re(_POS_INLINE_TERMS)
+    + r")(?:\s*[（(][^）)\n]{1,20}[）)])?\s*(?:】|\])?\s*[:：]\s*",
     re.I,
 )
 
 
-_SHORT_LABELS = {"正向", "正面", "反向", "负面", "负向", "positive", "negative", "prompt"}
+def _bracket_label_kind(head: str) -> str | None:
+    low = (head or "").strip().lower()
+    if not low:
+        return None
+    if _NEG_WORD_RE.search(low):
+        if re.search(r"提示词|词|prompt|negative|reverse|反向|负面|负向", low):
+            return "negative"
+        return None
+    if re.search(r"提示词|prompt|正向|正面|positive", low):
+        return "positive"
+    return None
+
+
+def _clean_label_rest(rest: str) -> str:
+    rest = (rest or "").strip()
+    rest = re.sub(r"^\*+|\*+$", "", rest).strip()
+    rest = re.sub(r"^[:：\-—|]\s*", "", rest).strip()
+    return rest
 
 
 def _label_of(line: str) -> tuple[str | None, str]:
     """识别整行开头的标签，返回 (kind, 同行剩余内容)。"""
-    for kind, rx in (("negative", _NEG_LINE_RE), ("positive", _POS_LINE_RE)):
+    line = (line or "").strip()
+    if not line:
+        return None, ""
+    m = _BRACKET_LINE_RE.match(line)
+    if m:
+        kind = _bracket_label_kind(m.group("head"))
+        if kind:
+            return kind, _clean_label_rest(m.group("rest") or "")
+    for kind, rx in (
+        ("negative", _NEG_LABEL_LINE_RE),
+        ("positive", _POS_LABEL_LINE_RE),
+        ("negative", _NEG_BARE_LINE_RE),
+        ("positive", _POS_BARE_LINE_RE),
+    ):
         m = rx.match(line)
-        if not m:
-            continue
-        label = (m.group("label") or "").strip().lower()
-        close = m.group("close") or ""
-        sep = m.group("sep") or ""
-        rest = (m.group("rest") or "").strip()
-        # 短标签（正向/反向/positive/negative/prompt）只接受冒号、右括号、行尾（或后面为空），
-        # 避免「prompt engineering」「Positive results ...」这类正文被误判成标签。
-        if label in _SHORT_LABELS and not close and not re.search(r"[:：]", sep) and rest:
-            continue
-        return kind, _clean_label_rest(rest)
+        if m:
+            return kind, _clean_label_rest(m.group("rest") or "")
     return None, ""
 
 
-def _clean_label_rest(rest: str) -> str:
-    rest = rest.strip()
-    rest = re.sub(r"^\*+|\*+$", "", rest).strip()
-    rest = re.sub(r"^[:：\-—|]\s*", "", rest).strip()
-    return rest
+_POSITIVE_START_RE = re.compile(
+    r"^(?:请|帮我|帮忙|麻烦)?\s*(?:生成|绘制|画|制作|创作|设计|输出|来)(?:一张|一个|一幅|一组|一段)?|"
+    r"^(?:一张|一位|一名|一个|一幅|一组|画面中?|主体为?|写实|超写实|真实|摄影|照片)",
+    re.I,
+)
+_EN_POSITIVE_START_RE = re.compile(
+    r"^(?:generate|create|a\s+(?:photo|photorealistic|realistic|portrait|woman|girl|man|young)|"
+    r"photorealistic|realistic\s+)",
+    re.I,
+)
+_POSITIVE_HEADING_RE = re.compile(
+    r"^(?:特别强调|重点强调|强调|补充说明|补充要求|画面要求|生成要求|额外要求|最后要求|注意事项?)"
+    r"\s*[:：]\s*(?P<rest>.*)$"
+)
+_IMAGE_PROMPT_RE = re.compile(
+    r"人物|女性|男性|女孩|男孩|少女|少年|女子|男子|人像|肖像|面部|五官|皮肤|头发|发型|发丝|"
+    r"妆容|表情|眼神|姿势|姿态|动作|手势|服装|服饰|穿搭|上衣|衬衫|外套|裙|裤|鞋|靴|袜|"
+    r"手套|帽子|配饰|首饰|耳环|项链|背景|场景|环境|构图|取景|视角|机位|镜头|焦段|光圈|"
+    r"光线|光影|照明|色调|氛围|色彩|写实|摄影|照片|写真|自拍|相机|手机拍摄|画质|质感|"
+    r"高清|分辨率|竖版|竖幅|横版|宽幅|画幅|比例|插画|动漫|二次元|渲染|cosplay|特写|全身|"
+    r"半身|中景|远景|景深|虚化|胶片|颗粒|曝光|白平衡|画面|手指|肢体|人体|腿|腰|臂|"
+    r"风景|山水|建筑|街道|室内|户外|静物|动物|猫咪|小狗|花草|花卉|鲜花|树木|森林|天空|城市|卧室|客厅|厨房|咖啡|食物|"
+    r"\b(?:photorealistic|portrait|woman|women|girl|girls|man|men|wearing|dress|skirt|shirt|"
+    r"pants|shoes|hair|eyes|face|skin|pose|standing|sitting|bedroom|room|background|"
+    r"photo|camera|lens|lighting|composition|detailed|masterpiece|highres|absurdres|"
+    r"best quality|solo|1girl|1boy|anime|cinematic|landscape|scenery|animal|cat|dog|flower|tree|"
+    r"sky|water|mountain|city|street|interior|8k|4k|hdr|uhd)\b",
+    re.I,
+)
+_ARTICLE_META_RE = re.compile(
+    r"(?:教程|教学|前言|叠甲|本期|上期|下期|我们|本人|大家|盒友|小黑盒|评论区|点赞|收藏|"
+    r"关注我|点点?关注|不迷路|转发|三连|返图|安装|下载|解压|文件夹|启动器|浏览器|网站|网址|"
+    r"注册|登录|部署|点击|按钮|页面|步骤|懒人包|合集|网盘|up主|UP主|小编|萌新|新手|"
+    r"代码基础|个人想法|免费分享|禁止倒卖|本工具|该工具|写作|写代码|代码|官方文档|"
+    r"通俗解释|中文翻译|英文原版|自定义指令|模型能力|工具权限|提示词最佳实践|"
+    r"图中我|我使用了|我上传了|我添加了|提示词中在|还增加了|接下来|正文复制)"
+    r"|\b(?:prompt engineering|write|writing|code|coding|openai|api|user|assistant)\b",
+    re.I,
+)
+
+
+def _visual_signal_count(text: str) -> int:
+    return len({m.group(0).lower() for m in _IMAGE_PROMPT_RE.finditer(text or "")})
+
+
+def _looks_like_article_text(text: str) -> bool:
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    if not lines:
+        return False
+    meta = sum(1 for line in lines if _ARTICLE_META_RE.search(line))
+    if len(lines) <= 2:
+        return meta >= 1 and meta / len(lines) >= 0.5
+    if len(lines) >= 4 and meta >= 3 and meta / len(lines) >= 0.22:
+        return True
+    return meta >= 2 and meta / len(lines) >= 0.4
+
+
+def _is_importable_positive_text(text: str) -> bool:
+    if not (text or "").strip():
+        return False
+    if _looks_like_article_text(text):
+        return False
+    return _visual_signal_count(text) >= 2
+
+
+def _looks_like_positive_start(line: str) -> bool:
+    line = (line or "").strip()
+    if len(line) < 24 or _line_is_tag_list(line) or _line_is_negative(line):
+        return False
+    if not (_POSITIVE_START_RE.match(line) or _EN_POSITIVE_START_RE.match(line)):
+        return False
+    return _visual_signal_count(line) >= 2
+
+
+def _looks_like_positive_prose(line: str) -> bool:
+    line = (line or "").strip()
+    if len(line) < 30 or _line_is_tag_list(line) or _POSITIVE_HEADING_RE.match(line):
+        return False
+    signals = _visual_signal_count(line)
+    if signals < 3:
+        return False
+    hits, total, _terms = _negative_score(line)
+    ratio = hits / total if total else 0.0
+    tokens = _tokens(line)
+    avg_len = sum(len(re.sub(r"\s+", "", token)) for token in tokens) / max(1, len(tokens))
+    if avg_len < 6.5:
+        return False
+    return ratio <= 0.35 or signals >= 7
+
 
 
 def _clean_value(lines: list[str]) -> str:
@@ -654,121 +879,168 @@ def _clean_value(lines: list[str]) -> str:
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
     text = text.strip(" \t\n\r|｜")
     # 去掉包住整个值的一层引号
-    if len(text) >= 2 and ((text[0] == text[-1] and text[0] in "\"'“”‘’") or (text[0] == "【" and text[-1] == "】")):
+    if len(text) >= 2 and (
+        (text[0] == text[-1] and text[0] in "\"'“”‘’") or (text[0] == "【" and text[-1] == "】")
+    ):
         text = text[1:-1].strip()
     return text[:MAX_PROMPT].strip()
 
 
-def _split_lines_from_rest(rest: str, kind: str, out: dict[str, list[str]]) -> None:
-    """处理一行标签后的剩余内容：可能同一行还带着另一个标签（正向…反向…）。"""
-    rest = rest.strip()
-    if not rest:
-        return
-    other_re = _NEG_INLINE_RE if kind == "positive" else _POS_INLINE_RE
-    other_kind = "negative" if kind == "positive" else "positive"
-    m = other_re.search(rest)
-    if not m:
-        out[kind].append(rest)
-        return
-    before = rest[: m.start()].strip(" \t，,。；;|")
-    after = rest[m.end():].strip()
-    if before:
-        out[kind].append(before)
-    if after:
-        _split_lines_from_rest(after, other_kind, out)
+def _append_inline_line(
+    line: str,
+    current: str | None,
+    sections: dict[str, list[str]],
+    preamble: list[str],
+) -> tuple[str | None, bool, bool]:
+    """把一行按行内标签（如“……写真质感。负面：血腥……”）切成多段追加。"""
+    found_pos = False
+    found_neg = False
+    pos = 0
+    n = len(line)
+    while pos <= n:
+        m_neg = _NEG_INLINE_RE.search(line, pos)
+        m_pos = _POS_INLINE_RE.search(line, pos)
+        chosen: tuple[re.Match[str], str] | None = None
+        if m_neg is not None:
+            chosen = (m_neg, "negative")
+        if m_pos is not None and (chosen is None or m_pos.start() < chosen[0].start()):
+            chosen = (m_pos, "positive")
+        if chosen is None:
+            tail = line[pos:].strip(" \t，,。；;|")
+            if tail:
+                if current == "positive":
+                    sections["positive"].append(tail)
+                elif current == "negative":
+                    sections["negative"].append(tail)
+                else:
+                    preamble.append(tail)
+            break
+        match, new_kind = chosen
+        before = line[pos:match.start()].strip(" \t，,。；;|")
+        if before:
+            if current == "positive":
+                sections["positive"].append(before)
+            elif current == "negative":
+                sections["negative"].append(before)
+            else:
+                preamble.append(before)
+        if new_kind == "positive":
+            found_pos = True
+        else:
+            found_neg = True
+        current = new_kind
+        pos = match.end()
+    return current, found_pos, found_neg
 
 
 def extract_prompt_fields(text: str) -> dict[str, Any]:
     """从帖子纯文本里识别正向 / 反向提示词。
 
     规则：
-      1. 显式标签（正向提示词 / 反向提示词 / Positive prompt / Negative prompt ...）优先，
-         按标签区间切分；同一行出现两个标签也能切开。
-      2. 没有标签时按行/段做负向特征打分：只有集中出现多个常见负向词才判为反向；
-         没有明显负向块时，整段正文都当作正向，反向留空。
-      3. 只有反向标签时，标签前的正文当作正向（有内容的话）。
+      1. 先剔除互动引导、作者备注、使用步骤等非提示词文字；
+      2. 显式标签（正向提示词 / 反向提示词 / 完整提示词 / 负面限制 / 负面： ...）优先，
+         支持括号标题、英文别名、括号补注、行内标签、图一/图二等写法；
+      3. 有正向/完整提示词标签时丢弃标签前的帖子引言；只有反向标签时引言按提示词候选检查；
+      4. 没有标签时按行判断，只有明显是负向标签清单的行才归反向，带「低清晰度/噪点」等
+         风格词的正向整句/段落仍归正向；
+      5. 负向标签之后新开始的完整正向段落（如「生成一张……」）或「特别强调：」段落归回正向。
     """
-    text = (text or "")[:MAX_PROMPT_TEXT]
+    text = _strip_emoji_placeholders((text or "")[:MAX_PROMPT_TEXT])
     lines = _clean_lines(text)
     if not lines:
         return {"positive": "", "negative": "", "method": "empty"}
 
-    pos_lines: list[str] = []
-    neg_lines: list[str] = []
+    sections: dict[str, list[str]] = {"positive": [], "negative": []}
     preamble: list[str] = []
     current: str | None = None
-    saw_label = False
-    sections: dict[str, list[str]] = {"positive": [], "negative": []}
+    saw_positive_label = False
+    saw_negative_label = False
+    after_blank = False
 
     for line in lines:
         if not line:
-            if current == "positive":
-                sections["positive"].append("")
-            elif current == "negative":
-                sections["negative"].append("")
-            elif preamble and preamble[-1] != "":
-                preamble.append("")
+            after_blank = True
             continue
         kind, rest = _label_of(line)
         if kind:
-            saw_label = True
+            if kind == "positive":
+                saw_positive_label = True
+            else:
+                saw_negative_label = True
             current = kind
-            _split_lines_from_rest(rest, kind, sections)
+            if rest:
+                current, fp, fn = _append_inline_line(rest, current, sections, preamble)
+                saw_positive_label = saw_positive_label or fp
+                saw_negative_label = saw_negative_label or fn
+            after_blank = False
             continue
-        if current is None:
-            preamble.append(line)
+
+        if current == "negative":
+            m = _POSITIVE_HEADING_RE.match(line)
+            if m and (after_blank or len(line) <= 24):
+                current = "positive"
+                heading_rest = (m.group("rest") or "").strip()
+                if heading_rest:
+                    current, fp, fn = _append_inline_line(heading_rest, current, sections, preamble)
+                    saw_positive_label = saw_positive_label or fp
+                    saw_negative_label = saw_negative_label or fn
+                after_blank = False
+                continue
+            if _looks_like_positive_start(line) and (after_blank or len(line) >= 32):
+                current = "positive"
+
+        if current == "positive" and not saw_negative_label and _line_is_negative(line):
+            sections["negative"].append(line)
         else:
-            # 行内第二标签（无行首标签时）也可能出现在普通行里，如「反向提示词：…」
-            sections[current].append(line)
+            current, fp, fn = _append_inline_line(line, current, sections, preamble)
+            saw_positive_label = saw_positive_label or fp
+            saw_negative_label = saw_negative_label or fn
+        after_blank = False
 
-    if saw_label:
-        pos_text = _clean_value(sections["positive"])
-        neg_text = _clean_value(sections["negative"])
+    pos_lines = sections["positive"]
+    neg_lines = sections["negative"]
 
-        if not pos_text and not neg_text:
-            # 只有标签没有内容：直接当作没识别到，别把标签本身当提示词
-            return {"positive": "", "negative": "", "method": "empty"}
-        if not pos_text and preamble:
-            # 反向标签在前、正向正文没写标签的情况
-            pre = _clean_value(preamble)
-            if pre:
-                pos_text = pre
-        method = "label"
-        # 标签只标了正向，但后面跟着一整段明显负向 tag 列表时，再把负向分出来
-        if pos_text and not neg_text:
-            moved_neg: list[str] = []
-            stay: list[str] = []
-            for line in pos_text.splitlines():
-                if line.strip() and _line_is_negative(line):
-                    moved_neg.append(line.strip())
-                else:
-                    stay.append(line)
-            if moved_neg:
-                candidate = _clean_value(stay)
-                if candidate:
-                    pos_text = candidate
-                    neg_text = _clean_value(moved_neg)
-        return {"positive": pos_text, "negative": neg_text, "method": method}
+    # 被塞进反向区的整句正向描述（长句、多个画面特征、不是短标签清单）放回正向
+    if neg_lines:
+        kept_neg: list[str] = []
+        rescued: list[str] = []
+        for line in neg_lines:
+            stripped = line.strip()
+            if stripped and _looks_like_positive_prose(stripped):
+                rescued.append(stripped)
+            elif stripped:
+                kept_neg.append(stripped)
+        neg_lines = kept_neg
+        if rescued:
+            pos_lines.extend(rescued)
 
-    # 没有标签（或标签为空）：按行做负向特征判断，其余归正向
-    pos_lines = []
-    neg_lines = []
-    for line in lines:
-        if not line:
-            continue
-        if _line_is_negative(line):
-            neg_lines.append(line)
-        else:
-            pos_lines.append(line)
+    # 没有正向标签/正向区块时，标签前的引言可能是未加标签的正向提示词；
+    # 有正向标签时引言只是帖子文案，直接丢弃。
+    if not pos_lines and preamble and not saw_positive_label:
+        pos_lines = preamble
+
     pos_text = _clean_value(pos_lines)
     neg_text = _clean_value(neg_lines)
+
+    if pos_text and not _is_importable_positive_text(pos_text):
+        pos_text = ""
+    if neg_text and _looks_like_article_text(neg_text):
+        neg_text = ""
+    if not pos_text and neg_text and _visual_signal_count(text) < 2:
+        tag_like = any(_line_is_negative(line) or _line_is_tag_list(line) for line in neg_text.splitlines())
+        if not tag_like:
+            neg_text = ""
+
     if not pos_text and not neg_text:
-        pos_text = _clean_value(lines)
-    if neg_text:
+        method = "empty"
+    elif saw_positive_label or saw_negative_label:
+        method = "label"
+    elif neg_text:
         method = "heuristic" if pos_text else "negative_only"
     else:
-        method = "positive_only" if pos_text else "empty"
+        method = "positive_only"
     return {"positive": pos_text, "negative": neg_text, "method": method}
+
 
 
 def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, Any]:
