@@ -61,6 +61,7 @@ import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.XhhExtractResult
+import com.nanji.comfyworkbench.data.XhhPost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -728,6 +729,313 @@ fun XhhImportSheet(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun XhhLoginSheet(
+    api: WorkbenchApi,
+    force: Boolean = false,
+    onLoggedIn: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFFF8F8FB),
+        scrimColor = Color(0x61101218),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+            }
+        },
+    ) {
+        XhhLoginPanel(
+            api = api,
+            force = force,
+            onLoggedIn = onLoggedIn,
+            onClose = onDismiss,
+        )
+    }
+}
+
+/** 小黑盒推荐流帖子详情：打开后自动识别正向/反向提示词，可编辑并存入词库。 */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun XhhPostExtractSheet(
+    api: WorkbenchApi,
+    post: XhhPost,
+    isAdmin: Boolean,
+    onDismiss: () -> Unit,
+    onSaved: () -> Unit = {},
+    onNeedLogin: () -> Unit = {},
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var loading by remember(post.id) { mutableStateOf(true) }
+    var error by remember(post.id) { mutableStateOf<String?>(null) }
+    var result by remember(post.id) { mutableStateOf<XhhExtractResult?>(null) }
+    var positiveText by remember(post.id) { mutableStateOf("") }
+    var negativeText by remember(post.id) { mutableStateOf("") }
+    var positiveChecked by remember(post.id) { mutableStateOf(true) }
+    var negativeChecked by remember(post.id) { mutableStateOf(true) }
+    var saving by remember(post.id) { mutableStateOf(false) }
+    var saveError by remember(post.id) { mutableStateOf<String?>(null) }
+
+    fun extract() {
+        if (loading && result != null) return
+        loading = true
+        error = null
+        saveError = null
+        scope.launch {
+            try {
+                val r = api.xhhExtract(post.url)
+                result = r
+                positiveText = r.positive
+                negativeText = r.negative
+                positiveChecked = r.positive.isNotBlank()
+                negativeChecked = r.negative.isNotBlank()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val code = (e as? ApiException)?.errorCode
+                if (code == "need_login" || (e as? ApiException)?.code == 401) {
+                    onDismiss()
+                    onNeedLogin()
+                    return@launch
+                }
+                error = e.message ?: "识别失败，请稍后重试"
+            } finally {
+                loading = false
+            }
+        }
+    }
+
+    LaunchedEffect(post.id) { extract() }
+
+    val hasPositive = result?.positive?.isNotBlank() == true
+    val hasNegative = result?.negative?.isNotBlank() == true
+    val canSave = (positiveChecked && positiveText.isNotBlank()) ||
+        (negativeChecked && negativeText.isNotBlank())
+
+    fun saveSelected() {
+        if (saving || !canSave) return
+        val jobs = mutableListOf<Triple<String, String, String>>()
+        val title = post.title.trim().ifBlank { "小黑盒帖子" }.take(28)
+        if (positiveChecked && positiveText.isNotBlank()) {
+            jobs.add(Triple("positive", positiveText.trim(), "$title · 正向"))
+        }
+        if (negativeChecked && negativeText.isNotBlank()) {
+            jobs.add(Triple("negative", negativeText.trim(), "$title · 反向"))
+        }
+        if (jobs.isEmpty()) return
+        saving = true
+        saveError = null
+        scope.launch {
+            val failures = mutableListOf<String>()
+            var savedAny = false
+            for ((kind, text, label) in jobs) {
+                try {
+                    api.createPrompt(
+                        text = text,
+                        label = label.take(60),
+                        kind = kind,
+                        template = "小黑盒",
+                        shared = null,
+                    )
+                    savedAny = true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    failures.add("${if (kind == "positive") "正向" else "反向"}保存失败：${e.message ?: "网络错误"}")
+                }
+            }
+            saving = false
+            if (savedAny) {
+                Toast.makeText(context, "已存入提示词库", Toast.LENGTH_SHORT).show()
+                onSaved()
+                onDismiss()
+            } else {
+                saveError = failures.joinToString("\n").ifBlank { "保存失败" }
+            }
+        }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = Color(0xFFF8F8FB),
+        scrimColor = Color(0x61101218),
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp),
+            ) {
+                XhhSheetHeader(title = "识别结果", onClose = onDismiss)
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier
+                            .size(38.dp)
+                            .background(GlassColors.PurpleSoft, RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            post.author.trim().take(1).ifBlank { "黑" },
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = GlassColors.Purple,
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            post.title.trim().ifBlank { "小黑盒帖子" },
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = GlassColors.Ink,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            buildString {
+                                append("小黑盒")
+                                if (post.author.isNotBlank()) append(" · ").append(post.author)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            color = GlassColors.InkFaint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                when {
+                    loading -> {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "正在读取帖子并识别提示词…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GlassColors.InkSoft,
+                            )
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        XhhSkeleton()
+                        Spacer(Modifier.height(12.dp))
+                    }
+                    error != null -> {
+                        Text(
+                            error.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.Danger,
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        GlassButton(
+                            onClick = { extract() },
+                            enabled = !loading,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("重试", color = GlassColors.Ink, fontWeight = FontWeight.SemiBold)
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                    result != null -> {
+                        if (hasPositive) {
+                            XhhResultCard(
+                                title = "正向提示词",
+                                pill = "正向",
+                                pillColor = GlassColors.Purple,
+                                pillBackground = GlassColors.PurpleSoft,
+                                checked = positiveChecked,
+                                onCheckedChange = { positiveChecked = it },
+                                value = positiveText,
+                                onValueChange = {
+                                    positiveText = it
+                                    if (!positiveChecked) positiveChecked = true
+                                },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        if (hasNegative) {
+                            XhhResultCard(
+                                title = "反向提示词",
+                                pill = "反向",
+                                pillColor = Color(0xFFB8640D),
+                                pillBackground = GlassColors.OrangeSoft,
+                                checked = negativeChecked,
+                                onCheckedChange = { negativeChecked = it },
+                                value = negativeText,
+                                onValueChange = {
+                                    negativeText = it
+                                    if (!negativeChecked) negativeChecked = true
+                                },
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        if (!hasPositive && !hasNegative) {
+                            Text(
+                                "这篇帖子没有识别到正向或反向提示词（可能提示词在图片里或正文没有文字）。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GlassColors.InkSoft,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                        }
+                        saveError?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
+                            Spacer(Modifier.height(8.dp))
+                        }
+                    }
+                }
+            }
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 14.dp),
+                ) {
+                    Text("关闭", color = GlassColors.Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                }
+                GlassButton(
+                    onClick = { saveSelected() },
+                    enabled = result != null && canSave && !saving && !loading,
+                    filled = true,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 14.dp),
+                ) {
+                    if (saving) {
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(7.dp))
+                    }
+                    Text(
+                        if (saving) "正在保存…" else "存入词库",
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp,
+                    )
                 }
             }
         }

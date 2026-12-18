@@ -1096,6 +1096,8 @@ def main():
     # 小黑盒导入接口：未登录拒绝；不触发浏览器就能校验的输入错误直接返回
     status, data = jcall(f"{PUB}/workbench/api/xhh/status")
     check("xhh: 匿名访问被拒 401", status == 401, f"{status} {data}")
+    status, data = jcall(f"{PUB}/workbench/api/xhh/feed")
+    check("xhh feed: 匿名访问被拒 401", status == 401, f"{status} {data}")
     status, data = jcall(
         f"{PUB}/workbench/api/xhh/extract",
         "POST",
@@ -1172,6 +1174,53 @@ def main():
     check(
         "xhh: owner 键归一化（空串/local 同 profile）",
         _xhh.XhhService.profile_id("") == _xhh.XhhService.profile_id("local"),
+    )
+    _feed_payload = {
+        "result": {
+            "items": [
+                {
+                    "type": "link",
+                    "info": {
+                        "linkid": "199231252",
+                        "title": "<em>ai提示词</em>（8）",
+                        "description": "负面<em>提示词</em>：未成年、服装穿模、过度磨皮、模糊、水印",
+                        "topics": [{"name": "AI"}],
+                        "user": {"username": "测试作者"},
+                        "create_at": 1797082285,
+                        "comment_num": 12,
+                        "imgs": ["a.png"],
+                    },
+                },
+                {
+                    "type": "link",
+                    "info": {
+                        "linkid": "197025105",
+                        "title": "这个一点放不出来",
+                        "description": "这个真放不出来我提示词试试群里能不能发",
+                        "topics": [{"name": "AI"}],
+                        "user": {"username": "测试作者"},
+                        "create_at": 1797000000,
+                    },
+                },
+                {"type": "space", "info": {"height": 10}},
+            ]
+        }
+    }
+    _feed_posts = _xhh.parse_search_items(_feed_payload)
+    check(
+        "xhh feed: 解析搜索接口只取 link 帖子",
+        len(_feed_posts) == 2
+        and _feed_posts[0]["title"] == "ai提示词（8）"
+        and _feed_posts[0]["author"] == "测试作者"
+        and _feed_posts[0]["topics"] == ["AI"]
+        and _feed_posts[0]["image_count"] == 1,
+        str(_feed_posts),
+    )
+    check(
+        "xhh feed: 过滤非 AI 生图提示词帖子",
+        _xhh.is_ai_prompt_post(_feed_posts[0])
+        and not _xhh.is_ai_prompt_post(_feed_posts[1]),
+        str([_xhh.is_ai_prompt_post(p) for p in _feed_posts]),
     )
     _huge_text = "a," * 100000 + "low quality, blurry, watermark"
     _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"

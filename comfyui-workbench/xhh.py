@@ -23,7 +23,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 
 MAX_INPUT = 4000
 MAX_PROMPT = 8000
@@ -34,6 +34,47 @@ MAX_RAW_HTML = 100_000
 MAX_PROMPT_TEXT = 32_000
 MAX_LINE_CHARS = 8_000
 MAX_LINES = 2_000
+
+# 小黑盒提示词推荐流：按这些关键词轮换搜索并只筛出 AI 生图提示词相关帖子。
+FEED_QUERIES: tuple[str, ...] = (
+    "AI提示词",
+    "正向提示词",
+    "反向提示词",
+    "AI绘画 提示词",
+    "AI生图 提示词",
+    "豆包 提示词",
+    "即梦 提示词",
+    "ComfyUI 提示词",
+    "Midjourney 提示词",
+    "Stable Diffusion 提示词",
+    "AI写真 提示词",
+    "人像 提示词",
+)
+_SEARCH_PAGE_URL = "https://www.xiaoheihe.cn/app/search/list?q={query}"
+_SEARCH_API_MARK = "/bbs/app/api/general/search/v1"
+_FEED_AI_PROMPT_RE = re.compile(r"提示词|\bprompt\b|positive\s*prompt|negative\s*prompt|咒语", re.I)
+_FEED_STRONG_PROMPT_RE = re.compile(
+    r"正向\s*提示词|反向\s*提示词|负面\s*提示词|负向\s*提示词|"
+    r"positive\s*prompt|negative\s*prompt|提示词\s*[:：]|prompt\s*[:：]",
+    re.I,
+)
+_FEED_AI_MODEL_RE = re.compile(
+    r"midjourney|\bmj\b|stable\s*diffusion|\bsd(?:xl|3)?\b|\bflux\b|comfyui|novelai|"
+    r"dall.?e|nano\s*banana|seedream|ideogram|leonardo|liblib|豆包|即梦|可灵|通义|千问|"
+    r"qwen|chatgpt|\bgpt\b|gemini|image\s*2|ai绘(?:画|图)|ai生图|ai画图|ai写真|ai人像|"
+    r"文生图|图生图|ai\s*绘画|ai\s*生图",
+    re.I,
+)
+_FEED_VISUAL_RE = re.compile(
+    r"人像|写真|摄影|构图|镜头|画幅|画面|场景|光影|光线|风格|写实|插画|动漫|二次元|"
+    r"cosplay|\bcos\b|渲染|出图|生图|绘画|绘图|时装|穿搭|服装|穿模|磨皮|水印|模糊|畸形|"
+    r"肢体|手指|皮肤|画质|质感|真实|清纯|御姐|少女|女性|男性|"
+    r"美女|帅哥|全身|半身|特写|背景|8k|4k|竖版|横版|比例|采样|种子|lora|controlnet|"
+    r"\bcfg\b|steps|hair|hairstyle|outfit|wearing|dress|skirt|shirt|pants|shoes|pose|"
+    r"standing|sitting|character|anime|photo|cinematic|skin|lip|eyes|face|camera|lighting|"
+    r"portrait|quality|detail|masterpiece",
+    re.I,
+)
 
 
 def _norm_owner_key(owner_key: str | None) -> str:
@@ -805,6 +846,80 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
 # 持久化浏览器服务（单个工作线程，Playwright 同步 API 全在里面跑）
 # --------------------------------------------------------------------------
 
+def _search_text(raw: Any, limit: int = 600) -> str:
+    text = html.unescape(str(raw or ""))
+    text = _strip_html_markup(text)
+    return re.sub(r"\s+", " ", text).strip()[:limit]
+
+
+def parse_search_items(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """解析小黑盒搜索接口 `/bbs/app/api/general/search/v1` 里的 link 帖子。"""
+    result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result, dict):
+        return []
+    items = result.get("items")
+    if not isinstance(items, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in items[:200]:
+        if not isinstance(item, dict) or item.get("type") != "link":
+            continue
+        info = item.get("info")
+        if not isinstance(info, dict):
+            continue
+        link_id = str(info.get("linkid") or "").strip()
+        if not _POST_ID_RE.fullmatch(link_id):
+            continue
+        title = _search_text(info.get("title"), 300)
+        description = _search_text(info.get("description"), 600)
+        topics: list[str] = []
+        raw_topics = info.get("topics")
+        if isinstance(raw_topics, list):
+            for topic in raw_topics[:8]:
+                if isinstance(topic, dict):
+                    name = _search_text(topic.get("name"), 40)
+                    if name:
+                        topics.append(name)
+        user = info.get("user") if isinstance(info.get("user"), dict) else {}
+        author = _search_text(user.get("username"), 80)
+        try:
+            created_at = int(info.get("create_at") or 0)
+        except (TypeError, ValueError):
+            created_at = 0
+        imgs = info.get("imgs") if isinstance(info.get("imgs"), list) else info.get("thumbs")
+        image_count = len(imgs) if isinstance(imgs, list) else 0
+        out.append({
+            "id": link_id,
+            "title": title,
+            "description": description,
+            "author": author,
+            "created_at": created_at,
+            "topics": topics,
+            "image_count": min(image_count, 99),
+            "url": normalize_post_url(link_id),
+        })
+    return out
+
+
+def is_ai_prompt_post(post: dict[str, Any]) -> bool:
+    """只保留和 AI 生图提示词相关的帖子，过滤普通 AI 闲聊/新闻。"""
+    title = str(post.get("title") or "")
+    desc = str(post.get("description") or "")
+    topics = " ".join(str(item) for item in (post.get("topics") or [])[:8])
+    text = f"{title}\n{desc}"
+    scope = f"{text}\n{topics}"
+    has_prompt = bool(_FEED_AI_PROMPT_RE.search(text))
+    has_model = bool(_FEED_AI_MODEL_RE.search(scope))
+    has_visual = bool(_FEED_VISUAL_RE.search(scope))
+    if _FEED_STRONG_PROMPT_RE.search(text) and (has_visual or has_model or len(desc) >= 80):
+        return True
+    if has_prompt and (has_model or has_visual):
+        return True
+    if has_model and has_visual and len(desc) >= 60:
+        return True
+    return False
+
+
 class XhhService:
     MAX_PENDING_TOTAL = 8
     MAX_PENDING_PER_OWNER = 2
@@ -818,6 +933,7 @@ class XhhService:
         self._contexts: dict[str, Any] = {}
         self._login_pages: dict[str, Any] = {}
         self._qr_sessions: dict[str, dict[str, Any]] = {}
+        self._feed_sessions: dict[str, dict[str, Any]] = {}
         self._closed = False
         self._queue_lock = threading.Lock()
         self._pending_total = 0
@@ -908,6 +1024,13 @@ class XhhService:
         self._rate_hit([f"extract:owner:{owner}"], 20, 600.0)
         return self._submit(owner, self._extract_worker, owner, url, timeout=55.0)
 
+    def feed(self, owner_key: str, cursor: str = "", limit: int = 12) -> dict[str, Any]:
+        owner = _norm_owner_key(owner_key)
+        self._rate_hit([f"feed:owner:{owner}"], 120, 600.0)
+        return self._submit(
+            owner, self._feed_worker, owner, str(cursor or ""), int(limit or 12), timeout=32.0
+        )
+
     def qr_start(self, owner_key: str, force: bool = False) -> dict[str, Any]:
         owner = _norm_owner_key(owner_key)
         self._rate_hit([f"qr:owner:{owner}"], 10, 600.0)
@@ -979,6 +1102,10 @@ class XhhService:
             self._close_login_page(owner_key)
         except Exception:
             pass
+        try:
+            self._close_feed_page(owner_key)
+        except Exception:
+            pass
         ctx = self._contexts.pop(owner_key, None)
         if ctx is not None:
             try:
@@ -1036,6 +1163,10 @@ class XhhService:
                 self._close_login_page(oldest)
             except Exception:
                 pass
+            try:
+                self._close_feed_page(oldest)
+            except Exception:
+                pass
             if ctx is not None:
                 try:
                     ctx.close()
@@ -1088,6 +1219,7 @@ class XhhService:
             except Exception:
                 self._contexts.pop(owner_key, None)
                 self._login_pages.pop(owner_key, None)
+                self._feed_sessions.pop(owner_key, None)
         pw = self._ensure_pw()
         profile_dir = self._profile_dir(owner_key)
         os.makedirs(profile_dir, exist_ok=True)
@@ -1145,6 +1277,16 @@ class XhhService:
             except Exception:
                 pass
         self._qr_sessions.pop(owner_key, None)
+
+    def _close_feed_page(self, owner_key: str) -> None:
+        session = self._feed_sessions.pop(owner_key, None)
+        if isinstance(session, dict):
+            page = session.get("page")
+            if page is not None:
+                try:
+                    page.close()
+                except Exception:
+                    pass
 
     # ── 各操作（都在工作线程里执行） ──────────────────────────────────
 
@@ -1229,6 +1371,166 @@ class XhhService:
                 page.close()
             except Exception:
                 pass
+
+    def _feed_open_query(self, owner_key: str, ctx: Any, session: dict[str, Any], query_index: int) -> None:
+        old_page = session.get("page")
+        if old_page is not None:
+            try:
+                old_page.close()
+            except Exception:
+                pass
+        session["page"] = None
+        captured: list[dict[str, Any]] = []
+        session["captured"] = captured
+        session["harvest_index"] = 0
+        session["query_index"] = int(query_index) % len(FEED_QUERIES)
+        query = FEED_QUERIES[session["query_index"]]
+        page = ctx.new_page()
+        session["page"] = page
+
+        def on_response(resp: Any) -> None:
+            try:
+                if resp.status != 200 or _SEARCH_API_MARK not in resp.url or not _allowed_xhh_url(resp.url):
+                    return
+                if len(captured) >= 40:
+                    return
+                headers = resp.headers if isinstance(resp.headers, dict) else {}
+                try:
+                    declared = int(headers.get("content-length") or 0)
+                except (TypeError, ValueError):
+                    declared = 0
+                if declared > MAX_RESPONSE_CHARS:
+                    return
+                body = resp.text()
+                if len(body) > MAX_RESPONSE_CHARS:
+                    return
+                data = json.loads(body)
+                if isinstance(data, dict):
+                    captured.append(data)
+            except Exception:
+                pass
+
+        page.on("response", on_response)
+        url = _SEARCH_PAGE_URL.format(query=quote(query))
+        try:
+            try:
+                page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            except Exception as exc:  # noqa: BLE001
+                if "ERR_CONNECTION_CLOSED" in str(exc) or "ERR_ABORTED" in str(exc):
+                    try:
+                        page.goto(url, wait_until="domcontentloaded", timeout=15000)
+                    except Exception:
+                        pass
+                else:
+                    raise XhhError(f"打开小黑盒推荐失败：{_short_err(exc)}", "feed_failed", 502) from exc
+            deadline = time.time() + 12.0
+            while time.time() < deadline and not captured:
+                try:
+                    page.wait_for_timeout(200)
+                except Exception:
+                    break
+            if not captured:
+                raise XhhError("没有读到小黑盒推荐内容，请稍后重试", "feed_failed", 502)
+            self._feed_harvest(session)
+        except XhhError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            raise XhhError(f"读取小黑盒推荐失败：{_short_err(exc)}", "feed_failed", 502) from exc
+
+    def _feed_harvest(self, session: dict[str, Any]) -> int:
+        captured = session.get("captured") or []
+        start = int(session.get("harvest_index") or 0)
+        if start >= len(captured):
+            return 0
+        added = 0
+        raw_seen: set[str] = session["raw_seen"]
+        buffer: list[dict[str, Any]] = session["buffer"]
+        for data in captured[start:]:
+            for post in parse_search_items(data):
+                post_id = str(post.get("id") or "")
+                if not post_id or post_id in raw_seen:
+                    continue
+                raw_seen.add(post_id)
+                if is_ai_prompt_post(post):
+                    buffer.append(post)
+                    added += 1
+        session["harvest_index"] = len(captured)
+        return added
+
+    def _feed_scroll(self, session: dict[str, Any]) -> tuple[int, bool]:
+        page = session.get("page")
+        if page is None:
+            return 0, False
+        captured = session.get("captured") or []
+        before = len(captured)
+        try:
+            page.mouse.wheel(0, 5200)
+        except Exception:
+            try:
+                page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            except Exception:
+                pass
+        deadline = time.time() + 5.0
+        while time.time() < deadline and len(captured) <= before:
+            try:
+                page.wait_for_timeout(200)
+            except Exception:
+                break
+        added = self._feed_harvest(session)
+        return added, len(captured) > before
+
+    def _feed_worker(self, owner_key: str, cursor: str, limit: int) -> dict[str, Any]:
+        ctx = self._ensure_context(owner_key)
+        if not self._is_logged_in(ctx):
+            self._close_feed_page(owner_key)
+            raise XhhError("需要先登录小黑盒", "need_login", 401)
+        try:
+            wanted = max(4, min(int(limit or 12), 30))
+        except (TypeError, ValueError):
+            wanted = 12
+        session = self._feed_sessions.get(owner_key)
+        if not str(cursor or "").strip() or not isinstance(session, dict) or session.get("token") != cursor:
+            self._close_feed_page(owner_key)
+            session = {
+                "token": uuid.uuid4().hex[:12],
+                "buffer": [],
+                "raw_seen": set(),
+                "captured": [],
+                "harvest_index": 0,
+                "page": None,
+                "query_index": 0,
+                "no_progress": 0,
+            }
+            self._feed_sessions[owner_key] = session
+            try:
+                self._feed_open_query(owner_key, ctx, session, 0)
+            except Exception:
+                self._close_feed_page(owner_key)
+                raise
+        elif session.get("page") is None:
+            self._feed_open_query(owner_key, ctx, session, int(session.get("query_index") or 0))
+
+        out: list[dict[str, Any]] = []
+        deadline = time.time() + max(8.0, min(18.0, 5.0 + wanted * 0.4))
+        while len(out) < wanted and time.time() < deadline:
+            while session["buffer"] and len(out) < wanted:
+                out.append(session["buffer"].pop(0))
+            if len(out) >= wanted:
+                break
+            added, got_response = self._feed_scroll(session)
+            if added > 0:
+                session["no_progress"] = 0
+                continue
+            session["no_progress"] = int(session.get("no_progress") or 0) + 1
+            threshold = 2 if not got_response else 3
+            if int(session["no_progress"]) >= threshold:
+                next_index = (int(session.get("query_index") or 0) + 1) % len(FEED_QUERIES)
+                if next_index == 0:
+                    # 所有关键词都轮完一遍后清空去重集合，继续下一轮推荐流。
+                    session["raw_seen"].clear()
+                self._feed_open_query(owner_key, ctx, session, next_index)
+                session["no_progress"] = 0
+        return {"posts": out, "cursor": session["token"], "has_more": True}
 
     def _open_login_modal(self, owner_key: str, ctx: Any):
         page = self._login_pages.get(owner_key)
@@ -1529,6 +1831,11 @@ class XhhService:
         for key in list(self._login_pages):
             try:
                 self._close_login_page(key)
+            except Exception:
+                pass
+        for key in list(self._feed_sessions):
+            try:
+                self._close_feed_page(key)
             except Exception:
                 pass
         for ctx in list(self._contexts.values()):

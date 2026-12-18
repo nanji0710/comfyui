@@ -166,6 +166,14 @@ data class XhhPost(
     val createdAt: Long,
     val url: String,
     val imageCount: Int = 0,
+    val description: String = "",
+    val topics: List<String> = emptyList(),
+)
+
+data class XhhFeedPage(
+    val posts: List<XhhPost>,
+    val cursor: String = "",
+    val hasMore: Boolean = true,
 )
 
 data class XhhExtractResult(
@@ -706,6 +714,39 @@ class WorkbenchApi(private val settings: Settings) {
             positive = json.optString("positive"),
             negative = json.optString("negative"),
             method = json.optString("method"),
+        )
+    }
+
+    suspend fun xhhFeed(cursor: String? = null, limit: Int = 12): XhhFeedPage = withContext(Dispatchers.IO) {
+        val query = buildString {
+            append("/workbench/api/xhh/feed?limit=").append(limit)
+            if (!cursor.isNullOrBlank()) append("&cursor=").append(enc(cursor))
+        }
+        val json = call(query, readTimeoutMs = 45000)
+        val list = json.optJSONArray("posts") ?: JSONArray()
+        val posts = (0 until list.length()).map { index ->
+            val post = list.getJSONObject(index)
+            val topics = post.optJSONArray("topics")
+            XhhPost(
+                id = post.optString("id"),
+                title = post.optString("title"),
+                author = post.optString("author"),
+                avatar = post.optString("avatar"),
+                createdAt = post.optLong("created_at", 0L),
+                url = post.optString("url"),
+                imageCount = post.optInt("image_count", 0),
+                description = post.optString("description"),
+                topics = topics?.let { arr ->
+                    (0 until arr.length()).mapNotNull { i ->
+                        arr.optString(i).takeIf { it.isNotBlank() }
+                    }
+                } ?: emptyList(),
+            )
+        }
+        XhhFeedPage(
+            posts = posts,
+            cursor = json.optString("cursor"),
+            hasMore = json.optBoolean("has_more", true),
         )
     }
 
