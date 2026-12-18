@@ -233,18 +233,20 @@ fun XhhImportSheet(
         saveError = null
         scope.launch {
             val failures = mutableListOf<String>()
-            var savedAny = false
+            var savedFragments = 0
+            var skippedFragments = 0
             var nextSaved = savedKinds
             for ((kind, text, label) in jobs) {
                 try {
-                    api.createPrompt(
+                    val result = api.createPrompt(
                         text = text,
                         label = label.take(60),
                         kind = kind,
                         template = "小黑盒",
                         shared = if (isAdmin) share else null,
                     )
-                    savedAny = true
+                    savedFragments += result.saved
+                    skippedFragments += result.skipped
                     nextSaved = nextSaved + kind
                 } catch (e: CancellationException) {
                     throw e
@@ -255,9 +257,16 @@ fun XhhImportSheet(
             }
             savedKinds = nextSaved
             saving = false
-            if (savedAny) onSaved()
             if (failures.isEmpty()) {
-                Toast.makeText(context, "已存入提示词库", Toast.LENGTH_SHORT).show()
+                val msg = when {
+                    savedFragments > 0 && skippedFragments > 0 ->
+                        "已存入 $savedFragments 条，跳过 $skippedFragments 条重复"
+                    savedFragments > 0 -> "已存入提示词库"
+                    skippedFragments > 0 -> "提示词库已有，已跳过"
+                    else -> "没有新增提示词"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                onSaved()
                 onDismiss()
             } else {
                 saveError = failures.joinToString("\n")
@@ -840,17 +849,19 @@ fun XhhPostExtractSheet(
         saveError = null
         scope.launch {
             val failures = mutableListOf<String>()
-            var savedAny = false
+            var savedFragments = 0
+            var skippedFragments = 0
             for ((kind, text, label) in jobs) {
                 try {
-                    api.createPrompt(
+                    val result = api.createPrompt(
                         text = text,
                         label = label.take(60),
                         kind = kind,
                         template = "小黑盒",
                         shared = null,
                     )
-                    savedAny = true
+                    savedFragments += result.saved
+                    skippedFragments += result.skipped
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -858,8 +869,15 @@ fun XhhPostExtractSheet(
                 }
             }
             saving = false
-            if (savedAny) {
-                Toast.makeText(context, "已存入提示词库", Toast.LENGTH_SHORT).show()
+            if (failures.isEmpty()) {
+                val msg = when {
+                    savedFragments > 0 && skippedFragments > 0 ->
+                        "已存入 $savedFragments 条，跳过 $skippedFragments 条重复"
+                    savedFragments > 0 -> "已存入提示词库"
+                    skippedFragments > 0 -> "提示词库已有，已跳过"
+                    else -> "没有新增提示词"
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
                 onSaved()
                 onDismiss()
             } else {

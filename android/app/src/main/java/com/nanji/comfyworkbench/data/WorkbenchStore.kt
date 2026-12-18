@@ -253,9 +253,10 @@ object WorkbenchStore {
         })
     }
 
-    fun saveQueue(list: List<QueueRun>) {
+    fun saveQueue(list: List<QueueRun>, persistToDisk: Boolean = true) {
         queue = list
         queueAt = System.currentTimeMillis()
+        if (!persistToDisk) return
         persist("queue", JSONObject().apply {
             put("at", queueAt)
             put("list", queueJson(list))
@@ -475,6 +476,7 @@ object WorkbenchStore {
         list.forEach { r ->
             put(JSONObject().apply {
                 put("id", r.id)
+                put("template_id", r.templateId)
                 put("template_name", r.templateName)
                 put("status", r.status)
                 put("created_at", r.createdAt)
@@ -483,6 +485,7 @@ object WorkbenchStore {
                 put("batch", r.batch)
                 put("remaining", r.remaining)
                 put("executing", r.executing)
+                put("progress", r.progress)
                 put("error", r.error ?: JSONObject.NULL)
                 put("addr", r.addr)
                 put("token", r.token)
@@ -494,6 +497,7 @@ object WorkbenchStore {
         val o = arr.getJSONObject(i)
         QueueRun(
             id = o.optString("id"),
+            templateId = o.optString("template_id"),
             templateName = o.optString("template_name"),
             status = o.optString("status"),
             createdAt = o.optDouble("created_at", 0.0),
@@ -505,6 +509,7 @@ object WorkbenchStore {
             token = o.optString("token"),
             remaining = o.optInt("remaining", -1),
             executing = o.optBoolean("executing", true),
+            progress = o.optInt("progress", -1),
         )
     }
 

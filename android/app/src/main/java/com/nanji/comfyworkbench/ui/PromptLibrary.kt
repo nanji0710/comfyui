@@ -248,8 +248,13 @@ fun PromptPickerSheet(
                     template = templateName.takeIf { it.isNotBlank() },
                     shared = null,
                 )
-            }.onSuccess {
-                savedHint = "已存进词库"
+            }.onSuccess { result ->
+                savedHint = when {
+                    result.saved > 0 && result.skipped > 0 -> "已存${result.saved}条，跳过重复"
+                    result.saved > 0 -> "已存进词库"
+                    result.duplicate || result.skipped > 0 -> "已存在，已跳过"
+                    else -> "未新增提示词"
+                }
                 reload += 1
             }.onFailure { error = "存进词库失败：${it.message ?: "网络错误"}" }
             saving = false
@@ -749,7 +754,13 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                 editing = null
                 act {
                     if (target == null) {
-                        api.createPrompt(text = text, label = label, kind = kind, shared = shared)
+                        val result = api.createPrompt(text = text, label = label, kind = kind, shared = shared)
+                        if (result.saved <= 0) {
+                            val msg = if (result.duplicate || result.skipped > 0) "提示词已存在，已跳过" else "未新增提示词"
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                        } else if (result.skipped > 0) {
+                            Toast.makeText(context, "已存 ${result.saved} 条，跳过 ${result.skipped} 条重复", Toast.LENGTH_SHORT).show()
+                        }
                     } else {
                         api.updatePrompt(target.id, text = text, label = label, kind = kind, shared = shared)
                     }

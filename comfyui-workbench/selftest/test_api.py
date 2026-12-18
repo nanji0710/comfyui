@@ -901,6 +901,87 @@ def main():
     status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_second.get('id')}", "DELETE", headers=alice_h)
     check("prompts: 删过的再删 404", status == 404, str(status))
 
+    # ---- 提示词自动查重 / 去重 ----
+    probe_neg = "selftest-dedupe-probe blurry edges"
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": probe_neg, "label": "查重A", "kind": "negative"},
+        headers=admin_h,
+    )
+    dedupe_neg_id = (data.get("prompt") or {}).get("id") or ""
+    check(
+        "prompts: 新建唯一反向提示词正常保存",
+        status == 201 and bool(dedupe_neg_id) and data.get("saved") == 1
+        and data.get("skipped") == 0 and data.get("duplicate") is False,
+        f"{status} {str(data)[:120]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "  SELFTEST-DEDUPE-PROBE，Blurry   edges!! ", "label": "查重A重复", "kind": "negative"},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 规范化后重复的反向提示词自动跳过",
+        status == 200 and data.get("saved") == 0 and data.get("skipped") == 1
+        and data.get("duplicate") is True and data.get("id") == dedupe_neg_id,
+        f"{status} {str(data)[:140]}",
+    )
+
+    split_probe = "查重测试独有角色，穿查重测试独有外套，站在查重测试独有场景"
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": split_probe, "label": "分段查重", "kind": "positive"},
+        headers=admin_h,
+    )
+    split_saved = int(data.get("saved") or 0)
+    status2, data2 = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": split_probe, "label": "分段查重重复", "kind": "positive"},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 正向拆分的重复片段全部跳过",
+        status == 201 and split_saved > 0 and status2 == 200
+        and data2.get("saved") == 0 and data2.get("skipped") == split_saved
+        and data2.get("duplicate") is True,
+        f"{status}/{split_saved} {status2} {str(data2)[:120]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "selftest-dedupe-update-target", "label": "查重B", "kind": "negative"},
+        headers=admin_h,
+    )
+    update_probe_id = (data.get("prompt") or {}).get("id") or ""
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{update_probe_id}", "PATCH",
+        {"text": probe_neg},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 修改成重复正文返回 409",
+        status == 409 and data.get("code") == "duplicate" and data.get("existing_id") == dedupe_neg_id,
+        f"{status} {str(data)[:140]}",
+    )
+
+    private_probe = "selftest-private-scope-dedupe"
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": private_probe, "label": "私有查重范围", "kind": "negative", "shared": False},
+        headers=admin_h,
+    )
+    status2, data2 = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": private_probe, "label": "bob 同名私有", "kind": "negative"},
+        headers=bob_h,
+    )
+    check(
+        "prompts: 查重只比较当前账号可见范围",
+        status == 201 and status2 == 201 and data2.get("saved") == 1
+        and data2.get("duplicate") is False,
+        f"{status} {status2} {str(data2)[:120]}",
+    )
+
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
     check("account: 管理员能删账户", status == 200, str(status))
 
@@ -1010,6 +1091,54 @@ def main():
     sess_user = {"Cookie": f"wb_session={session_of(headers)}"}
     status, _ = jcall(f"{EXT}/workbench/api/accounts/logout-all", "POST", {}, headers=sess_user)
     check("sessions: 普通账号不能把别人下线 403", status == 403, str(status))
+
+    # ---- 滑动会话：有操作就顺延 30 天并续期 Cookie；超过 30 天无操作才过期 ----
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "sess1", "password": "sess1234"}
+    )
+    slide_token = session_of(headers)
+    slide_cookie = {"Cookie": f"wb_session={slide_token}"}
+    old_now = time.time()
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "UPDATE sessions SET last_seen=?, expires_at=? WHERE token=?",
+            (old_now - 120, old_now + 10, slide_token),
+        )
+        conn.commit()
+    status, _, headers2 = call_full(f"{EXT}/workbench/api/me", headers=slide_cookie)
+    set_cookie = ""
+    for key, value in headers2.items():
+        if key.lower() == "set-cookie" and "wb_session=" in value:
+            set_cookie = value
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute(
+            "SELECT last_seen, expires_at FROM sessions WHERE token=?", (slide_token,)
+        ).fetchone()
+    now2 = time.time()
+    check(
+        "session: 有操作自动顺延 30 天",
+        status == 200 and row is not None and row[1] > now2 + 29 * 86400 and row[0] > now2 - 30,
+        f"{status} {row}",
+    )
+    check(
+        "session: 顺延时同步续期 Cookie 30 天",
+        "max-age=2592000" in set_cookie.lower(),
+        set_cookie[:140],
+    )
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "UPDATE sessions SET last_seen=?, expires_at=? WHERE token=?",
+            (now2 - 40 * 86400, now2 - 10, slide_token),
+        )
+        conn.commit()
+    status, _ = jcall(f"{EXT}/workbench/api/me", headers=slide_cookie)
+    with sqlite3.connect(DB) as conn:
+        gone = conn.execute("SELECT 1 FROM sessions WHERE token=?", (slide_token,)).fetchone()
+    check(
+        "session: 超过 30 天无操作会过期",
+        status == 401 and gone is None,
+        f"{status} gone={gone}",
+    )
 
     with sqlite3.connect(DB) as conn:
         indexes = set()

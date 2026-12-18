@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,6 +74,7 @@ import coil.imageLoader
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
+import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.async
@@ -153,33 +155,36 @@ internal fun GalleryScreen(
         }
     }
 
-    // 页面停留期间有关联任务在跑：轻量轮询队列，检测到任务结束就立即刷新作品。
+    // 所有页面共用 RunMonitor 的任务状态：停留在作品页时检测到有任务结束就立即刷新作品。
+    val monitorState by RunMonitor.state.collectAsState()
+    DisposableEffect(Unit) {
+        RunMonitor.watch("gallery")
+        onDispose { RunMonitor.unwatch("gallery") }
+    }
+    var lastActiveIds by remember {
+        mutableStateOf(WorkbenchStore.queue.orEmpty().filter { it.isActive }.map { it.id }.toSet())
+    }
+    var islandStarted by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        var lastActive = WorkbenchStore.queue.orEmpty().filter { it.isActive }.map { it.id }.toSet()
-        var islandPrompted = false
-        var idleRounds = 0
-        while (true) {
-            delay(1500)
-            val epoch = WorkbenchStore.epoch
-            val polled = runCatching { api.runs(20) }.getOrNull() ?: continue
-            if (epoch != WorkbenchStore.epoch) break
-            val activeNow = polled.filter { it.isActive }.map { it.id }.toSet()
-            if (activeNow.isNotEmpty() && !islandPrompted) {
-                islandPrompted = true
-                GenerationIslandService.ensureStarted(context)
-            } else if (activeNow.isEmpty()) {
-                islandPrompted = false
-            }
-            if (activeNow != lastActive) WorkbenchStore.saveQueue(polled)
-            if (lastActive.any { it !in activeNow }) liveRefresh += 1
-            lastActive = activeNow
-            if (activeNow.isNotEmpty()) {
-                idleRounds = 0
-            } else {
-                idleRounds += 1
-                if (idleRounds >= 2) break
-            }
+        // 进入作品页时若共享状态里没有活跃任务，轻量拉一次确认是否刚提交了新任务。
+        if (monitorState?.runs?.any { it.isActive } != true) {
+            RunMonitor.refreshNow(minIntervalMs = 600L)
         }
+    }
+    LaunchedEffect(monitorState?.runs) {
+        val runsNow = monitorState?.runs ?: return@LaunchedEffect
+        val activeNow = runsNow.filter { it.isActive }.map { it.id }.toSet()
+        if (activeNow.isNotEmpty()) {
+            if (!islandStarted) {
+                islandStarted = true
+                GenerationIslandService.ensureStarted(context)
+                RunMonitor.ensurePolling()
+            }
+        } else {
+            islandStarted = false
+        }
+        if (lastActiveIds.any { it !in activeNow }) liveRefresh += 1
+        lastActiveIds = activeNow
     }
 
     val allItems = remember(runs) {

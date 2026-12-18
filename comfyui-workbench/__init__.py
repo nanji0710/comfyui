@@ -34,6 +34,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -95,6 +96,10 @@ RUN_TIMEOUT = 1800
 POLL_INTERVAL = 1.0
 
 _TASKS: set[asyncio.Task] = set()
+WORKBENCH_CLIENT_ID = "comfyui-workbench"
+# prompt_id -> {"value": float, "max": float, "percent": int, "updated_at": float}
+_RUN_PROGRESS: dict[str, dict[str, float]] = {}
+_RUN_PROGRESS_LOCK = threading.Lock()
 
 
 # --------------------------------------------------------------------------
@@ -261,7 +266,7 @@ def _xhh_install_owner(account_id: str, request: web.Request) -> str | None:
     return install_owner_key(account_id, install_id)
 
 
-def _session_account(token: str) -> sqlite3.Row | None:
+def _session_account(token: str, request: web.Request | None = None) -> sqlite3.Row | None:
     token = (token or "").strip()
     if not token:
         return None
@@ -279,8 +284,15 @@ def _session_account(token: str) -> sqlite3.Row | None:
             conn.commit()
             return None
         if now - (row["session_seen"] or 0) > 60:
-            conn.execute("UPDATE sessions SET last_seen=? WHERE token=?", (now, token))
+            # 滑动续期：只要会话仍在使用就顺延到 30 天后，实现「30 天无操作才过期」
+            conn.execute(
+                "UPDATE sessions SET last_seen=?, expires_at=? WHERE token=?",
+                (now, now + SESSION_DAYS * 86400, token),
+            )
             conn.commit()
+            # 网页端 Cookie 的 Max-Age 也要跟着续，否则浏览器 30 天后仍会丢掉 Cookie。
+            if request is not None:
+                request["_wb_slide_session"] = True
     return row
 
 
@@ -1088,6 +1100,156 @@ def _run_visible(row: sqlite3.Row | None, owner: str | None) -> bool:
     return bool(row["owner"]) and row["owner"] == owner
 
 
+def _progress_store(prompt_id: str, value: float, max_value: float) -> None:
+    if not prompt_id or max_value <= 0:
+        return
+    percent = int(max(0.0, min(100.0, round(float(value) * 100.0 / float(max_value)))))
+    with _RUN_PROGRESS_LOCK:
+        _RUN_PROGRESS[prompt_id] = {
+            "value": float(value),
+            "max": float(max_value),
+            "percent": percent,
+            "updated_at": time.time(),
+        }
+        if len(_RUN_PROGRESS) > 512:
+            cutoff = time.time() - 3600
+            for key in [k for k, item in _RUN_PROGRESS.items() if item.get("updated_at", 0) < cutoff]:
+                _RUN_PROGRESS.pop(key, None)
+
+
+def _progress_mark_done(prompt_id: str) -> None:
+    if not prompt_id:
+        return
+    with _RUN_PROGRESS_LOCK:
+        _RUN_PROGRESS[prompt_id] = {
+            "value": 1.0,
+            "max": 1.0,
+            "percent": 100,
+            "updated_at": time.time(),
+        }
+
+
+def _progress_get(prompt_id: str) -> dict | None:
+    if not prompt_id:
+        return None
+    with _RUN_PROGRESS_LOCK:
+        item = _RUN_PROGRESS.get(prompt_id)
+        return dict(item) if item is not None else None
+
+
+def _progress_forget(prompt_id: str) -> None:
+    if not prompt_id:
+        return
+    with _RUN_PROGRESS_LOCK:
+        _RUN_PROGRESS.pop(prompt_id, None)
+
+
+def _run_progress(status: str, items: list[dict]) -> int | None:
+    """任务整体进度（0~100）；尚无进度信息返回 None。"""
+    if status == "done":
+        return 100
+    if status not in ("queued", "running"):
+        return None
+    total = len(items)
+    if total <= 0:
+        return None
+    done = sum(1 for item in items if item.get("status") == "done")
+    current = None
+    for item in items:
+        if item.get("status") != "running":
+            continue
+        prompt_id = str(item.get("prompt_id") or "")
+        rec = _progress_get(prompt_id)
+        if rec is not None:
+            current = rec
+            break
+    if current is not None:
+        fraction = max(0.0, min(1.0, float(current.get("value") or 0) / max(1.0, float(current.get("max") or 1))))
+        return max(0, min(100, int(round((done + fraction) * 100.0 / total))))
+    if done > 0:
+        return max(0, min(100, int(round(done * 100.0 / total))))
+    return None
+
+
+def _handle_run_progress_message(raw: str) -> None:
+    try:
+        message = json.loads(raw)
+    except (TypeError, ValueError):
+        return
+    if not isinstance(message, dict):
+        return
+    event = str(message.get("type") or "")
+    data = message.get("data")
+    if not isinstance(data, dict):
+        return
+    if event == "progress_state":
+        prompt_id = str(data.get("prompt_id") or "")
+        nodes = data.get("nodes")
+        if not prompt_id or not isinstance(nodes, dict):
+            return
+        best: tuple[tuple[int, float, float], float, float] | None = None
+        for node_id, node in nodes.items():
+            if not isinstance(node, dict) or str(node.get("state") or "") != "running":
+                continue
+            try:
+                value = float(node.get("value") or 0)
+                max_value = float(node.get("max") or 0)
+            except (TypeError, ValueError):
+                continue
+            if max_value <= 0:
+                continue
+            score = (1 if max_value > 1 else 0, max_value, value / max_value)
+            if best is None or score > best[0]:
+                best = (score, value, max_value)
+        if best is not None:
+            _progress_store(prompt_id, best[1], best[2])
+    elif event == "progress":
+        prompt_id = str(data.get("prompt_id") or "")
+        try:
+            value = float(data.get("value") or 0)
+            max_value = float(data.get("max") or 0)
+        except (TypeError, ValueError):
+            return
+        if prompt_id and max_value > 0:
+            _progress_store(prompt_id, value, max_value)
+    elif event == "execution_success":
+        _progress_mark_done(str(data.get("prompt_id") or ""))
+    elif event in ("execution_error", "execution_interrupted"):
+        _progress_forget(str(data.get("prompt_id") or ""))
+
+
+async def _progress_ws_loop() -> None:
+    while True:
+        try:
+            port = getattr(PromptServer.instance, "port", None) or 8188
+            ws_url = f"ws://127.0.0.1:{port}/ws?clientId={WORKBENCH_CLIENT_ID}"
+            timeout = aiohttp.ClientTimeout(total=None, connect=5, sock_read=None)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.ws_connect(ws_url, heartbeat=30, max_msg_size=4 * 1024 * 1024) as ws:
+                    async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            _handle_run_progress_message(msg.data)
+                        elif msg.type in (aiohttp.WSMsgType.ERROR, aiohttp.WSMsgType.CLOSED):
+                            break
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - ComfyUI 重启期间持续重连即可
+            LOGGER.debug("workbench: progress websocket disconnected", exc_info=True)
+        await asyncio.sleep(3)
+
+
+def _start_progress_listener() -> None:
+    def runner() -> None:
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(_progress_ws_loop())
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("workbench: progress listener stopped")
+
+    threading.Thread(target=runner, name="workbench-progress", daemon=True).start()
+
+
 def _list_runs(
     limit: int = 20,
     owner: str | None = None,
@@ -1147,6 +1309,7 @@ def _list_runs(
             "batch": len(items),
             "remaining": remaining,
             "executing": executing,
+            "progress": _run_progress(row["status"], items),
             "error": (error or "")[:200] or None,
             "owner": owner,
             "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
@@ -2176,6 +2339,76 @@ def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dic
     return [_prompt_public(row) for row in rows]
 
 
+_PROMPT_DEDUPE_RE = re.compile(
+    r"[\s\u3000，,。.、；;：:！!？?·・…\-—_/\\|~`'\"“”‘’（）()【】\[\]{}<>《》]+"
+)
+
+
+def _prompt_dedupe_key(text: Any) -> str:
+    raw = unicodedata.normalize("NFKC", str(text or "")).lower()
+    return _PROMPT_DEDUPE_RE.sub("", raw)
+
+
+def _prompt_dedupe_map(
+    conn: sqlite3.Connection,
+    owner: str | None,
+    kind: str,
+    exclude_id: str | None = None,
+) -> dict[str, str]:
+    """当前账号可见范围内，同一 kind 的规范化正文 -> 已有提示词 id。"""
+    rows = conn.execute(
+        "SELECT id, text, owner, shared FROM prompts WHERE kind=?",
+        (kind,),
+    ).fetchall()
+    mapping: dict[str, str] = {}
+    for row in rows:
+        rid = str(row["id"] or "")
+        if exclude_id and rid == exclude_id:
+            continue
+        if owner is not None:
+            row_owner = str(row["owner"] or "")
+            if not bool(row["shared"]) and (not row_owner or row_owner != owner):
+                continue
+        key = _prompt_dedupe_key(row["text"])
+        if key:
+            mapping.setdefault(key, rid)
+    return mapping
+
+
+def _dedupe_prompts(owner: str | None = None) -> int:
+    """清掉当前范围内规范化正文完全相同的提示词，保留共享优先、再保留最早的一条。"""
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            f"SELECT {_PROMPT_COLUMNS} FROM prompts ORDER BY shared DESC, created_at ASC, id ASC"
+        ).fetchall()
+        seen: set[tuple[str, str]] = set()
+        removed = 0
+        for row in rows:
+            if owner is not None:
+                row_owner = str(row["owner"] or "")
+                if not bool(row["shared"]) and (not row_owner or row_owner != owner):
+                    continue
+            kind = _prompt_kind(row["kind"])
+            key = _prompt_dedupe_key(row["text"])
+            if not key:
+                continue
+            ident = (kind, key)
+            if ident in seen:
+                # 普通账号只能清理自己的提示词，不能借去重删除共享或他人的记录。
+                if owner is not None and (
+                    bool(row["shared"]) or str(row["owner"] or "") != owner
+                ):
+                    continue
+                conn.execute("DELETE FROM prompts WHERE id=?", (row["id"],))
+                removed += 1
+            else:
+                seen.add(ident)
+        if removed:
+            conn.commit()
+            LOGGER.info("workbench: 提示词去重清理了 %s 条重复项", removed)
+    return removed
+
+
 def _save_prompt(
     text: str,
     label: str | None,
@@ -2183,59 +2416,66 @@ def _save_prompt(
     owner: str = "",
     kind: str = "positive",
     shared: bool = False,
-) -> str:
+    dedupe_owner: str | None = None,
+) -> dict:
+    """保存提示词；按当前可见范围规范化查重，重复片段自动跳过。
+
+    返回 {"id": 首条/命中的已有 id, "saved": 新增条数, "skipped": 跳过重复条数, "duplicate": 是否全部重复}。
+    """
     now = time.time()
     stored_text = text[:8000]
     normalized_kind = _prompt_kind(kind)
+    owner_value = str(owner or "").strip() or None
+    template_value = str(template or "").strip()[:60] or None
+    if normalized_kind == "positive":
+        fragments = _split_positive_prompt(stored_text) or [("other", stored_text)]
+    else:
+        fragments = [("", stored_text)]
     with closing(_connect()) as conn:
-        if normalized_kind == "positive":
-            # 正向只保留自动拆分的分类片段，不再保存完整原文。
-            ids = _insert_prompt_fragments(
-                conn, stored_text, label, template, owner, shared, now
+        dedupe_map = _prompt_dedupe_map(conn, dedupe_owner, normalized_kind)
+        inserted: list[str] = []
+        duplicate_id: str | None = None
+        skipped = 0
+        for index, (category, fragment) in enumerate(fragments):
+            if not str(fragment or "").strip():
+                continue
+            key = _prompt_dedupe_key(fragment)
+            existing = dedupe_map.get(key) if key else None
+            if existing:
+                skipped += 1
+                duplicate_id = duplicate_id or existing
+                continue
+            pid = uuid.uuid4().hex[:12]
+            label_value = _fragment_label(label, category) if normalized_kind == "positive" else ((label or "")[:60] or None)
+            conn.execute(
+                "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    pid,
+                    str(fragment)[:8000],
+                    label_value,
+                    normalized_kind,
+                    template_value,
+                    owner_value,
+                    1 if shared else 0,
+                    now + index * 0.000001,
+                    now,
+                    category if normalized_kind == "positive" else "",
+                    None,
+                ),
             )
-            if not ids:
-                pid = uuid.uuid4().hex[:12]
-                conn.execute(
-                    "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                    (
-                        pid,
-                        stored_text,
-                        _fragment_label(label, "other"),
-                        "positive",
-                        (template or "")[:60] or None,
-                        owner or None,
-                        1 if shared else 0,
-                        now,
-                        now,
-                        "other",
-                        None,
-                    ),
-                )
-                ids = [pid]
+            inserted.append(pid)
+            if key:
+                dedupe_map[key] = pid
+        if inserted:
             conn.commit()
-            return ids[0]
-        pid = uuid.uuid4().hex[:12]
-        conn.execute(
-            "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-            (
-                pid,
-                stored_text,
-                (label or "")[:60] or None,
-                "negative",
-                (template or "")[:60] or None,
-                owner or None,
-                1 if shared else 0,
-                now,
-                now,
-                "",
-                None,
-            ),
-        )
-        conn.commit()
-    return pid
-
+        first_id = inserted[0] if inserted else (duplicate_id or "")
+        return {
+            "id": first_id,
+            "saved": len(inserted),
+            "skipped": skipped,
+            "duplicate": not inserted and skipped > 0,
+        }
 
 def _update_prompt(pid: str, fields: dict) -> dict | None:
     """只改白名单里的字段；正向修改正文/类型时自动重新拆分为分类片段。"""
@@ -2525,7 +2765,7 @@ def _guest_values(specs: list[dict], values: dict) -> dict:
 
 
 async def _submit(session: aiohttp.ClientSession, prompt: dict) -> str:
-    async with session.post(f"{_base_url()}/prompt", json={"prompt": prompt, "client_id": "comfyui-workbench"}) as resp:
+    async with session.post(f"{_base_url()}/prompt", json={"prompt": prompt, "client_id": WORKBENCH_CLIENT_ID}) as resp:
         text = await resp.text()
         if resp.status != 200:
             raise RuntimeError(f"提交失败（{resp.status}）：{text[:300]}")
@@ -3547,15 +3787,25 @@ async def api_prompt_save(request: web.Request) -> web.Response:
                 return _json_error("没有这个工作流的权限", 403)
     # 共享只有管理员能开：普通账号存的一律只归自己；默认不共享，必须显式 opt-in
     shared = _as_flag(data.get("shared", False)) if access["admin"] else False
-    pid = _save_prompt(
+    request_owner = _request_owner(request)
+    result = _save_prompt(
         text,
         str(data.get("label") or "").strip() or None,
         template or None,
-        _request_owner(request),
+        request_owner,
         _prompt_kind(data.get("kind")),
         shared,
+        dedupe_owner=None if access["admin"] else request_owner,
     )
-    return web.json_response({"ok": True, "id": pid, "prompt": _get_prompt(pid)}, status=201)
+    pid = str(result.get("id") or "")
+    return web.json_response({
+        "ok": True,
+        "id": pid,
+        "prompt": _get_prompt(pid),
+        "saved": int(result.get("saved") or 0),
+        "skipped": int(result.get("skipped") or 0),
+        "duplicate": bool(result.get("duplicate")),
+    }, status=201 if int(result.get("saved") or 0) > 0 else 200)
 
 
 @routes.patch("/workbench/api/prompts/{pid}")
@@ -3586,6 +3836,27 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         if not text:
             return _json_error("提示词不能为空")
         fields["text"] = text[:8000]
+    # 修改正文/类型前先查重：任一新片段与当前可见范围内的其他提示词重复就拒绝
+    if "text" in fields or "kind" in fields:
+        new_kind = _prompt_kind(data.get("kind")) if "kind" in data else _prompt_kind(row["kind"])
+        new_text = fields.get("text", str(row["text"] or ""))
+        dedupe_owner = None if access["admin"] else _request_owner(request)
+        with closing(_connect()) as conn:
+            existing = _prompt_dedupe_map(conn, dedupe_owner, new_kind, exclude_id=pid)
+        fragments = (
+            _split_positive_prompt(new_text) or [("other", new_text)]
+            if new_kind == "positive"
+            else [("", new_text)]
+        )
+        for _, fragment in fragments:
+            key = _prompt_dedupe_key(fragment)
+            if key and key in existing:
+                return web.json_response({
+                    "ok": False,
+                    "error": "提示词已存在（重复）",
+                    "code": "duplicate",
+                    "existing_id": existing[key],
+                }, status=409)
     if "label" in data:
         fields["label"] = (str(data.get("label") or "").strip())[:60] or None
     if "kind" in data:
@@ -3608,6 +3879,14 @@ async def api_prompt_delete(request: web.Request) -> web.Response:
     if not _delete_prompt(request.match_info["pid"], owner):
         return _json_error("提示词不存在", 404)
     return web.json_response({"ok": True})
+
+
+@routes.post("/workbench/api/prompts/dedupe")
+async def api_prompt_dedupe(request: web.Request) -> web.Response:
+    access = _request_access(request)
+    owner = None if access["admin"] else _request_owner(request)
+    removed = _dedupe_prompts(owner)
+    return web.json_response({"ok": True, "removed": removed})
 
 
 # --------------------------------------------------------------------------
@@ -5856,10 +6135,12 @@ async def api_run(request: web.Request) -> web.Response:
         "ok": True,
         "run": {
             "id": row["id"],
+            "template_id": row["template_id"] or "",
             "template_name": row["template_name"],
             "status": row["status"],
             "items": items,
             "batch": len(items),
+            "progress": _run_progress(row["status"], items),
             "params": params,
             "created_at": row["created_at"],
             "finished_at": row["finished_at"],
@@ -6714,7 +6995,7 @@ async def _workbench_gate(
         return await _handle_login_form(request)
 
     session_cookie = request.cookies.get(SESSION_COOKIE, "")
-    account = _session_account(session_cookie)
+    account = _session_account(session_cookie, request)
     compat = _compat_devices_enabled()
     legacy_ok = False
     if compat and account is None and not session_cookie:
@@ -6757,7 +7038,23 @@ async def _workbench_middleware(request: web.Request, handler):
     blocked = await _workbench_gate(request, trust_loopback=True)
     if blocked is not None:
         return blocked
-    return await handler(request)
+    response = await handler(request)
+    # 滑动续期时同步刷新浏览器 Cookie 的 Max-Age；登录/登出自己会设置或清除 Cookie，不能覆盖。
+    if (
+        request.get("_wb_slide_session")
+        and isinstance(response, web.StreamResponse)
+        and request.cookies.get(SESSION_COOKIE)
+        and SESSION_COOKIE not in response.cookies
+    ):
+        response.set_cookie(
+            SESSION_COOKIE,
+            request.cookies.get(SESSION_COOKIE, ""),
+            max_age=SESSION_DAYS * 86400,
+            httponly=True,
+            samesite="Lax",
+            secure=_login_cookie_secure(request),
+        )
+    return response
 
 
 if getattr(PromptServer.instance, "app", None) is not None:
@@ -6792,6 +7089,24 @@ def _core_headers(request: web.Request, device: str, addr: str | None = None) ->
     return headers
 
 
+def _slide_cookie_header(request: web.Request) -> str:
+    """给 LAN/公网代理响应补一条续期后的 wb_session Cookie（与核心入口 middleware 行为一致）。"""
+    token = request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        return ""
+    probe = web.Response()
+    probe.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="Lax",
+        secure=_login_cookie_secure(request),
+    )
+    morsel = probe.cookies.get(SESSION_COOKIE)
+    return morsel.OutputString() if morsel is not None else ""
+
+
 async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
     body = await request.read()
     timeout = aiohttp.ClientTimeout(total=600, connect=10)
@@ -6811,6 +7126,15 @@ async def _forward_to_core(request: web.Request, headers: dict) -> web.Response:
                 for key, value in upstream.headers.items()
                 if key.lower() not in ("content-length", "transfer-encoding", "content-encoding", "content-type")
             }
+            if (
+                request.get("_wb_slide_session")
+                and request.cookies.get(SESSION_COOKIE)
+                and SESSION_COOKIE not in (upstream.headers.get("Set-Cookie", "") or "")
+            ):
+                line = _slide_cookie_header(request)
+                if line:
+                    existing = out_headers.pop("Set-Cookie", None)
+                    out_headers["Set-Cookie"] = f"{existing}, {line}" if existing else line
             stream = web.StreamResponse(status=upstream.status, headers=out_headers)
             if upstream.content_type:
                 stream.content_type = upstream.content_type
@@ -7719,7 +8043,9 @@ def _start_public_server() -> None:
 _kill_stale_tunnels()
 _start_lan_server()
 _start_public_server()
+_start_progress_listener()
 _backfill_prompt_categories()
+_dedupe_prompts(None)
 _blank_all_template_prompts()
 _restore_tailscale_state()
 _start_remote()

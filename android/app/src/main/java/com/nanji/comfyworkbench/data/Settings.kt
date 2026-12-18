@@ -107,14 +107,9 @@ class Settings(context: Context) {
             prefs.edit().remove("access_token").apply()
         }
 
-    /** 当前是否有可用于冷启动自动恢复登录的会话（最长 30 天，服务端仍会校验有效性）。 */
-    fun hasStoredSession(): Boolean {
-        if (sessionToken.isBlank() || serverId.isBlank() || baseUrl.isBlank()) return false
-        val savedAt = prefs.getLong("session_saved_at", 0L)
-        // 旧版本升级上来的 token 没有 saved_at，交给服务端 401 判定。
-        if (savedAt > 0L && System.currentTimeMillis() - savedAt > SESSION_MAX_AGE_MS) return false
-        return true
-    }
+    /** 当前是否有可用于冷启动自动恢复登录的会话；是否过期由服务端 30 天滑动会话判定。 */
+    fun hasStoredSession(): Boolean =
+        sessionToken.isNotBlank() && serverId.isNotBlank() && baseUrl.isNotBlank()
 
     /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定） */
     var sessionToken: String
@@ -362,7 +357,6 @@ class Settings(context: Context) {
     companion object {
         /** 进程级证书 pin 读写锁：OkHttp/Coil 与页面各自创建的 Settings 实例共用同一份 prefs。 */
         private val pinLock = Any()
-        private const val SESSION_MAX_AGE_MS = 30L * 24 * 3600 * 1000
         const val DEFAULT_BASE = ""
         const val DEFAULT_FALLBACK = ""
     }
