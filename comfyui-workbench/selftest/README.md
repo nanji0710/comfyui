@@ -7,7 +7,7 @@
 python comfyui-workbench\selftest\run_all.py
 ```
 
-覆盖的核心回归组（当前共 149 项全部通过）：
+覆盖的核心回归组（当前共 150 项全部通过）：
 
 | 组 | 验证内容 |
 |---|---|

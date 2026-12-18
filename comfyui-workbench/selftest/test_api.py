@@ -1175,6 +1175,18 @@ def main():
         "xhh: owner 键归一化（空串/local 同 profile）",
         _xhh.XhhService.profile_id("") == _xhh.XhhService.profile_id("local"),
     )
+    _inst_a = _xhh.install_owner_key("acct1", "a" * 32)
+    _inst_b = _xhh.install_owner_key("acct1", "b" * 32)
+    _sess_key = _xhh.session_owner_key("acct1", "session-token")
+    check(
+        "xhh: 小黑盒档案按 App 安装身份隔离（会话顶号不影响同安装，新安装不继承）",
+        _inst_a != _inst_b
+        and _inst_a != _sess_key
+        and _xhh.install_owner_key("acct1", "A" * 32) == _inst_a
+        and _xhh.XhhService.profile_id(_inst_a) != _xhh.XhhService.profile_id(_inst_b)
+        and "session-token" not in _sess_key,
+        f"{_inst_a[:28]}…/{_sess_key[:24]}…",
+    )
     _feed_payload = {
         "result": {
             "items": [

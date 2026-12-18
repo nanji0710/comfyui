@@ -349,6 +349,11 @@ class WorkbenchApi(private val settings: Settings) {
         conn.setRequestProperty("Connection", "keep-alive")
         conn.setRequestProperty("Accept", "application/json")
         (cookieOverride ?: cookieHeader())?.let { conn.setRequestProperty("Cookie", it) }
+        if (path.startsWith("/workbench/api/xhh/")) {
+            // 小黑盒登录态按 App 安装身份隔离：卸载/清数据后生成新身份，首次必须重新登录小黑盒。
+            conn.setRequestProperty("X-Workbench-Install-Id", settings.xhhInstallId)
+            conn.setRequestProperty("X-Workbench-Install-Key", settings.xhhInstallKey)
+        }
         if (body != null) {
             conn.doOutput = true
             conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
