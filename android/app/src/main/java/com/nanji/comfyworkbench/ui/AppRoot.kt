@@ -63,8 +63,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.BuildConfig
+import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.ApkDownloadManager
 import com.nanji.comfyworkbench.data.Endpoints
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.InstallOutcome
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.Me
@@ -115,7 +117,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
     var baseUrl by remember { mutableStateOf(settings.baseUrl) }
     var error by remember { mutableStateOf<String?>(null) }
-    var pairGate by remember { mutableStateOf(true) }
+    // 冷启动时本地已有会话就直接进主页，再由后台校验；只有服务端明确返回 401 才回登录页。
+    var pairGate by remember { mutableStateOf(!settings.hasStoredSession()) }
+    var routeResolved by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     var routeBase by remember { mutableStateOf(Endpoints.displayBase(settings)) }
@@ -317,6 +321,16 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         tab = Tab.Create
     }
 
+    fun dropSession(message: String) {
+        GenerationIslandService.stop(context)
+        settings.sessionToken = ""
+        WorkbenchStore.clear()
+        accountRole = ""
+        booting = message
+        resetNavigation()
+        pairGate = true
+    }
+
     LaunchedEffect(pairGate, autoCheckUpdate) {
         if (!pairGate && !updateAutoChecked && autoCheckUpdate) {
             updateAutoChecked = true
@@ -324,9 +338,15 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         }
     }
 
-    LaunchedEffect(pairGate) {
-        if (pairGate) return@LaunchedEffect
+    LaunchedEffect(pairGate, routeResolved) {
+        if (pairGate || !routeResolved) return@LaunchedEffect
         while (true) {
+            if (Endpoints.activeBase(settings).isBlank() &&
+                System.currentTimeMillis() - Endpoints.lastResolvedAt > 10_000
+            ) {
+                runCatching { Endpoints.resolve(context, settings) }
+                refreshRouteState()
+            }
             val epoch = WorkbenchStore.epoch
             val started = System.currentTimeMillis()
             val meResult = runCatching { api.me() }
@@ -336,12 +356,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 meResult.getOrNull()?.let { me -> applyMe(me) }
             }
             if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
-                settings.sessionToken = ""
-                WorkbenchStore.clear()
-                accountRole = ""
-                booting = "该账号已在其他设备登录或被停用，请重新登录"
-                resetNavigation()
-                pairGate = true
+                if (epoch == WorkbenchStore.epoch) {
+                    dropSession("该账号已在其他设备登录或被停用，请重新登录")
+                }
                 return@LaunchedEffect
             }
             routeFallback = Endpoints.activeIsFallback
@@ -365,6 +382,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         }
         runCatching { Endpoints.resolve(context, settings) }
         refreshRouteState()
+        routeResolved = true
         // 注意：登录前不要在启动阶段自动拉起 Tailscale。
         // 同 Wi-Fi 下应该走局域网；只有登录后仍确定不在 Wi-Fi 且主线路是 Tailscale 时才提示/拉起。
         scope.launch {
@@ -391,12 +409,14 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 if (epoch == WorkbenchStore.epoch) WorkbenchStore.savePrompts(it)
             }
         }
-        if (WorkbenchStore.isStale(WorkbenchStore.meAt, WorkbenchStore.TTL_ME)) {
+        if (!pairGate && WorkbenchStore.isStale(WorkbenchStore.meAt, WorkbenchStore.TTL_ME)) {
             val epoch = WorkbenchStore.epoch
             runCatching { api.me() }
                 .onSuccess { if (epoch == WorkbenchStore.epoch) applyMe(it) }
-                .onFailure {
-                    if (epoch == WorkbenchStore.epoch) pairGate = true
+                .onFailure { error ->
+                    if (epoch == WorkbenchStore.epoch && (error as? ApiException)?.code == 401) {
+                        dropSession("登录已过期，请重新登录")
+                    }
                 }
         }
     }
@@ -467,13 +487,20 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
-                System.currentTimeMillis() - Endpoints.lastResolvedAt > 20_000
-            ) {
-                scope.launch {
-                    runCatching { Endpoints.resolve(context, settings) }
-                    refreshRouteState()
-                    refreshAccountRole()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                // 从系统设置打开「实时通知/灵动胶囊」开关回来后，正在跑的任务要立刻补启动岛服务。
+                if (!pairGate &&
+                    (WorkbenchStore.activeRuns.isNotEmpty() ||
+                        WorkbenchStore.queue?.any { it.isActive } == true)
+                ) {
+                    GenerationIslandService.ensureStarted(context)
+                }
+                if (System.currentTimeMillis() - Endpoints.lastResolvedAt > 20_000) {
+                    scope.launch {
+                        runCatching { Endpoints.resolve(context, settings) }
+                        refreshRouteState()
+                        refreshAccountRole()
+                    }
                 }
             }
         }
@@ -544,7 +571,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         tab = Tab.Tasks
                     },
                     onOpenXhhFeed = { push(SubPage.XhhFeed) },
-                    refreshKey = subStack.hashCode(),
+                    refreshKey = routeVersion * 31 + subStack.hashCode(),
                 )
                 Tab.Gallery -> GalleryScreen(
                     api = api,
@@ -577,6 +604,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     onOpenUpdate = { push(SubPage.Update) },
                     updateAvailableVersion = (updateState as? UpdateUiState.Available)?.info?.versionName,
                     onSwitchAccount = { name ->
+                        GenerationIslandService.stop(context)
                         val token = settings.tokenFor(name)
                         subStack = emptyList()
                         if (token.isNullOrBlank()) {
@@ -607,10 +635,12 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         }
                     },
                     onAddAccount = {
+                        GenerationIslandService.stop(context)
                         resetNavigation()
                         pairGate = true
                     },
                     onLogout = {
+                        GenerationIslandService.stop(context)
                         val session = settings.sessionToken
                         scope.launch { api.logout(session) }
                         settings.forgetAccount(settings.savedUsername)
@@ -621,7 +651,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         resetNavigation()
                         pairGate = true
                     },
-                    refreshKey = subStack.hashCode(),
+                    refreshKey = routeVersion * 31 + subStack.hashCode(),
                 )
             }
         }
@@ -673,6 +703,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         onBindingCleared = {
                             // 主/备用/局域网地址变化时 Settings 已清空旧凭据与证书 pin：
                             // 丢掉旧账号缓存，回到登录页重新验证服务器身份。
+                            GenerationIslandService.stop(context)
                             baseUrl = settings.baseUrl
                             WorkbenchStore.clear()
                             WorkbenchStore.setServer(settings.cacheKey())

@@ -7,6 +7,11 @@
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
     <!-- Android 13+ 生成完成/失败通知；用户拒绝时静默降级（只发本地通知，不用前台服务） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 生成期间的前台服务：持续轮询并更新灵动岛（Android 14+ 需要 dataSync 类型） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <!-- Android 16 部分版本把提升常驻通知作为单独权限；旧系统会忽略未知权限 -->
+    <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <!-- 应用内检查更新：下载 GitHub Release 的 APK 后拉起系统安装器 -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
@@ -51,6 +56,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 生成期间的灵动岛进度：前台服务持有唯一一条岛通知，任务结束自动停止 -->
+        <service
+            android:name=".data.GenerationIslandService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
 
         <!-- 应用内更新：把下载到外部文件目录的 APK 通过 FileProvider 交给系统安装器 -->
         <provider

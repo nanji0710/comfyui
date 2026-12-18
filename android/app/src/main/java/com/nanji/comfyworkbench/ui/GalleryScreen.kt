@@ -71,6 +71,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.imageLoader
 import com.nanji.comfyworkbench.data.GalleryRun
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -155,6 +156,7 @@ internal fun GalleryScreen(
     // 页面停留期间有关联任务在跑：轻量轮询队列，检测到任务结束就立即刷新作品。
     LaunchedEffect(Unit) {
         var lastActive = WorkbenchStore.queue.orEmpty().filter { it.isActive }.map { it.id }.toSet()
+        var islandPrompted = false
         var idleRounds = 0
         while (true) {
             delay(1500)
@@ -162,6 +164,12 @@ internal fun GalleryScreen(
             val polled = runCatching { api.runs(20) }.getOrNull() ?: continue
             if (epoch != WorkbenchStore.epoch) break
             val activeNow = polled.filter { it.isActive }.map { it.id }.toSet()
+            if (activeNow.isNotEmpty() && !islandPrompted) {
+                islandPrompted = true
+                GenerationIslandService.ensureStarted(context)
+            } else if (activeNow.isEmpty()) {
+                islandPrompted = false
+            }
             if (activeNow != lastActive) WorkbenchStore.saveQueue(polled)
             if (lastActive.any { it !in activeNow }) liveRefresh += 1
             lastActive = activeNow
