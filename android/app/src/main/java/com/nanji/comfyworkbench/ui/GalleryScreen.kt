@@ -76,6 +76,7 @@ import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
@@ -123,14 +124,10 @@ internal fun GalleryScreen(
         selected = emptySet()
     }
 
-    LaunchedEffect(reload) {
-        val force = reload > 0
-        if (!force && runs != null &&
-            !WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)
-        ) {
-            updatedAt = WorkbenchStore.galleryAt
-            return@LaunchedEffect
-        }
+    var liveRefresh by remember { mutableStateOf(0) }
+    // 进入作品页 / 点刷新 / 任务结束后都强制拉一次；先用内存里的旧列表占位，
+    // 不再因为「缓存还没过期」而跳过刷新导致新图一直不出现。
+    LaunchedEffect(reload, liveRefresh) {
         loading = true
         val epoch = WorkbenchStore.epoch
         try {
@@ -139,19 +136,41 @@ internal fun GalleryScreen(
                 val favDeferred = async { runCatching { api.favorites() } }
                 val gallery = galleryDeferred.await()
                 val favs = favDeferred.await().getOrNull()
-                favs?.let { if (epoch == WorkbenchStore.epoch) favorites = it }
-                gallery.onSuccess {
-                    if (epoch == WorkbenchStore.epoch) {
+                if (epoch == WorkbenchStore.epoch) {
+                    favs?.let { favorites = it }
+                    gallery.onSuccess {
                         WorkbenchStore.saveGallery(it, favs)
                         runs = it
                         updatedAt = WorkbenchStore.galleryAt
+                    }.onFailure {
+                        if (runs == null) runs = emptyList()
                     }
-                }.onFailure {
-                    if (runs == null) runs = emptyList()
                 }
             }
         } finally {
             loading = false
+        }
+    }
+
+    // 页面停留期间有关联任务在跑：轻量轮询队列，检测到任务结束就立即刷新作品。
+    LaunchedEffect(Unit) {
+        var lastActive = WorkbenchStore.queue.orEmpty().filter { it.isActive }.map { it.id }.toSet()
+        var idleRounds = 0
+        while (true) {
+            delay(1500)
+            val epoch = WorkbenchStore.epoch
+            val polled = runCatching { api.runs(20) }.getOrNull() ?: continue
+            if (epoch != WorkbenchStore.epoch) break
+            val activeNow = polled.filter { it.isActive }.map { it.id }.toSet()
+            if (activeNow != lastActive) WorkbenchStore.saveQueue(polled)
+            if (lastActive.any { it !in activeNow }) liveRefresh += 1
+            lastActive = activeNow
+            if (activeNow.isNotEmpty()) {
+                idleRounds = 0
+            } else {
+                idleRounds += 1
+                if (idleRounds >= 2) break
+            }
         }
     }
 

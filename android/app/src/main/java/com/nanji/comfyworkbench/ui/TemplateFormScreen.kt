@@ -16,11 +16,13 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -47,6 +49,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -230,11 +234,6 @@ internal fun TemplateFormScreen(
                         values[spec.key] = combined
                         lastDrawnPrompts[spec.key] = combined
                         lastDrawnPartIds[spec.key] = pickedByCategory.mapValues { it.value.id }
-                        Toast.makeText(
-                            context,
-                            "抽到：${usable.size} 个分类组合",
-                            Toast.LENGTH_SHORT,
-                        ).show()
                         return@launch
                     }
                 }
@@ -260,7 +259,6 @@ internal fun TemplateFormScreen(
                 val picked = pool.random()
                 values[spec.key] = picked.text
                 lastDrawnPrompts[spec.key] = picked.text
-                Toast.makeText(context, "抽到：${picked.title}", Toast.LENGTH_SHORT).show()
             } finally {
                 drawingField = null
             }
@@ -508,8 +506,6 @@ internal fun TemplateFormScreen(
         }
     }
 
-    val promptPreview = promptTextNow()
-
     val handleGeneratingBack: () -> Unit = {
         if (enteredGeneratingFromForm) {
             enteredGeneratingFromForm = false
@@ -522,11 +518,12 @@ internal fun TemplateFormScreen(
     }
     BackHandler(enabled = viewMode == FormView.Generating) { handleGeneratingBack() }
 
+    val imeInsets = WindowInsets.ime
     when (viewMode) {
         FormView.Form -> {
             Column(Modifier.fillMaxSize()) {
                 FormTopBar(template.name, onBack)
-                Box(Modifier.weight(1f).fadeIntoPageBottom(30.dp)) {
+                Box(Modifier.weight(1f).fadeIntoPageBottom(30.dp).imePadding()) {
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
@@ -607,31 +604,35 @@ internal fun TemplateFormScreen(
                                 GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(15.dp)) {
                                     prompts.forEachIndexed { index, spec ->
                                         if (index > 0) Spacer(Modifier.height(12.dp))
-                                        PromptInputRow(
-                                            value = values[spec.key]?.toString().orEmpty(),
-                                            onValueChange = { values[spec.key] = it },
-                                            label = spec.label,
-                                            placeholder = "描述你想要的画面…",
-                                            minLines = if (spec.multiline) 4 else 2,
-                                            maxLines = 8,
-                                            onOpenPicker = { picker = spec },
-                                            onDraw = { drawRandomPrompt(spec, negative = false) },
-                                            drawing = drawingField == spec.key,
-                                        )
+                                        key(spec.key) {
+                                            PromptInputRow(
+                                                value = values[spec.key]?.toString().orEmpty(),
+                                                onValueChange = { values[spec.key] = it },
+                                                label = spec.label,
+                                                placeholder = "描述你想要的画面…",
+                                                minLines = if (spec.multiline) 4 else 2,
+                                                maxLines = 8,
+                                                onOpenPicker = { picker = spec },
+                                                onDraw = { drawRandomPrompt(spec, negative = false) },
+                                                drawing = drawingField == spec.key,
+                                            )
+                                        }
                                     }
                                     negatives.forEachIndexed { index, spec ->
                                         if (prompts.isNotEmpty() || index > 0) Spacer(Modifier.height(12.dp))
-                                        PromptInputRow(
-                                            value = values[spec.key]?.toString().orEmpty(),
-                                            onValueChange = { values[spec.key] = it },
-                                            label = spec.label.ifBlank { "反向提示词" },
-                                            placeholder = "不想出现的画面…",
-                                            minLines = 2,
-                                            maxLines = 6,
-                                            onOpenPicker = { picker = spec },
-                                            onDraw = { drawRandomPrompt(spec, negative = true) },
-                                            drawing = drawingField == spec.key,
-                                        )
+                                        key(spec.key) {
+                                            PromptInputRow(
+                                                value = values[spec.key]?.toString().orEmpty(),
+                                                onValueChange = { values[spec.key] = it },
+                                                label = spec.label.ifBlank { "反向提示词" },
+                                                placeholder = "不想出现的画面…",
+                                                minLines = 2,
+                                                maxLines = 6,
+                                                onOpenPicker = { picker = spec },
+                                                onDraw = { drawRandomPrompt(spec, negative = true) },
+                                                drawing = drawingField == spec.key,
+                                            )
+                                        }
                                     }
                                     Spacer(Modifier.height(10.dp))
                                     Row(
@@ -955,16 +956,18 @@ internal fun TemplateFormScreen(
                         }
                     }
                 }
-                FormBottomBar(
-                    checking = checking,
-                    busy = busy,
-                    run = run,
-                    currentRunId = currentRunId,
-                    batch = batch,
-                    onGenerate = { startGenerate() },
-                    onViewProgress = { showGeneratingFromForm() },
-                    onCancel = { cancelCurrent() },
-                )
+                Box(Modifier.hideWhenImeVisible(imeInsets)) {
+                    FormBottomBar(
+                        checking = checking,
+                        busy = busy,
+                        run = run,
+                        currentRunId = currentRunId,
+                        batch = batch,
+                        onGenerate = { startGenerate() },
+                        onViewProgress = { showGeneratingFromForm() },
+                        onCancel = { cancelCurrent() },
+                    )
+                }
             }
         }
         FormView.Generating -> {
@@ -977,7 +980,7 @@ internal fun TemplateFormScreen(
                 currentRunId = currentRunId,
                 startedAt = startedAt,
                 nowMs = nowMs,
-                promptText = promptPreview,
+                promptText = promptTextNow(),
                 onBack = handleGeneratingBack,
                 onOpenTasks = onOpenTasks,
                 onOpenGallery = onOpenGallery,
@@ -1128,8 +1131,7 @@ private fun FormBottomBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color(0xFFF7F7FA))
-            .imePadding(),
+            .background(Color(0xFFF7F7FA)),
     ) {
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
         Column(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)) {
@@ -2488,4 +2490,14 @@ private fun submitValues(
 private fun formatElapsed(seconds: Long): String {
     val s = seconds.coerceAtLeast(0)
     return "%02d:%02d".format(s / 60, s % 60)
+}
+
+/** 键盘弹出时把底部生成条收起（高度置 0），让列表自己在键盘上方滚动，避免输入时整页被反复挤压晃动。 */
+private fun Modifier.hideWhenImeVisible(insets: WindowInsets): Modifier = layout { measurable, constraints ->
+    val placeable = measurable.measure(constraints)
+    if (insets.getBottom(this) > 0) {
+        layout(placeable.width, 0) {}
+    } else {
+        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+    }
 }
