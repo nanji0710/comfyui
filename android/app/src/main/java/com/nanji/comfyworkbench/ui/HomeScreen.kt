@@ -417,7 +417,7 @@ internal fun HomeScreen(
                             iconTint = GlassColors.Purple,
                             iconBg = GlassColors.PurpleSoft,
                             title = "提示词库",
-                            subtitle = "${promptList.count { !it.isNegative && !it.isFragment }} 完整 · ${promptList.count { !it.isNegative && it.isFragment }} 片段",
+                            subtitle = "${promptList.count { !it.isNegative }} 正向 · ${promptList.count { it.isNegative }} 反向",
                             onClick = onOpenPrompts,
                         )
                         ResourceCard(

@@ -96,7 +96,7 @@ internal fun ProfileScreen(
         if (!granted) LocalNetworkPermission.openSettings(context)
     }
     var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
-    var promptCount by remember { mutableStateOf(WorkbenchStore.prompts?.count { !it.isFragment } ?: 0) }
+    var promptCount by remember { mutableStateOf(WorkbenchStore.prompts?.size ?: 0) }
     var galleryCount by remember { mutableStateOf(0) }
     var vpnOn by remember { mutableStateOf(Tailscale.isVpnActive(context)) }
     var showSwitch by remember { mutableStateOf(false) }
@@ -118,11 +118,11 @@ internal fun ProfileScreen(
             runCatching { api.prompts() }.onSuccess { list ->
                 if (epoch == WorkbenchStore.epoch) {
                     WorkbenchStore.savePrompts(list)
-                    promptCount = list.count { !it.isFragment }
+                    promptCount = list.size
                 }
             }
         } else {
-            promptCount = WorkbenchStore.prompts?.count { !it.isFragment } ?: 0
+            promptCount = WorkbenchStore.prompts?.size ?: 0
         }
         if (WorkbenchStore.gallery == null || WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)) {
             runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess {

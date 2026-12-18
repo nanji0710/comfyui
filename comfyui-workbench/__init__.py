@@ -56,7 +56,7 @@ try:
     from .prompt_classifier import (
         PROMPT_CATEGORIES,
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
-        FULL_CATEGORY as PROMPT_FULL_CATEGORY,
+        CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -64,7 +64,7 @@ except ImportError:
     from prompt_classifier import (
         PROMPT_CATEGORIES,
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
-        FULL_CATEGORY as PROMPT_FULL_CATEGORY,
+        CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -1941,35 +1941,49 @@ def _prompt_public(row: Any) -> dict:
 _PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id"
 
 
+def _fragment_base_label(label: Any) -> str:
+    base = str(label or "").strip()
+    changed = True
+    while changed:
+        changed = False
+        updated = re.sub(r"\s*[·・]\s*(?:正向|正向提示词)$", "", base).strip()
+        for category_label in PROMPT_CATEGORY_LABELS.values():
+            updated = re.sub(r"\s*[·・]\s*" + re.escape(category_label) + r"$", "", updated).strip()
+        if updated != base:
+            base = updated
+            changed = True
+    return base or "正向提示词"
+
+
 def _fragment_label(label: Any, category: str) -> str:
-    base = str(label or "").strip() or "提示词"
+    base = _fragment_base_label(label)
     suffix = " · " + (_prompt_category_label(category) or "其他")
     return (base[: max(1, 60 - len(suffix))].rstrip() + suffix)[:60]
 
 
 def _insert_prompt_fragments(
     conn: sqlite3.Connection,
-    parent_id: str,
     text: str,
     label: Any,
     template: Any,
     owner: Any,
     shared: bool,
     created_at: float,
-) -> int:
-    """按正向提示词正文自动拆出分类片段（反向提示词不要调用）。"""
-    count = 0
+) -> list[str]:
+    """只把正向提示词拆成分类片段入库；反向提示词不要调用。返回新片段 id 列表。"""
+    ids: list[str] = []
     template_value = str(template or "").strip()[:60] or None
     owner_value = str(owner or "").strip() or None
     base_time = float(created_at or time.time())
     for index, (category, fragment) in enumerate(_split_positive_prompt(str(text or ""))):
         if not fragment.strip():
             continue
+        pid = uuid.uuid4().hex[:12]
         conn.execute(
             "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
             (
-                uuid.uuid4().hex[:12],
+                pid,
                 fragment[:8000],
                 _fragment_label(label, category),
                 "positive",
@@ -1979,33 +1993,11 @@ def _insert_prompt_fragments(
                 base_time + index * 0.000001,
                 base_time,
                 category,
-                parent_id,
+                None,
             ),
         )
-        count += 1
-    return count
-
-
-def _resync_prompt_fragments(conn: sqlite3.Connection, parent_id: str) -> int:
-    """原提示词改动后重新生成它的分类片段；只处理原始正向提示词。"""
-    row = conn.execute("SELECT * FROM prompts WHERE id=?", (parent_id,)).fetchone()
-    if row is None or str(row["parent_id"] or ""):
-        return 0
-    conn.execute("DELETE FROM prompts WHERE parent_id=?", (parent_id,))
-    if _prompt_kind(row["kind"]) != "positive":
-        conn.execute("UPDATE prompts SET category='' WHERE id=?", (parent_id,))
-        return 0
-    conn.execute("UPDATE prompts SET category=? WHERE id=?", (PROMPT_FULL_CATEGORY, parent_id))
-    return _insert_prompt_fragments(
-        conn,
-        parent_id,
-        str(row["text"] or ""),
-        row["label"],
-        row["template"],
-        row["owner"] or "",
-        bool(row["shared"]),
-        time.time(),
-    )
+        ids.append(pid)
+    return ids
 
 
 def _get_prompt_row(pid: str) -> sqlite3.Row | None:
@@ -2046,12 +2038,38 @@ def _save_prompt(
     kind: str = "positive",
     shared: bool = False,
 ) -> str:
-    pid = uuid.uuid4().hex[:12]
     now = time.time()
     stored_text = text[:8000]
     normalized_kind = _prompt_kind(kind)
-    category = PROMPT_FULL_CATEGORY if normalized_kind == "positive" else ""
     with closing(_connect()) as conn:
+        if normalized_kind == "positive":
+            # 正向只保留自动拆分的分类片段，不再保存完整原文。
+            ids = _insert_prompt_fragments(
+                conn, stored_text, label, template, owner, shared, now
+            )
+            if not ids:
+                pid = uuid.uuid4().hex[:12]
+                conn.execute(
+                    "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        pid,
+                        stored_text,
+                        _fragment_label(label, "other"),
+                        "positive",
+                        (template or "")[:60] or None,
+                        owner or None,
+                        1 if shared else 0,
+                        now,
+                        now,
+                        "other",
+                        None,
+                    ),
+                )
+                ids = [pid]
+            conn.commit()
+            return ids[0]
+        pid = uuid.uuid4().hex[:12]
         conn.execute(
             "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
@@ -2059,118 +2077,177 @@ def _save_prompt(
                 pid,
                 stored_text,
                 (label or "")[:60] or None,
-                normalized_kind,
+                "negative",
                 (template or "")[:60] or None,
                 owner or None,
                 1 if shared else 0,
                 now,
                 now,
-                category,
+                "",
                 None,
             ),
         )
-        if normalized_kind == "positive":
-            _insert_prompt_fragments(conn, pid, stored_text, label, template, owner, shared, now)
         conn.commit()
     return pid
 
 
 def _update_prompt(pid: str, fields: dict) -> dict | None:
-    """只改白名单里的字段；返回改完的提示词（不存在返回 None）。"""
-    allowed = ("text", "label", "kind", "shared")
+    """只改白名单里的字段；正向修改正文/类型时自动重新拆分为分类片段。"""
     with closing(_connect()) as conn:
         row = conn.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
         if row is None:
             return None
+        old_kind = _prompt_kind(row["kind"])
+        new_kind = _prompt_kind(fields.get("kind", row["kind"])) if "kind" in fields else old_kind
+        old_text = str(row["text"] or "")
+        new_text = str(fields.get("text") or "").strip() if "text" in fields else old_text
+        label = fields["label"] if "label" in fields else row["label"]
+        shared = bool(_as_flag(fields["shared"])) if "shared" in fields else bool(row["shared"])
+        now = time.time()
+        needs_split = new_kind == "positive" and (
+            old_kind != "positive" or ("text" in fields and new_text != old_text)
+        )
+        if needs_split:
+            fragments = _split_positive_prompt(new_text)
+            if not fragments:
+                fragments = [("other", new_text)]
+            first_category, first_text = fragments[0]
+            conn.execute(
+                "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?, category=?, parent_id=NULL"
+                " WHERE id=?",
+                (
+                    first_text[:8000],
+                    _fragment_label(label, first_category),
+                    1 if shared else 0,
+                    now,
+                    first_category,
+                    pid,
+                ),
+            )
+            for index, (category, fragment) in enumerate(fragments[1:], start=1):
+                conn.execute(
+                    "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        uuid.uuid4().hex[:12],
+                        fragment[:8000],
+                        _fragment_label(label, category),
+                        "positive",
+                        row["template"],
+                        row["owner"],
+                        1 if shared else 0,
+                        now + index * 0.000001,
+                        now,
+                        category,
+                        None,
+                    ),
+                )
+            conn.commit()
+            return _get_prompt(pid)
         sets: list[str] = []
         params: list = []
-        for key in allowed:
-            if key not in fields:
-                continue
-            sets.append(f"{key}=?")
-            params.append(fields[key])
+        if "text" in fields:
+            sets.append("text=?")
+            params.append(new_text[:8000])
+        if "label" in fields:
+            sets.append("label=?")
+            params.append((str(fields.get("label") or "").strip())[:60] or None)
+        if "kind" in fields:
+            sets.append("kind=?")
+            params.append(new_kind)
+        if "shared" in fields:
+            sets.append("shared=?")
+            params.append(1 if shared else 0)
+        if new_kind != "positive":
+            sets.append("category=''")
         if sets:
             sets.append("updated_at=?")
-            params.append(time.time())
+            params.append(now)
             params.append(pid)
             cur = conn.execute(f"UPDATE prompts SET {', '.join(sets)} WHERE id=?", tuple(params))
             if cur.rowcount <= 0:
                 return None
-        updated = conn.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
-        if updated is not None:
-            if not str(updated["parent_id"] or ""):
-                if any(key in fields for key in ("text", "label", "kind", "shared")):
-                    _resync_prompt_fragments(conn, pid)
-                elif _prompt_kind(updated["kind"]) == "positive" and not updated["category"]:
-                    conn.execute("UPDATE prompts SET category=? WHERE id=?", (PROMPT_FULL_CATEGORY, pid))
-                elif _prompt_kind(updated["kind"]) != "positive" and updated["category"]:
-                    conn.execute("UPDATE prompts SET category='' WHERE id=?", (pid,))
-            elif _prompt_kind(updated["kind"]) != "positive" and updated["category"]:
-                conn.execute("UPDATE prompts SET category='' WHERE id=?", (pid,))
         conn.commit()
     return _get_prompt(pid)
 
 
 def _delete_prompt(pid: str, owner: str | None = None) -> bool:
     with closing(_connect()) as conn:
-        row = conn.execute("SELECT id, parent_id, owner FROM prompts WHERE id=?", (pid,)).fetchone()
-        if row is None:
-            return False
-        if owner is not None:
-            raw_owner = row["owner"]
-            if raw_owner is None or str(raw_owner) == "" or str(raw_owner) != owner:
-                return False
-        cur = conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
-        if cur.rowcount <= 0:
-            return False
-        if not str(row["parent_id"] or ""):
-            if owner is None:
-                conn.execute("DELETE FROM prompts WHERE parent_id=?", (pid,))
-            else:
-                conn.execute("DELETE FROM prompts WHERE parent_id=? AND owner=?", (pid, owner))
+        if owner is None:
+            cur = conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+        else:
+            cur = conn.execute("DELETE FROM prompts WHERE id=? AND owner=?", (pid, owner))
         conn.commit()
-        return True
+        return cur.rowcount > 0
 
 
 def _backfill_prompt_categories() -> None:
-    """把旧版已有正向提示词标为「完整原文」并自动拆出分类片段（幂等）。"""
+    """把旧版完整正向提示词迁移为分类片段（只保留片段）；反向提示词原样保留。幂等。"""
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id"
-            " FROM prompts WHERE parent_id IS NULL OR parent_id=''"
+            " FROM prompts"
         ).fetchall()
-        changed = False
+        by_id = {str(row["id"]): row for row in rows}
+        children_by_parent: dict[str, list[sqlite3.Row]] = {}
         for row in rows:
-            if _prompt_kind(row["kind"]) != "positive":
-                if row["category"]:
-                    conn.execute("UPDATE prompts SET category='' WHERE id=?", (row["id"],))
+            parent_id = str(row["parent_id"] or "")
+            if parent_id:
+                children_by_parent.setdefault(parent_id, []).append(row)
+        changed = False
+        valid_children_by_parent: dict[str, list[sqlite3.Row]] = {}
+        for parent_id, children in children_by_parent.items():
+            valid_children = []
+            for child in children:
+                child_id = str(child["id"])
+                if _prompt_kind(child["kind"]) == "positive" and str(child["category"] or "") in PROMPT_CATEGORY_KEYS:
+                    valid_children.append(child)
+                    parent = by_id.get(parent_id)
+                    new_label = _fragment_label(
+                        parent["label"] if parent is not None else child["label"],
+                        child["category"],
+                    )
+                    conn.execute(
+                        "UPDATE prompts SET parent_id=NULL, label=? WHERE id=?",
+                        (new_label, child_id),
+                    )
+                else:
+                    conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (child_id,))
+                changed = True
+            if valid_children:
+                valid_children_by_parent[parent_id] = valid_children
+        for row in rows:
+            pid = str(row["id"])
+            kind = _prompt_kind(row["kind"])
+            if kind == "negative":
+                if row["category"] or str(row["parent_id"] or ""):
+                    conn.execute("UPDATE prompts SET category='', parent_id=NULL WHERE id=?", (pid,))
                     changed = True
                 continue
-            was_full = str(row["category"] or "") == PROMPT_FULL_CATEGORY
-            if not was_full:
-                conn.execute(
-                    "UPDATE prompts SET category=? WHERE id=?",
-                    (PROMPT_FULL_CATEGORY, row["id"]),
-                )
-                changed = True
-                existing = conn.execute(
-                    "SELECT COUNT(*) AS n FROM prompts WHERE parent_id=?",
-                    (row["id"],),
-                ).fetchone()["n"]
-                if int(existing) == 0 and str(row["text"] or "").strip():
+            category = str(row["category"] or "")
+            if category in PROMPT_CATEGORY_KEYS:
+                if str(row["parent_id"] or ""):
+                    conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (pid,))
+                    changed = True
+                continue
+            # 旧版完整正向提示词：上一版已拆好的有效片段直接保留，否则现在拆分；完整原文不再保留。
+            if pid not in valid_children_by_parent:
+                text = str(row["text"] or "").strip()
+                if text:
                     _insert_prompt_fragments(
                         conn,
-                        row["id"],
-                        str(row["text"] or ""),
+                        text,
                         row["label"],
                         row["template"],
                         row["owner"] or "",
                         bool(row["shared"]),
                         float(row["created_at"] or time.time()),
                     )
+            conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+            changed = True
         if changed:
             conn.commit()
-            LOGGER.info("workbench: classified legacy positive prompts")
+            LOGGER.info("workbench: migrated prompts to classified fragments only")
 
 
 # --------------------------------------------------------------------------
@@ -3298,7 +3375,6 @@ async def api_prompts(request: web.Request) -> web.Response:
         "prompts": prompts,
         "admin": access["admin"],
         "categories": [{"key": key, "label": label} for key, label in PROMPT_CATEGORIES],
-        "full_category": {"key": PROMPT_FULL_CATEGORY, "label": _prompt_category_label(PROMPT_FULL_CATEGORY)},
     })
 
 
