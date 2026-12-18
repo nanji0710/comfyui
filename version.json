@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.9",
-  "versionCode": 89,
+  "versionName": "1.0.10",
+  "versionCode": 90,
   "updateDate": "2026-12-18",
-  "updateLog": "v1.0.9 更新\n- 小黑盒导入自动剔除互动引导、作者备注与使用步骤\n- 修复同行标签与图一图二等正反向提示词串段\n- 正向提示词中的噪点暗角等风格词不再误判反向\n- 教程长文不整段导入，创作页和词库导入共用清洗\n- 全局刷新并行拉取作品与队列，不再久等词库\n- 任务结束后自动刷新最近作品和作品页\n- 作品页进入即拉最新，不再被旧缓存跳过\n- 提示词输入框稳定保留光标位置避免跳到顶部\n- 键盘弹出时收起底部生成条，减少页面晃动\n- 抽卡完成后不再弹出底部提示，保持界面安静",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.9/ComfyWorkbench-1.0.9.apk"
+  "updateLog": "v1.0.10 更新\n- 新增安装身份随机 ID 与密钥，保存在不参与备份的私有目录\n- 小黑盒接口自动携带安装身份，服务端校验并哈希保存\n- 同一安装被顶号或重登工作台保留小黑盒登录态\n- 全新安装、卸载重装或清除 App 数据后强制重登小黑盒\n- 服务端启动清理旧版账号共享小黑盒档案\n- 多台手机与不同工作台账号各自隔离互不覆盖\n- 账号改密禁用删除时清理该账号全部安装档案",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.10/ComfyWorkbench-1.0.10.apk"
 }
