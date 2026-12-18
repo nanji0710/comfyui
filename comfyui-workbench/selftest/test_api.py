@@ -667,6 +667,108 @@ def main():
         status in (200, 201) and admin_pos.get("kind") == "positive" and admin_pos.get("shared") is False,
         f"{status} {str(data)[:120]}",
     )
+    check(
+        "prompts: 正向原始记录标为完整",
+        admin_pos.get("category") == "full" and admin_pos.get("parent_id") == "",
+        str(admin_pos)[:160],
+    )
+
+    class_text = (
+        "25岁女性，黑色长发，身穿白色衬衫，自然站立，手持手机，微笑，"
+        "室内卧室，50mm镜头，柔和自然光，照片级写实摄影"
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": class_text, "label": "分类测试", "kind": "positive", "shared": False},
+        headers=admin_h,
+    )
+    class_parent = data.get("prompt") or {}
+    class_id = class_parent.get("id") or ""
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    class_parts = [
+        row for row in (data.get("prompts") or [])
+        if row.get("parent_id") == class_id
+    ]
+    class_keys = {row.get("category") for row in class_parts}
+    check(
+        "prompts: 正向自动拆成多分类片段",
+        status == 200
+        and class_parent.get("category") == "full"
+        and {
+            "character", "clothing", "pose", "action", "expression",
+            "scene", "camera", "lighting", "style",
+        } <= class_keys,
+        str(sorted(class_keys)),
+    )
+    check(
+        "prompts: 分类片段继承正向与标签",
+        bool(class_parts)
+        and all(
+            row.get("kind") == "positive"
+            and row.get("category_label")
+            and "分类测试" in (row.get("label") or "")
+            for row in class_parts
+        ),
+        str(class_parts[:2])[:200],
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{class_id}",
+        "PATCH",
+        {"text": "一位男性，穿黑色外套，身体微侧，手持雨伞，表情平静，室内客厅，广角镜头，柔光照亮面部，电影感写实摄影"},
+        headers=admin_h,
+    )
+    status2, data2 = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    class_parts2 = [
+        row for row in (data2.get("prompts") or [])
+        if row.get("parent_id") == class_id
+    ]
+    class_keys2 = {row.get("category") for row in class_parts2}
+    old_part_ids = {row.get("id") for row in class_parts}
+    new_part_ids = {row.get("id") for row in class_parts2}
+    check(
+        "prompts: 修改正向正文后重新分类",
+        status == 200 and bool(class_parts2)
+        and not (old_part_ids & new_part_ids)
+        and {
+            "character", "clothing", "pose", "action", "expression",
+            "scene", "camera", "lighting", "style",
+        } <= class_keys2,
+        str(sorted(class_keys2)),
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "低清晰度，多余手指，模糊，水印", "label": "分类测试反向", "kind": "negative"},
+        headers=admin_h,
+    )
+    class_neg = data.get("prompt") or {}
+    status2, data2 = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
+    neg_parts = [
+        row for row in (data2.get("prompts") or [])
+        if row.get("parent_id") == (class_neg.get("id") or "")
+    ]
+    check(
+        "prompts: 反向提示词不拆分分类",
+        status in (200, 201)
+        and class_neg.get("category") == ""
+        and data2.get("categories")
+        and not neg_parts,
+        str(class_neg)[:160],
+    )
+
+    jcall(f"{EXT}/workbench/api/prompts/{class_id}", "DELETE", headers=admin_h)
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    remaining_ids = {row.get("id") for row in (data.get("prompts") or [])}
+    check(
+        "prompts: 删除正向原文同时删除分类片段",
+        class_id not in remaining_ids
+        and new_part_ids
+        and not (new_part_ids & remaining_ids),
+        str(len(new_part_ids)),
+    )
 
     status, data = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
     negatives = data.get("prompts") or []

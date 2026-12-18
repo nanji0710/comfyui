@@ -390,6 +390,9 @@ object WorkbenchStore {
                 put("shared", p.shared)
                 put("created_at", p.createdAt)
                 put("updated_at", p.updatedAt)
+                put("category", p.category)
+                put("category_label", p.categoryLabel)
+                put("parent_id", p.parentId)
             })
         }
     }
@@ -407,6 +410,9 @@ object WorkbenchStore {
             shared = o.optBoolean("shared"),
             createdAt = created,
             updatedAt = updated.takeIf { it > 0.0 } ?: created,
+            category = o.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            categoryLabel = o.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            parentId = o.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
         )
     }
 

@@ -137,6 +137,11 @@ data class PromptItem(
     val shared: Boolean = false,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
+    /** 正向提示词分类 key（character / clothing / ...）；原始完整正向为 full，反向为空。 */
+    val category: String = "",
+    val categoryLabel: String = "",
+    /** 自动拆分出的分类片段会指向来源正向提示词 id；原始完整提示词为空。 */
+    val parentId: String = "",
 ) {
     val title: String
         get() = label.ifBlank { text.replace("\n", " ").take(14) }
@@ -144,6 +149,12 @@ data class PromptItem(
     /** 反向提示词：列表分组 / 筛选都按它判断。 */
     val isNegative: Boolean
         get() = kind.equals("negative", ignoreCase = true)
+
+    val isFragment: Boolean
+        get() = parentId.isNotBlank()
+
+    val categoryTitle: String
+        get() = categoryLabel.ifBlank { PromptCategories.label(category) }
 }
 
 data class XhhPost(
@@ -741,6 +752,9 @@ class WorkbenchApi(private val settings: Settings) {
             createdAt = created,
             // 老数据没有 updated_at：退回 created_at，界面不要显示 1970
             updatedAt = updated.takeIf { it > 0.0 } ?: created,
+            category = item.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            categoryLabel = item.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            parentId = item.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
         )
     }
 
