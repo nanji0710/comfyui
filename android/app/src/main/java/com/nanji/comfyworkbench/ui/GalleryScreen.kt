@@ -82,7 +82,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private data class GalleryItem(val image: ImageRef, val run: GalleryRun)
+internal data class GalleryItem(val image: ImageRef, val run: GalleryRun)
 private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
 private fun shortTemplateLabel(name: String): String = when {
@@ -619,14 +619,14 @@ private fun SelectAction(
 /* ───────────────────────── 看图器（深色沉浸） ───────────────────────── */
 
 @Composable
-private fun GalleryViewer(
+internal fun GalleryViewer(
     api: WorkbenchApi,
     items: List<GalleryItem>,
     startIndex: Int,
     favorites: Set<String>,
     onFavorites: (Set<String>) -> Unit,
     onClose: () -> Unit,
-    onDelete: (ImageRef) -> Unit,
+    onDelete: ((ImageRef) -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
     val context = LocalContext.current
@@ -947,13 +947,15 @@ private fun GalleryViewer(
                         modifier = Modifier.weight(1f),
                         onClick = { copyText(run.prompt, "提示词") },
                     )
-                    ViewerAction(
-                        icon = GlassIcon.Trash,
-                        label = "删除",
-                        modifier = Modifier.weight(1f),
-                        tint = Color(0xFFFF8078),
-                        onClick = { onDelete(image) },
-                    )
+                    if (onDelete != null) {
+                        ViewerAction(
+                            icon = GlassIcon.Trash,
+                            label = "删除",
+                            modifier = Modifier.weight(1f),
+                            tint = Color(0xFFFF8078),
+                            onClick = { onDelete.invoke(image) },
+                        )
+                    }
                 }
                 Spacer(Modifier.height(9.dp))
                 Row(
