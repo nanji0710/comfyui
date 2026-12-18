@@ -81,6 +81,17 @@ def _norm_owner_key(owner_key: str | None) -> str:
     """统一 owner 键：空值按本机 'local' 处理，避免同一份 profile 被拆成两份内存状态。"""
     return str(owner_key or "").strip() or "local"
 
+
+def install_owner_key(account_id: str, install_id: str) -> str:
+    """按 App 安装身份隔离小黑盒浏览器档案：同一手机重登工作台保留，卸载/清数据后重新登录。"""
+    return f"acct:{str(account_id or '').strip()}:inst:{str(install_id or '').strip().lower()}"
+
+
+def session_owner_key(account_id: str, session_token: str) -> str:
+    """旧版 App 未携带安装身份时的回退：仅按工作台会话临时隔离，不继承账号共享登录态。"""
+    digest = hashlib.sha256((session_token or "").strip().encode("utf-8")).hexdigest()[:24]
+    return f"acct:{str(account_id or '').strip()}:sess:{digest}"
+
 _XHH_HOSTS = {"xiaoheihe.cn", "www.xiaoheihe.cn", "m.xiaoheihe.cn", "api.xiaoheihe.cn"}
 _POST_ID_RE = re.compile(r"^[0-9A-Za-z]{4,32}$")
 _POST_URL = "https://www.xiaoheihe.cn/app/bbs/link/{link_id}"

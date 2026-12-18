@@ -48,9 +48,9 @@ import folder_paths
 from server import PromptServer
 
 try:
-    from .xhh import XhhError, XhhService
+    from .xhh import XhhError, XhhService, install_owner_key, session_owner_key
 except ImportError:  # 兼容直接作为普通模块加载
-    from xhh import XhhError, XhhService
+    from xhh import XhhError, XhhService, install_owner_key, session_owner_key
 
 try:
     from .prompt_classifier import (
@@ -174,6 +174,93 @@ def _access_from_account(row: sqlite3.Row) -> dict:
     }
 
 
+XHH_INSTALL_ID_HEADER = "X-Workbench-Install-Id"
+XHH_INSTALL_KEY_HEADER = "X-Workbench-Install-Key"
+_XHH_INSTALL_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
+_XHH_INSTALL_KEY_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
+XHH_MAX_INSTALLS_PER_ACCOUNT = 8
+XHH_INSTALL_TOUCH_SECONDS = 300.0
+
+
+def _xhh_install_secret_hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _xhh_install_owner(account_id: str, request: web.Request) -> str | None:
+    """校验并登记 App 安装身份（随机 install_id + 随机 secret）。
+
+    只有已通过工作台账号会话鉴权的请求才会走到这里；安装身份只决定使用哪份
+    小黑盒浏览器档案，本身不是工作台登录凭据。没有携带/格式不对时返回 None，
+    由调用方回退到按工作台会话隔离的旧版兼容档案，绝不共用账号级档案。
+    """
+    install_id = (request.headers.get(XHH_INSTALL_ID_HEADER) or "").strip()
+    secret = (request.headers.get(XHH_INSTALL_KEY_HEADER) or "").strip()
+    if not install_id or not secret:
+        return None
+    if not _XHH_INSTALL_ID_RE.fullmatch(install_id) or not _XHH_INSTALL_KEY_RE.fullmatch(secret):
+        return None
+    install_id = install_id.lower()
+    secret = secret.lower()
+    digest = _xhh_install_secret_hash(secret)
+    now = time.time()
+    evicted: list[str] = []
+    try:
+        with closing(_connect()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT secret_hash, last_seen FROM xhh_installations"
+                    " WHERE account_id=? AND install_id=?",
+                    (account_id, install_id),
+                ).fetchone()
+                if row is None:
+                    count = int(
+                        conn.execute(
+                            "SELECT COUNT(*) AS n FROM xhh_installations WHERE account_id=?",
+                            (account_id,),
+                        ).fetchone()["n"]
+                    )
+                    overflow = count - XHH_MAX_INSTALLS_PER_ACCOUNT + 1
+                    if overflow > 0:
+                        old_rows = conn.execute(
+                            "SELECT install_id FROM xhh_installations WHERE account_id=?"
+                            " ORDER BY last_seen ASC LIMIT ?",
+                            (account_id, overflow),
+                        ).fetchall()
+                        evicted = [str(r["install_id"]) for r in old_rows]
+                        for old_id in evicted:
+                            conn.execute(
+                                "DELETE FROM xhh_installations WHERE account_id=? AND install_id=?",
+                                (account_id, old_id),
+                            )
+                    conn.execute(
+                        "INSERT INTO xhh_installations"
+                        " (account_id, install_id, secret_hash, created_at, last_seen)"
+                        " VALUES(?,?,?,?,?)",
+                        (account_id, install_id, digest, now, now),
+                    )
+                else:
+                    if not hmac.compare_digest(str(row["secret_hash"] or ""), digest):
+                        conn.rollback()
+                        return None
+                    if now - float(row["last_seen"] or 0.0) >= XHH_INSTALL_TOUCH_SECONDS:
+                        conn.execute(
+                            "UPDATE xhh_installations SET last_seen=?"
+                            " WHERE account_id=? AND install_id=?",
+                            (now, account_id, install_id),
+                        )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+    except Exception:  # noqa: BLE001 - 登记失败时退回会话隔离，不能落到账号共享档案
+        LOGGER.warning("workbench: 登记小黑盒安装身份失败 account=%s", account_id, exc_info=True)
+        return None
+    for old_id in evicted:
+        _forget_xhh_owner(install_owner_key(account_id, old_id))
+    return install_owner_key(account_id, install_id)
+
+
 def _session_account(token: str) -> sqlite3.Row | None:
     token = (token or "").strip()
     if not token:
@@ -207,6 +294,7 @@ def _session_create(account_id: str, verified_hash: str | None = None) -> str:
     """
     token = uuid.uuid4().hex + uuid.uuid4().hex[:8]
     now = time.time()
+    old_tokens: list[str] = []
     with closing(_connect()) as conn:
         conn.execute("BEGIN IMMEDIATE")
         try:
@@ -230,6 +318,10 @@ def _session_create(account_id: str, verified_hash: str | None = None) -> str:
                     (_hash_password(secrets.token_urlsafe(32)), account_id),
                 )
             # 单设备策略：同一账号只保留最新一个会话，旧设备/旧页面立刻失效
+            old_tokens = [
+                str(r["token"])
+                for r in conn.execute("SELECT token FROM sessions WHERE account_id=?", (account_id,)).fetchall()
+            ]
             conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
             conn.execute(
                 "INSERT INTO sessions(token, account_id, created_at, last_seen, expires_at)"
@@ -242,13 +334,25 @@ def _session_create(account_id: str, verified_hash: str | None = None) -> str:
         except Exception:
             conn.rollback()
             raise
+    # 只删旧版“按会话回退”的档案；按安装身份保存的小黑盒登录态不受会话顶号影响
+    for old_token in old_tokens:
+        _forget_xhh_owner(session_owner_key(account_id, old_token))
     return token
 
 
 def _session_destroy(token: str) -> None:
+    token = (token or "").strip()
+    if not token:
+        return
+    account_id = ""
     with closing(_connect()) as conn:
-        conn.execute("DELETE FROM sessions WHERE token=?", ((token or "").strip(),))
+        row = conn.execute("SELECT account_id FROM sessions WHERE token=?", (token,)).fetchone()
+        if row is not None:
+            account_id = str(row["account_id"] or "")
+        conn.execute("DELETE FROM sessions WHERE token=?", (token,))
         conn.commit()
+    if account_id:
+        _forget_xhh_owner(session_owner_key(account_id, token))
 
 
 def _find_account(username: str) -> sqlite3.Row | None:
@@ -404,7 +508,8 @@ def _rotate_legacy_admin_password(conn: sqlite3.Connection) -> None:
             "UPDATE devices SET status='rejected', is_admin=0, templates='[]' WHERE account_id=?",
             (row["id"],),
         )
-        # 旧凭据持有者可能也登录过小黑盒：一并清掉该账号和关联设备的浏览器档案
+        # 旧凭据持有者可能也登录过小黑盒：一并清掉该账号的安装记录和浏览器档案
+        conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (row["id"],))
         try:
             profile = os.path.join(
                 _DATA_DIR, "xhh-profiles", XhhService.profile_id(f"acct:{row['id']}")
@@ -493,6 +598,14 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 last_used REAL,
                 device_id TEXT
+            );
+            CREATE TABLE IF NOT EXISTS xhh_installations (
+                account_id TEXT NOT NULL,
+                install_id TEXT NOT NULL,
+                secret_hash TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                last_seen REAL NOT NULL,
+                PRIMARY KEY (account_id, install_id)
             );
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
@@ -609,6 +722,7 @@ def _init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_favorites_owner ON favorites(owner);
             CREATE INDEX IF NOT EXISTS idx_devices_secret ON devices(secret);
             CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
+            CREATE INDEX IF NOT EXISTS idx_xhh_installations_account ON xhh_installations(account_id, last_seen);
             """
         )
         # 启动时清掉过期会话：平时只在登录 / 使用会话时顺手清，长期不重启会攒一堆
@@ -638,8 +752,40 @@ def _prune_stale_xhh_profiles() -> None:
             devices = {
                 row["id"] for row in conn.execute("SELECT id FROM devices WHERE status='approved'")
             }
+            sessions = conn.execute(
+                "SELECT s.account_id AS account_id, s.token AS token"
+                " FROM sessions s JOIN accounts a ON a.id=s.account_id"
+                " WHERE a.disabled=0 AND s.expires_at > ?",
+                (time.time(),),
+            ).fetchall()
+            # 清掉不存在/已停用账号的安装记录，并按最近使用保留每个账号最多 N 份安装档案
+            conn.execute(
+                "DELETE FROM xhh_installations WHERE account_id NOT IN"
+                " (SELECT id FROM accounts WHERE disabled=0)"
+            )
+            for account_id in accounts:
+                ids = conn.execute(
+                    "SELECT install_id FROM xhh_installations WHERE account_id=?"
+                    " ORDER BY last_seen ASC",
+                    (account_id,),
+                ).fetchall()
+                if len(ids) > XHH_MAX_INSTALLS_PER_ACCOUNT:
+                    for row in ids[: len(ids) - XHH_MAX_INSTALLS_PER_ACCOUNT]:
+                        conn.execute(
+                            "DELETE FROM xhh_installations WHERE account_id=? AND install_id=?",
+                            (account_id, row["install_id"]),
+                        )
+            conn.commit()
+            installs = conn.execute(
+                "SELECT i.account_id AS account_id, i.install_id AS install_id"
+                " FROM xhh_installations i JOIN accounts a ON a.id=i.account_id"
+                " WHERE a.disabled=0"
+            ).fetchall()
+        # 保留：本机管理员 local、当前会话回退档案、安装身份档案、已批准兼容设备档案；
+        # 旧版账号共享 acct:<id> 档案不再保留，启动清理时删除。
         allowed = {XhhService.profile_id("local")}
-        allowed.update(XhhService.profile_id(f"acct:{item}") for item in accounts)
+        allowed.update(XhhService.profile_id(session_owner_key(row["account_id"], row["token"])) for row in sessions)
+        allowed.update(XhhService.profile_id(install_owner_key(row["account_id"], row["install_id"])) for row in installs)
         allowed.update(XhhService.profile_id(item) for item in devices)
         for name in os.listdir(root):
             full = os.path.join(root, name)
@@ -3490,7 +3636,11 @@ def _xhh_owner(request: web.Request) -> str | None:
         # 本机直连管理员继续使用旧的 local 档案，避免升级后丢失已登录的小黑盒状态
         if account["role"] == "admin" and _is_local_direct(request):
             return "local"
-        return f"acct:{account['id']}"
+        install_owner = _xhh_install_owner(account["id"], request)
+        if install_owner is not None:
+            return install_owner
+        # 旧版 App 没带安装身份（或凭据异常）：只按当前会话临时隔离，绝不落到账号共享档案
+        return session_owner_key(account["id"], session_cookie)
     if session_cookie:
         return None
     if _compat_devices_enabled():
@@ -3858,10 +4008,25 @@ async def api_account_update(request: web.Request) -> web.Response:
         return _json_error("没有要改的字段")
     params.append(account_id)
     revoked_devices: list[str] = []
+    old_sessions: list[tuple[str, str]] = []
+    old_installs: list[str] = []
     with closing(_connect()) as conn:
         conn.execute(f"UPDATE accounts SET {', '.join(updates)} WHERE id=?", tuple(params))
         if password_changed or disabled_changed or role_changed:
+            old_sessions = [
+                (str(r["account_id"]), str(r["token"]))
+                for r in conn.execute(
+                    "SELECT account_id, token FROM sessions WHERE account_id=?", (account_id,)
+                ).fetchall()
+            ]
+            old_installs = [
+                str(r["install_id"])
+                for r in conn.execute(
+                    "SELECT install_id FROM xhh_installations WHERE account_id=?", (account_id,)
+                ).fetchall()
+            ]
             conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (account_id,))
         if password_changed or disabled_changed or role_changed:
             revoked_devices = _revoke_account_devices(conn, account_id)
         if templates_changed:
@@ -3870,6 +4035,10 @@ async def api_account_update(request: web.Request) -> web.Response:
     if password_changed or disabled_changed or role_changed:
         _cancel_runs_for_owner(f"acct:{account_id}")
         _forget_xhh_owner(f"acct:{account_id}")
+        for install_id in old_installs:
+            _forget_xhh_owner(install_owner_key(account_id, install_id))
+        for aid, token in old_sessions:
+            _forget_xhh_owner(session_owner_key(aid, token))
         for device_id in revoked_devices:
             _cancel_runs_for_owner(device_id)
             _forget_xhh_owner(device_id)
@@ -3888,13 +4057,32 @@ async def api_account_delete(request: web.Request) -> web.Response:
         return _json_error("账户不存在", 404)
     if row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
         return _json_error("至少要留一个管理员账户")
+    old_sessions: list[tuple[str, str]] = []
+    old_installs: list[str] = []
     with closing(_connect()) as conn:
+        old_sessions = [
+            (str(r["account_id"]), str(r["token"]))
+            for r in conn.execute(
+                "SELECT account_id, token FROM sessions WHERE account_id=?", (account_id,)
+            ).fetchall()
+        ]
+        old_installs = [
+            str(r["install_id"])
+            for r in conn.execute(
+                "SELECT install_id FROM xhh_installations WHERE account_id=?", (account_id,)
+            ).fetchall()
+        ]
         conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+        conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (account_id,))
         revoked_devices = _revoke_account_devices(conn, account_id)
         conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
         conn.commit()
     _cancel_runs_for_owner(f"acct:{account_id}")
     _forget_xhh_owner(f"acct:{account_id}")
+    for install_id in old_installs:
+        _forget_xhh_owner(install_owner_key(account_id, install_id))
+    for aid, token in old_sessions:
+        _forget_xhh_owner(session_owner_key(aid, token))
     for device_id in revoked_devices:
         _cancel_runs_for_owner(device_id)
         _forget_xhh_owner(device_id)
@@ -3908,22 +4096,38 @@ def _revoke_sessions(account_id: str | None = None, keep_token: str = "") -> int
 
     返回删掉的条数，管理页用它在 toast 里报「撤销了几个会话」。
     """
+    removed: list[tuple[str, str]] = []
     with closing(_connect()) as conn:
         if account_id is not None:
             keep = (keep_token or "").strip()
             if keep:
                 # 本人「全部下线」：保留当前这条，别的都删
+                rows = conn.execute(
+                    "SELECT account_id, token FROM sessions WHERE account_id=? AND token<>?",
+                    (account_id, keep),
+                ).fetchall()
                 cursor = conn.execute(
                     "DELETE FROM sessions WHERE account_id=? AND token<>?", (account_id, keep)
                 )
             else:
+                rows = conn.execute(
+                    "SELECT account_id, token FROM sessions WHERE account_id=?", (account_id,)
+                ).fetchall()
                 cursor = conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
         elif (keep_token or "").strip():
+            rows = conn.execute(
+                "SELECT account_id, token FROM sessions WHERE token<>?", (keep_token.strip(),)
+            ).fetchall()
             cursor = conn.execute("DELETE FROM sessions WHERE token<>?", (keep_token.strip(),))
         else:
+            rows = conn.execute("SELECT account_id, token FROM sessions").fetchall()
             cursor = conn.execute("DELETE FROM sessions")
+        removed = [(str(row["account_id"]), str(row["token"])) for row in rows]
         conn.commit()
-        return int(cursor.rowcount or 0)
+    # 只清旧版按会话回退档案，不影响按安装身份保存的小黑盒登录态
+    for aid, token in removed:
+        _forget_xhh_owner(session_owner_key(aid, token))
+    return int(cursor.rowcount or 0)
 
 
 @routes.post("/workbench/api/accounts/{aid}/logout")

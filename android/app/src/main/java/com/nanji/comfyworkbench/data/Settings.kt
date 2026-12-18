@@ -4,10 +4,22 @@ import android.content.Context
 import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.security.SecureRandom
 
 class Settings(context: Context) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("workbench", Context.MODE_PRIVATE)
+
+    /**
+     * 小黑盒安装身份：随机 ID + 随机密钥，保存在 noBackupFilesDir（不参与系统备份/换机迁移）。
+     * 同一次安装内长期不变，所以工作台账号被顶号、重新登录都复用同一个小黑盒档案；
+     * 卸载重装或清除 App 数据后文件消失，会生成新身份，强制重新登录小黑盒。
+     */
+    private val xhhInstallIdentity: Pair<String, String> =
+        loadOrCreateXhhInstallIdentity(context.applicationContext ?: context)
+    val xhhInstallId: String get() = xhhInstallIdentity.first
+    val xhhInstallKey: String get() = xhhInstallIdentity.second
 
     init {
         val edits = prefs.edit()
@@ -336,3 +348,55 @@ class Settings(context: Context) {
         const val DEFAULT_FALLBACK = ""
     }
 }
+
+private val XHH_INSTALL_ID_RE = Regex("^[0-9a-f]{16,64}$")
+private val XHH_INSTALL_KEY_RE = Regex("^[0-9a-f]{32,128}$")
+
+private fun randomHex(bytes: Int): String {
+    val buf = ByteArray(bytes)
+    SecureRandom().nextBytes(buf)
+    return buildString(bytes * 2) {
+        for (b in buf) {
+            val v = b.toInt() and 0xff
+            append("0123456789abcdef"[v ushr 4])
+            append("0123456789abcdef"[v and 0x0f])
+        }
+    }
+}
+
+private fun loadOrCreateXhhInstallIdentity(context: Context): Pair<String, String> {
+    val dir = runCatching { context.noBackupFilesDir }.getOrNull() ?: context.filesDir
+    val file = File(dir, "xhh-install.json")
+    val existing = runCatching {
+        if (!file.isFile) {
+            null
+        } else {
+            val obj = JSONObject(file.readText(Charsets.UTF_8))
+            val id = obj.optString("install_id").trim().lowercase()
+            val key = obj.optString("install_key").trim().lowercase()
+            if (XHH_INSTALL_ID_RE.matches(id) && XHH_INSTALL_KEY_RE.matches(key)) id to key else null
+        }
+    }.getOrNull()
+    if (existing != null) return existing
+    val id = randomHex(16)
+    val key = randomHex(32)
+    runCatching {
+        if (!dir.exists()) dir.mkdirs()
+        val tmp = File(dir, "xhh-install.json.tmp")
+        tmp.writeText(
+            JSONObject().put("install_id", id).put("install_key", key).toString(),
+            Charsets.UTF_8,
+        )
+        runCatching {
+            tmp.setReadable(false, false)
+            tmp.setReadable(true, true)
+        }
+        if (file.exists()) file.delete()
+        if (!tmp.renameTo(file)) {
+            file.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
+            tmp.delete()
+        }
+    }
+    return id to key
+}
+
