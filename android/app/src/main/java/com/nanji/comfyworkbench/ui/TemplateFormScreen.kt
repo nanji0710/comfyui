@@ -246,7 +246,7 @@ internal fun TemplateFormScreen(
                                 category to pool.random()
                             }
                             combined = chosen.joinToString("\n") { (category, item) ->
-                                val label = PromptCategories.label(category).ifBlank { "其他" }
+                                val label = PromptCategories.label(category).ifBlank { "正向" }
                                 "【$label】${item.text.trim()}"
                             }
                             pickedByCategory = chosen.associate { it.first to it.second }
@@ -265,7 +265,8 @@ internal fun TemplateFormScreen(
 
                 // 反向提示词沿用原逻辑；正向没有分类片段时也退回单条随机。
                 val candidates = library.filter {
-                    it.text.isNotBlank() && (if (negative) it.isNegative else !it.isNegative)
+                    it.text.isNotBlank() &&
+                        (if (negative) it.isNegative else PromptCategories.isDrawablePart(it))
                 }
                 if (candidates.isEmpty()) {
                     Toast.makeText(
@@ -322,11 +323,14 @@ internal fun TemplateFormScreen(
     }
 
     val pollRun: suspend (String, Long) -> Unit = poll@{ id, started ->
-        GenerationIslandService.ensureStarted(context)
         val deadline = started + MAX_POLL_MS
         // 共享快照里还没有这条新任务时，先让它拉一次；之后状态/进度都读 RunMonitor。
         if (RunMonitor.state.value?.runs?.none { it.id == id } == true) {
             runCatching { RunMonitor.refreshNow() }
+        }
+        // RunMonitor 刚确认任务活跃后，才允许启动灵动岛前台服务。
+        if (RunMonitor.state.value?.runs?.any { it.id == id && it.isActive } == true) {
+            GenerationIslandService.ensureStarted(context)
         }
         var fallbackFailures = 0
         while (true) {
@@ -500,7 +504,6 @@ internal fun TemplateFormScreen(
         currentRunId = saved.runId
         startedAt = saved.startedAt
         enteredGeneratingFromForm = true
-        GenerationIslandService.ensureStarted(context)
         if (GenerationIsland.requiresPromotionSettings(context)) showPromotionPrompt = true
         viewMode = FormView.Generating
         try {
@@ -543,7 +546,6 @@ internal fun TemplateFormScreen(
                 val id = api.generate(template.id, submitValues(template, values, randomSeeds), batch)
                 currentRunId = id
                 WorkbenchStore.saveActiveRun(id, template.id, start, promptTextNow())
-                GenerationIslandService.ensureStarted(context)
                 pollRun(id, start)
             } catch (e: CancellationException) {
                 throw e

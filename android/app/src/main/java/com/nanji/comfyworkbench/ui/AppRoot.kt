@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -50,11 +52,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -83,6 +91,7 @@ import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.isValidVersionName
 import com.nanji.comfyworkbench.data.updateCheckErrorMessage
 import com.nanji.comfyworkbench.data.updateDownloadErrorMessage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -513,16 +522,20 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         return
     }
 
+    // 只有共享轮询刚向服务端确认存在活跃任务时才启动灵动岛；冷启动磁盘缓存不触发。
+    val monitorSnapshot by RunMonitor.state.collectAsState()
+    LaunchedEffect(monitorSnapshot?.updatedAt) {
+        if (RunMonitor.hasFreshActive()) {
+            GenerationIslandService.ensureStarted(context)
+        }
+    }
+
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 // 从系统设置打开「实时通知/灵动胶囊」开关回来后，正在跑的任务要立刻补启动岛服务。
-                if (!pairGate &&
-                    (WorkbenchStore.activeRuns.isNotEmpty() ||
-                        RunMonitor.state.value?.runs?.any { it.isActive } == true ||
-                        WorkbenchStore.queue?.any { it.isActive } == true)
-                ) {
+                if (!pairGate && RunMonitor.hasFreshActive()) {
                     GenerationIslandService.ensureStarted(context)
                 }
                 if (System.currentTimeMillis() - Endpoints.lastResolvedAt > 20_000) {
@@ -1253,6 +1266,15 @@ private fun LoginField(
 ) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
+    val focusRequester = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
+    // 部分系统在冷启动/权限弹窗后首次聚焦不主动弹输入法：聚焦后再显式请求一次。
+    LaunchedEffect(focused) {
+        if (focused) {
+            delay(80)
+            keyboardController?.show()
+        }
+    }
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(
             label,
@@ -1264,7 +1286,21 @@ private fun LoginField(
         Row(verticalAlignment = Alignment.CenterVertically) {
             GlassIconView(icon, Modifier.size(18.dp), tint = GlassColors.InkFaint)
             Spacer(Modifier.width(8.dp))
-            Box(Modifier.weight(1f)) {
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 26.dp)
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            // Initial 阶段监听按下但不消费，让输入框继续负责光标定位；
+                            // 重复点击已聚焦但输入法被收起的输入框时也能主动弹出输入法。
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            focusRequester.requestFocus()
+                            keyboardController?.show()
+                        }
+                    },
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (value.isEmpty()) {
                     Text(
                         placeholder,
@@ -1287,7 +1323,12 @@ private fun LoginField(
                     cursorBrush = SolidColor(GlassColors.Blue),
                     keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
                     visualTransformation = visualTransformation,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { state ->
+                            if (state.isFocused) keyboardController?.show()
+                        },
                 )
             }
             if (trailing != null) {

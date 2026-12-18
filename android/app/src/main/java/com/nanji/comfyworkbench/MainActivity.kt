@@ -43,6 +43,17 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun requestRuntimePermissionsIfNeeded() {
+        if (isFinishing || isDestroyed) return
+        val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        if (!notificationsGranted) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            requestLocalNetworkIfNeeded()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         CrashLog.install(applicationContext)
         super.onCreate(savedInstanceState)
@@ -52,13 +63,6 @@ class MainActivity : ComponentActivity() {
         window.isStatusBarContrastEnforced = false
         Notifications.ensureChannel(applicationContext)
         lastLocalNetGranted = LocalNetworkPermission.isGranted(this)
-        val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-        if (!notificationsGranted) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            requestLocalNetworkIfNeeded()
-        }
         val settings = Settings(applicationContext)
         // 先把上次的模板/图库/队列从磁盘装回内存：冷启动第一帧就有内容，再后台刷新
         WorkbenchStore.load(applicationContext, settings.cacheKey())
@@ -70,6 +74,8 @@ class MainActivity : ComponentActivity() {
                 AppRoot(api, settings)
             }
         }
+        // 首帧/窗口焦点稳定后再请求运行时权限，避免权限弹窗抢焦点影响登录页输入法。
+        window.decorView.post { requestRuntimePermissionsIfNeeded() }
     }
 
     override fun onStart() {

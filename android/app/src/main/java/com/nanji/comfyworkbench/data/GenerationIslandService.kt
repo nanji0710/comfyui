@@ -111,6 +111,7 @@ class GenerationIslandService : Service() {
             Log.w(TAG, "startForeground failed: ${t.javaClass.simpleName}")
             return START_NOT_STICKY
         }
+        running = true
         acquireLocks()
         if (job?.isActive != true) {
             job = scope.launch { monitor() }
@@ -127,6 +128,7 @@ class GenerationIslandService : Service() {
     }
 
     override fun onDestroy() {
+        running = false
         job?.cancel()
         scope.cancel()
         releaseLocks()
@@ -329,6 +331,13 @@ class GenerationIslandService : Service() {
     }
 
     private fun initialFromCache(): GenerationIsland.State? {
+        // 优先用本轮刚从服务端确认的快照；磁盘缓存只作为兜底，避免冷启动旧状态误上岛。
+        val freshActive = RunMonitor.state.value
+            ?.takeIf { it.lastSuccessAt > 0L }
+            ?.runs
+            ?.filter { it.isActive }
+            .orEmpty()
+        if (freshActive.isNotEmpty()) return stateFor(freshActive)
         val active = WorkbenchStore.queue.orEmpty().filter { it.isActive }
         if (active.isEmpty()) return null
         return stateFor(active)
@@ -367,15 +376,19 @@ class GenerationIslandService : Service() {
 
     companion object {
         private const val TAG = "GenerationIslandService"
+        @Volatile
+        private var running = false
         private const val ACTION_STOP = "com.nanji.comfyworkbench.action.STOP_ISLAND"
         private val FINISHED_STATUSES = setOf("done", "error", "cancelled", "partial")
 
-        /** 有生成任务时启动；没有灵动岛能力、无通知权限或未登录时什么都不做。 */
+        /** 有经服务端确认的活跃任务时才启动；缓存/旧状态不触发，避免冷启动假岛。 */
         fun ensureStarted(context: Context) {
             val app = context.applicationContext
+            if (running) return
             if (!GenerationIsland.isSupported(app)) return
             if (!Notifications.canNotify(app)) return
             if (!Settings(app).hasStoredSession()) return
+            if (!RunMonitor.hasFreshActive()) return
             runCatching {
                 ContextCompat.startForegroundService(
                     app,
@@ -387,6 +400,7 @@ class GenerationIslandService : Service() {
         /** 退出登录/切换账号/会话失效时立即撤下岛。 */
         fun stop(context: Context) {
             val app = context.applicationContext
+            running = false
             runCatching { app.stopService(Intent(app, GenerationIslandService::class.java)) }
             GenerationIsland.finish(app)
         }

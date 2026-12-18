@@ -12,13 +12,15 @@ object PromptCategories {
         "camera" to "镜头构图",
         "lighting" to "光线氛围",
         "style" to "画质风格",
-        "other" to "其他",
     )
 
     val labels: Map<String, String> = positive.toMap()
     val drawOrder: List<String> = positive.map { it.first }
 
     fun label(key: String): String = labels[key].orEmpty()
+
+    /** 旧版「其他」分类已从词库移除；即使旧缓存仍有残留也不再展示/参与抽卡。 */
+    fun isHidden(category: String): Boolean = category.trim().equals("other", ignoreCase = true)
 
     fun isDrawablePart(item: PromptItem): Boolean =
         !item.isNegative && item.category in labels

@@ -363,6 +363,14 @@ _META_LINE_RES = (
     re.compile(r"^(?:点击|点选|选择).{0,12}(?:→|->).{0,30}$"),
     re.compile(r"^(?:交作业|作业|点+点?关注|关注不迷路|学会了?)[。.!！?？]*$"),
     re.compile(r"^(?:欢迎|记得).{0,12}(?:评论区|讨论|交流|返图|互相学习)"),
+    re.compile(r"^(?:图片?生成来自|生成图片来自|生成工具|使用工具|制作工具)\s*[:：]?", re.I),
+    re.compile(r"^图片生成来自|^生成图片来自", re.I),
+    re.compile(r"^写在前面|^写在前面的话"),
+    re.compile(r"^抱歉.{0,14}(?:更新|拖更|断更|没更新|久等)"),
+    re.compile(r"^临时更一期|^后面.{0,16}(?:更新|更)"),
+    re.compile(r"^粉丝.{0,6}(?:点菜|投稿|返图|催更)"),
+    re.compile(r"^[（(]\s*仅供.{0,24}(?:学习|交流|参考).*[）)]$"),
+    re.compile(r"^[^\w\u4e00-\u9fff]{0,6}\s*(?:作者|发布时间|更新时间|多语言|No\.?|描述|详情|生成图片)\s*[:：]?", re.I),
 )
 # 小黑盒客户端会把本地图片缓存路径（如 /data/user/0/com.max.xiaoheihe/cache/
 # ucrop.../0_1797340223981.png）误粘进正文，识别提示词前要清掉这些路径/图片名。
@@ -490,7 +498,8 @@ def _clean_lines(text: str) -> list[str]:
     for raw in (text or "")[:MAX_PROMPT_TEXT].splitlines()[:MAX_LINES]:
         line = raw[:MAX_LINE_CHARS].replace("**", "").replace("__", "").strip()
         line = re.sub(r"^#{1,6}\s*", "", line)
-        line = re.sub(r"^\d+\s*[.、．)）]\s*", "", line)
+        # 中文序号段落（如「七、负面提示词」「一、主体人物」）同样剥掉编号前缀
+        line = re.sub(r"^(?:\d+|[一二三四五六七八九十百]{1,3})\s*[.、．)）]\s*", "", line)
         # 「2张：」「图一：」这类分段前缀不属于提示词正文
         line = re.sub(r"^(?:\d+\s*张|图\s*[一二三四五六七八九十\d]+)\s*[:：]\s*(?=\S)", "", line)
         line = re.sub(r"^[>\-•·]+\s*", "", line).strip()
@@ -647,6 +656,8 @@ def _line_is_tag_list(line: str) -> bool:
 _NEG_LABEL_TERMS = (
     "反向负面提示词", "负面反向提示词", "反向负面词", "负面反向词",
     "反向主提示词", "负面主提示词", "负向主提示词", "反向词", "负面词", "负向词",
+    "负面短词", "负向短词", "反向短词", "负面词汇", "负向词汇", "反向词汇",
+    "负面描述", "反向描述", "负面清单", "反向清单", "负面约束词", "反向约束词",
     "反向提示词", "负面提示词", "负向提示词",
     "负面限制", "反向限制", "负面约束", "反向约束",
     "negative prompts", "negative prompt", "reverse prompt",
@@ -660,6 +671,8 @@ _POS_LABEL_TERMS = (
     "正文提示词", "输入提示词", "提示词分享", "提示词使用如下", "提示词如下",
     "提示词模板", "提示词参考", "提示词", "main prompt", "full prompt",
     "positive prompts", "positive prompt", "prompt prompt", "positive", "prompt",
+    "正向描述词", "正面描述词", "正向描述", "正面描述",
+    "ai生图提示词", "ai绘画提示词", "ai绘图提示词", "ai写真提示词", "gpt提示词", "豆包提示词",
 )
 _NEG_BARE = frozenset({"反向", "负面", "负向", "negative"})
 _POS_BARE = frozenset({"正向", "正面", "positive", "prompt"})
@@ -671,8 +684,8 @@ def _terms_re(terms) -> str:
 
 _IMAGE_MARK = r"(?:(?:图片|图|第)\s*[0-9一二三四五六七八九十]{1,3}\s*张?\s*[:：]?\s*|[Pp]\d{1,2}\s*[:：.]?\s*)?"
 _TOOL_PREFIX = (
-    r"(?:(?:chatgpt(?:\s*image)?|gpt(?:\s*image)?|image|豆包|即梦|seedream|comfyui|"
-    r"midjourney|nano\s*banana)\s*[\d.+\-]*\s*)?"
+    r"(?:(?:chatgpt(?:\s*image)?|gpt(?:\s*image)?|image|ai\s*(?:生图|绘画|绘图|写真)|"
+    r"豆包|即梦|seedream|comfyui|midjourney|nano\s*banana)\s*[\d.+\-]*\s*)?"
 )
 _PAREN_OPT = r"(?:\s*[（(][^）)\n]{1,36}[）)])?"
 _SUFFIX_OPT = r"(?:\s*(?:使用)?(?:如下|方法|示例|模板|参考))?"
@@ -787,6 +800,16 @@ def _label_of(line: str) -> tuple[str | None, str]:
         m = rx.match(line)
         if m:
             return kind, _clean_label_rest(m.group("rest") or "")
+    # 口语化引导行：如「AI生图提示词如下：」「提示词很长，我直接放出来：」
+    # 只认带「如下/放出来/分享/参考/模板」等引导词的短行，避免把正文中
+    # 分段小标题（如「服饰提示词：」「人物提示词：」）误当成顶层标签而丢正文。
+    if re.search(r"[:：]\s*$", line) and len(line) <= 40 and not re.search(r"[。！？!?]", line):
+        if (
+            re.search(r"(?:提示词|prompt)", line, re.I)
+            and re.search(r"(?:如下|放出来|直接放|分享|参考|模板|使用)", line)
+            and not _NEG_WORD_RE.search(line)
+        ):
+            return "positive", ""
     return None, ""
 
 
@@ -1027,8 +1050,8 @@ def extract_prompt_fields(text: str) -> dict[str, Any]:
 
     # 没有正向标签/正向区块时，标签前的引言可能是未加标签的正向提示词；
     # 有正向标签时引言只是帖子文案，直接丢弃。
-    if not pos_lines and preamble and not saw_positive_label:
-        pos_lines = preamble
+    if preamble and not saw_positive_label:
+        pos_lines = preamble + pos_lines
 
     pos_text = _clean_value(pos_lines)
     neg_text = _clean_value(neg_lines)
@@ -1036,7 +1059,9 @@ def extract_prompt_fields(text: str) -> dict[str, Any]:
     if pos_text and not _is_importable_positive_text(pos_text):
         pos_text = ""
     if neg_text and _looks_like_article_text(neg_text):
-        neg_text = ""
+        # 短标签清单里可能出现「播放按钮」「文字」等词，不能把整条负面词误判为教程/文章。
+        if not (_line_is_tag_list(neg_text) or _line_is_negative(neg_text)):
+            neg_text = ""
     if not pos_text and neg_text and _visual_signal_count(text) < 2:
         tag_like = any(_line_is_negative(line) or _line_is_tag_list(line) for line in neg_text.splitlines())
         if not tag_like:
