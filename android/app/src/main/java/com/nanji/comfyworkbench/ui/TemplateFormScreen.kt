@@ -71,6 +71,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
+import com.nanji.comfyworkbench.data.GenerationIsland
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
@@ -128,6 +130,7 @@ internal fun TemplateFormScreen(
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
     val lastDrawnPartIds = remember(template.id) { mutableStateMapOf<String, Map<String, String>>() }
     var xhhImport by remember(template.id) { mutableStateOf(false) }
+    var showPromotionPrompt by remember(template.id) { mutableStateOf(false) }
     var viewMode by remember(template.id) { mutableStateOf(FormView.Form) }
     // 只有从本页表单主动进入生成页时才把「返回」当回表单；从任务页直接查看进度时返回应回到任务页。
     var enteredGeneratingFromForm by remember(template.id) { mutableStateOf(false) }
@@ -266,6 +269,7 @@ internal fun TemplateFormScreen(
     }
 
     val pollRun: suspend (String, Long) -> Unit = poll@{ id, started ->
+        GenerationIslandService.ensureStarted(context)
         var failures = 0
         val deadline = started + MAX_POLL_MS
         while (true) {
@@ -401,6 +405,8 @@ internal fun TemplateFormScreen(
         currentRunId = saved.runId
         startedAt = saved.startedAt
         enteredGeneratingFromForm = true
+        GenerationIslandService.ensureStarted(context)
+        if (GenerationIsland.requiresPromotionSettings(context)) showPromotionPrompt = true
         viewMode = FormView.Generating
         try {
             pollRun(saved.runId, saved.startedAt)
@@ -434,6 +440,7 @@ internal fun TemplateFormScreen(
         currentRunId = null
         startedAt = System.currentTimeMillis()
         nowMs = startedAt
+        if (GenerationIsland.requiresPromotionSettings(context)) showPromotionPrompt = true
         showGeneratingFromForm()
         scope.launch {
             val start = startedAt
@@ -441,6 +448,7 @@ internal fun TemplateFormScreen(
                 val id = api.generate(template.id, submitValues(template, values, randomSeeds), batch)
                 currentRunId = id
                 WorkbenchStore.saveActiveRun(id, template.id, start, promptTextNow())
+                GenerationIslandService.ensureStarted(context)
                 pollRun(id, start)
             } catch (e: CancellationException) {
                 throw e
@@ -1052,6 +1060,20 @@ internal fun TemplateFormScreen(
                     }
                 }
             },
+        )
+    }
+
+    if (showPromotionPrompt) {
+        GlassDialog(
+            title = "开启灵动胶囊",
+            message = "系统需要为「像素光束」单独开启「实时通知 / 灵动胶囊」开关，生成进度才会显示在顶部灵动岛。请在系统设置里找到本应用并打开该开关，再返回 App。",
+            confirmLabel = "去开启",
+            dismissLabel = "暂不",
+            onConfirm = {
+                showPromotionPrompt = false
+                runCatching { GenerationIsland.openPromotionSettings(context) }
+            },
+            onDismiss = { showPromotionPrompt = false },
         )
     }
 }

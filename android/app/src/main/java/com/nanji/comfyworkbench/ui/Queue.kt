@@ -45,6 +45,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -75,6 +76,7 @@ private fun statusLabel(status: String): String = when (status) {
 
 private fun activeStatusText(run: QueueRun): String = when {
     run.isActuallyGenerating -> "正在生成"
+    run.status == "running" -> "正在收尾"
     run.status == "queued" -> "排队等待"
     else -> "等待前序任务"
 }
@@ -160,8 +162,9 @@ fun QueueScreen(
 
     val hasActive = runs?.any { it.status == "queued" || it.status == "running" } == true
     LaunchedEffect(hasActive) {
+        if (hasActive) GenerationIslandService.ensureStarted(context)
         while (hasActive) {
-            delay(2000)
+            // 立刻拉一次再定时刷新，任务完成状态/剩余张数不必先等 2 秒。
             val epoch = WorkbenchStore.epoch
             runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
                 if (epoch == WorkbenchStore.epoch) {
@@ -170,6 +173,7 @@ fun QueueScreen(
                     updatedAt = WorkbenchStore.queueAt
                 }
             }
+            delay(1000)
         }
     }
 

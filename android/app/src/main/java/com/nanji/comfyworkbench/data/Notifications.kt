@@ -28,6 +28,15 @@ object Notifications {
     private const val CHANNEL_NAME = "生成结果"
     private const val CHANNEL_DESC = "工作流生成完成或失败时提醒"
 
+    /** 页面轮询与灵动岛前台服务可能同时看到任务结束，按 runId+status 只提醒一次。 */
+    private val finishedNotified = object : LinkedHashSet<String>() {
+        override fun add(element: String): Boolean {
+            if (!super.add(element)) return false
+            while (size > 32) remove(first())
+            return true
+        }
+    }
+
     /** Android 13+ 需要用户授权通知；更低版本默认允许。 */
     fun canNotify(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
@@ -69,6 +78,11 @@ object Notifications {
     ) {
         if (!canNotify(context)) return
         ensureChannel(context)
+        val dedupeKey = if (runId.isBlank()) "" else "$runId|$status"
+        if (dedupeKey.isNotBlank()) {
+            val first = synchronized(finishedNotified) { finishedNotified.add(dedupeKey) }
+            if (!first) return
+        }
 
         val name = templateName.ifBlank { "工作流" }
         val title = when (status) {

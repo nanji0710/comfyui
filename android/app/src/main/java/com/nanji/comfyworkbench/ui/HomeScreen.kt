@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.GalleryRun
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.TemplateInfo
@@ -281,8 +282,9 @@ internal fun HomeScreen(
     }
     LaunchedEffect(hasActiveRuns) {
         if (!hasActiveRuns) return@LaunchedEffect
+        GenerationIslandService.ensureStarted(context)
         while (true) {
-            delay(2000)
+            // 立刻拉一次再定时刷新，不要先等 2 秒；实况卡片/剩余张数需要紧跟生成进度。
             val epoch = WorkbenchStore.epoch
             runCatching { api.runs(QUEUE_FETCH_LIMIT) }.onSuccess {
                 if (epoch == WorkbenchStore.epoch) {
@@ -290,6 +292,7 @@ internal fun HomeScreen(
                     queueRuns = it
                 }
             }
+            delay(1000)
         }
     }
 
@@ -628,7 +631,8 @@ private fun LiveTaskCard(
     onCancel: () -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
-    val generating = run.isActuallyGenerating
+    // status=running 即使 executing=false 也只是收尾/批次间隙，不能显示成「排队中」。
+    val generating = run.status == "running" || run.isActuallyGenerating
     Column(
         Modifier
             .fillMaxWidth()
@@ -690,8 +694,10 @@ private fun LiveTaskCard(
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
+                val finishing = generating && run.remainingCount == 0
                 Text(
-                    "${run.templateName.ifBlank { "未命名工作流" }} · 剩余 ${run.remainingCount} 张",
+                    if (finishing) "${run.templateName.ifBlank { "未命名工作流" }} · 即将完成"
+                    else "${run.templateName.ifBlank { "未命名工作流" }} · 剩余 ${run.remainingCount} 张",
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
@@ -700,6 +706,7 @@ private fun LiveTaskCard(
                 )
                 Spacer(Modifier.height(3.dp))
                 val statusLine = when {
+                    finishing -> "正在保存生成结果…"
                     generating -> "正在生成…"
                     run.status == "queued" -> "准备提交到队列…"
                     else -> "排队中，等待前序任务完成…"
