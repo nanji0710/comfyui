@@ -52,11 +52,14 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.TemplateDetail
 import com.nanji.comfyworkbench.data.TemplateInfo
+import com.nanji.comfyworkbench.data.UploadImage
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
+import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
 import com.nanji.comfyworkbench.data.prepareImageForUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -92,6 +95,8 @@ fun ReverseTagSheet(
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
     var modelOptions by remember { mutableStateOf<List<TemplateDetail>>(emptyList()) }
     var selectedModelId by remember { mutableStateOf("") }
+    var sourceSheet by remember { mutableStateOf(false) }
+    var gallerySheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val list = templates.ifEmpty { WorkbenchStore.templates.orEmpty() }
@@ -109,53 +114,86 @@ fun ReverseTagSheet(
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri == null) return@rememberLauncherForActivityResult
-        busy = true
+    suspend fun runPipeline(prepared: UploadImage) {
+        preview = runCatching {
+            BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size)?.asImageBitmap()
+        }.getOrNull()
+        hasImage = true
         error = null
         expandError = null
         generateError = null
         rawTags = ""
         output = ""
         uploadedName = ""
-        status = "上传图片…"
-        scope.launch {
+        try {
+            status = "上传图片…"
+            uploadedName = api.uploadImage(
+                prepared.bytes,
+                "wd14_${System.currentTimeMillis()}.${prepared.extension}",
+                prepared.mime,
+            )
+            status = "正在识别图片标签…"
+            val tags = api.reverseTag(uploadedName).trim()
+            rawTags = tags
+            if (tags.isBlank()) {
+                error = "没有识别出标签，可以换一张图再试"
+                return
+            }
+            status = "正在扩写提示词…"
             try {
-                val prepared = prepareImageForUpload(context, uri)
-                preview = runCatching {
-                    BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size)?.asImageBitmap()
-                }.getOrNull()
-                hasImage = true
-                uploadedName = api.uploadImage(
-                    prepared.bytes,
-                    "wd14_${System.currentTimeMillis()}.${prepared.extension}",
-                    prepared.mime,
-                )
-                status = "正在识别图片标签…"
-                val tags = api.reverseTag(uploadedName).trim()
-                rawTags = tags
-                if (tags.isBlank()) {
-                    error = "没有识别出标签，可以换一张图再试"
-                    return@launch
-                }
-                status = "正在扩写提示词…"
-                try {
-                    output = api.expandPrompt(tags)
-                    expandError = null
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    expandError = e.message ?: "扩写失败：未知错误"
-                    output = tags
-                }
-                status = ""
+                output = api.expandPrompt(tags)
+                expandError = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                status = ""
-                error = e.message ?: "反推失败：未知错误"
-            } finally {
+                expandError = e.message ?: "扩写失败：未知错误"
+                output = tags
+            }
+        } finally {
+            busy = false
+            status = ""
+        }
+    }
+
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        if (busy || generating) return@rememberLauncherForActivityResult
+        busy = true
+        status = "读取图片…"
+        error = null
+        scope.launch {
+            try {
+                val prepared = prepareImageForUpload(context, uri)
+                runPipeline(prepared)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
                 busy = false
+                status = ""
+                error = e.message ?: "读取图片失败"
+            }
+        }
+    }
+
+    fun startFromGallery(image: ImageRef) {
+        if (busy || generating) return
+        gallerySheet = false
+        busy = true
+        status = "读取作品…"
+        error = null
+        expandError = null
+        generateError = null
+        scope.launch {
+            try {
+                val bytes = api.download(image)
+                val prepared = prepareImageBytesForUpload(bytes, image.filename)
+                runPipeline(prepared)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                busy = false
+                status = ""
+                error = e.message ?: "读取作品失败"
             }
         }
     }
@@ -291,7 +329,7 @@ fun ReverseTagSheet(
 
             GlassButton(
                 onClick = {
-                    if (!busy && !generating) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    if (!busy && !generating) sourceSheet = true
                 },
                 enabled = !busy && !generating,
                 filled = !hasImage,
@@ -460,6 +498,33 @@ fun ReverseTagSheet(
                 }
             }
         }
+    }
+
+    if (sourceSheet) {
+        OptionSheet(
+            title = "选择图片",
+            options = listOf("相册上传", "从作品选择"),
+            selected = null,
+            onSelect = { option ->
+                sourceSheet = false
+                if (option == "从作品选择") {
+                    gallerySheet = true
+                } else {
+                    picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            },
+            onDismiss = { sourceSheet = false },
+        )
+    }
+
+    if (gallerySheet) {
+        GalleryImagePickerSheet(
+            api = api,
+            busyKey = null,
+            error = null,
+            onSelect = { image -> startFromGallery(image) },
+            onDismiss = { gallerySheet = false },
+        )
     }
 }
 
