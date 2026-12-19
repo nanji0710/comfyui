@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.20",
-  "versionCode": 100,
+  "versionName": "1.0.21",
+  "versionCode": 101,
   "updateDate": "2026-12-19",
-  "updateLog": "v1.0.20 更新\n- 反推入口直达图片来源选择，更新检查改用实时 API 并进入页面自动重查",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.20/ComfyWorkbench-1.0.20.apk"
+  "updateLog": "v1.0.21 更新\n- 反推结果由 Ollama 单次调用按九大分类输出详细中文提示词，App 内逐类可编辑\n- 支持一键保存到提示词库并保留分类归属，也可选择模型直接生成图片\n- 优化扩写提示词与标签映射，单次调用限制长度并在生成前卸载模型释放显存",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.21/ComfyWorkbench-1.0.21.apk"
 }
