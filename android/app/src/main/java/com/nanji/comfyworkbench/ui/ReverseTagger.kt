@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,23 +50,28 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.ParamSpec
+import com.nanji.comfyworkbench.data.TemplateDetail
+import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.prepareImageForUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
  * 图片反推 + 自动扩写底部弹层：
- * 选图 → 上传 input → WD14 识别英文标签 → 自动交给本机 Ollama（本机模型）扩写 →
- * 输出框直接显示可编辑的自然语言提示词，可一键复制。
+ * 选图 → 上传 input → WD14 识别英文标签 → 自动交给本机 Ollama 扩写 →
+ * 输出框直接显示可编辑的自然语言提示词，可选择模型直接生成图片。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReverseTagSheet(
     api: WorkbenchApi,
+    templates: List<TemplateInfo>,
+    onOpenTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -73,21 +80,44 @@ fun ReverseTagSheet(
     val clipboard = LocalClipboardManager.current
 
     var busy by remember { mutableStateOf(false) }
+    var generating by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var expandError by remember { mutableStateOf<String?>(null) }
+    var generateError by remember { mutableStateOf<String?>(null) }
     var rawTags by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
+    var uploadedName by remember { mutableStateOf("") }
     var hasImage by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
+    var modelOptions by remember { mutableStateOf<List<TemplateDetail>>(emptyList()) }
+    var selectedModelId by remember { mutableStateOf("") }
+
+    LaunchedEffect(Unit) {
+        val list = templates.ifEmpty { WorkbenchStore.templates.orEmpty() }
+        val details = list.mapNotNull { info ->
+            runCatching { api.template(info.id) }
+                .getOrNull()
+                ?.takeIf { detail -> detail.params.any { it.type == "text" && !isNegativeSpec(it) } }
+        }
+        modelOptions = details
+        if (selectedModelId.isBlank()) {
+            selectedModelId = (
+                details.firstOrNull { it.name.equals("zimage", ignoreCase = true) }
+                    ?: details.firstOrNull()
+                )?.id.orEmpty()
+        }
+    }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         error = null
         expandError = null
+        generateError = null
         rawTags = ""
         output = ""
+        uploadedName = ""
         status = "上传图片…"
         scope.launch {
             try {
@@ -96,13 +126,13 @@ fun ReverseTagSheet(
                     BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size)?.asImageBitmap()
                 }.getOrNull()
                 hasImage = true
-                val uploaded = api.uploadImage(
+                uploadedName = api.uploadImage(
                     prepared.bytes,
                     "wd14_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
                 status = "正在识别图片标签…"
-                val tags = api.reverseTag(uploaded).trim()
+                val tags = api.reverseTag(uploadedName).trim()
                 rawTags = tags
                 if (tags.isBlank()) {
                     error = "没有识别出标签，可以换一张图再试"
@@ -151,10 +181,56 @@ fun ReverseTagSheet(
         }
     }
 
-    BackHandler(enabled = true) { if (!busy) onDismiss() }
+    fun generateWithModel() {
+        val prompt = output.trim()
+        if (prompt.isBlank() || busy || generating) return
+        val detail = modelOptions.firstOrNull { it.id == selectedModelId }
+        if (detail == null) {
+            generateError = "请先选择生成模型"
+            return
+        }
+        val positive = detail.params.firstOrNull { it.type == "text" && !isNegativeSpec(it) }
+        if (positive == null) {
+            generateError = "这个模型没有正向提示词输入框，换一个模型试试"
+            return
+        }
+        generating = true
+        generateError = null
+        scope.launch {
+            try {
+                val values = mutableMapOf<String, Any?>()
+                val randomSeeds = mutableMapOf<String, Boolean>()
+                detail.params.forEach { spec ->
+                    if (spec.random) randomSeeds[spec.key] = true
+                    values[spec.key] = when (spec.type) {
+                        "number" -> spec.default ?: 0
+                        "bool" -> spec.default ?: false
+                        "select" -> (spec.default as? String)?.takeIf { it.isNotBlank() }
+                            ?: spec.options.firstOrNull().orEmpty()
+                        "image" -> uploadedName
+                        else -> spec.default ?: ""
+                    }
+                }
+                values[positive.key] = prompt
+                val runId = api.generate(detail.id, submitValues(detail, values, randomSeeds), 1)
+                val startedAt = System.currentTimeMillis()
+                WorkbenchStore.saveActiveRun(runId, detail.id, startedAt, prompt)
+                generating = false
+                onDismiss()
+                onOpenTemplate(detail.id)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                generating = false
+                generateError = e.message ?: "生成失败：未知错误"
+            }
+        }
+    }
+
+    BackHandler(enabled = true) { if (!busy && !generating) onDismiss() }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!busy) onDismiss() },
+        onDismissRequest = { if (!busy && !generating) onDismiss() },
         sheetState = sheetState,
         containerColor = Color(0xFFF8F8FB),
         scrimColor = Color(0x61101218),
@@ -174,25 +250,19 @@ fun ReverseTagSheet(
                 .padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "图片反推",
-                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.Ink,
-                    )
-                    Text(
-                        "WD14 识别标签 · 本机大模型自动扩写",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = GlassColors.InkFaint,
-                    )
-                }
+                Text(
+                    "图片反推",
+                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = GlassColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
                 Box(
                     Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFEDEDF3))
-                        .clickable(enabled = !busy, interactionSource = null, indication = null) { onDismiss() },
+                        .clickable(enabled = !busy && !generating, interactionSource = null, indication = null) { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
                     GlassIconView(GlassIcon.Close, Modifier.size(16.dp), tint = GlassColors.InkSoft)
@@ -221,9 +291,9 @@ fun ReverseTagSheet(
 
             GlassButton(
                 onClick = {
-                    if (!busy) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    if (!busy && !generating) picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
-                enabled = !busy,
+                enabled = !busy && !generating,
                 filled = !hasImage,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 12.dp),
@@ -270,22 +340,13 @@ fun ReverseTagSheet(
                 Spacer(Modifier.height(6.dp))
                 GlassTextField(
                     value = output,
-                    onValueChange = { output = it },
+                    onValueChange = { output = it; generateError = null },
                     label = "",
                     placeholder = "自动识别并扩写后的提示词会显示在这里",
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth(),
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    if (expandError == null) {
-                        "${output.length} 字符 · AI 扩写提示词，可直接粘贴到 Z-Image / 千问正向提示词"
-                    } else {
-                        "${output.length} 字符 · 当前显示原始标签（扩写失败），可编辑或重试"
-                    },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = GlassColors.InkFaint,
+                    enabled = !busy && !generating,
                 )
                 expandError?.let { message ->
                     Spacer(Modifier.height(8.dp))
@@ -298,7 +359,7 @@ fun ReverseTagSheet(
                     Spacer(Modifier.height(8.dp))
                     GlassButton(
                         onClick = { retryExpand() },
-                        enabled = !busy,
+                        enabled = !busy && !generating,
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 10.dp),
                     ) {
@@ -312,19 +373,43 @@ fun ReverseTagSheet(
                         )
                     }
                 }
+                if (modelOptions.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    Text(
+                        "选择生成模型",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF383840),
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        modelOptions.forEach { model ->
+                            ChoicePill(
+                                label = model.name,
+                                selected = selectedModelId == model.id,
+                                enabled = !busy && !generating,
+                                onClick = { selectedModelId = model.id; generateError = null },
+                            )
+                        }
+                    }
+                }
+                generateError?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GlassColors.Danger,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    GlassButton(
-                        onClick = { if (!busy) onDismiss() },
-                        enabled = !busy,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                    ) {
-                        Text("关闭", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
-                    }
                     GlassButton(
                         onClick = {
                             if (output.isNotBlank()) {
@@ -332,31 +417,53 @@ fun ReverseTagSheet(
                                 Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        enabled = output.isNotBlank() && !busy,
-                        filled = true,
-                        modifier = Modifier.weight(1.5f),
+                        enabled = output.isNotBlank() && !busy && !generating,
+                        modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
-                        GlassIconView(GlassIcon.Copy, Modifier.size(15.dp), tint = Color.White)
+                        GlassIconView(GlassIcon.Copy, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "复制提示词",
-                            color = Color.White,
+                            color = GlassColors.BlueDeep,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
+                    GlassButton(
+                        onClick = { generateWithModel() },
+                        enabled = output.isNotBlank() && !busy && !generating && modelOptions.isNotEmpty(),
+                        filled = true,
+                        modifier = Modifier.weight(1.25f),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        if (generating) {
+                            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "提交中…",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        } else {
+                            GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "生成图片",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                style = MaterialTheme.typography.labelLarge,
+                            )
+                        }
+                    }
                 }
             }
-
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "流程：选图 → WD14 识别英文标签 → 本机 Ollama 大模型自动扩写 → 输出可用的中文自然语言提示词。",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkFaint,
-                textAlign = TextAlign.Start,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
-            )
         }
     }
 }
+
+private fun isNegativeSpec(spec: ParamSpec): Boolean =
+    spec.key.contains("negative", ignoreCase = true) ||
+        spec.label.contains("负面") ||
+        spec.label.contains("反向")

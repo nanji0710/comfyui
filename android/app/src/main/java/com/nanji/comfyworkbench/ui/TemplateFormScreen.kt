@@ -2624,7 +2624,7 @@ private fun stepDecimals(step: Double?): Int {
     return BigDecimal.valueOf(step).stripTrailingZeros().scale().coerceIn(0, 6)
 }
 
-private fun coerceNumberForSubmit(spec: ParamSpec, raw: Any?): Any? {
+internal fun coerceNumberForSubmit(spec: ParamSpec, raw: Any?): Any? {
     val text = (raw as? Number)?.toString() ?: raw?.toString().orEmpty()
     if (spec.integer) {
         var longValue = text.trim().toLongOrNull()
@@ -2650,7 +2650,7 @@ private fun coerceNumberForSubmit(spec: ParamSpec, raw: Any?): Any? {
     return value
 }
 
-private fun submitValues(
+internal fun submitValues(
     template: TemplateDetail,
     values: Map<String, Any?>,
     randomSeeds: Map<String, Boolean>,

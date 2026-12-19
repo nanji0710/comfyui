@@ -456,29 +456,27 @@ internal fun HomeScreen(
                     }
                 }
 
-                item(key = "home-reverse") {
-                    Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
+                item(key = "home-tools") {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                         ResourceCard(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             icon = GlassIcon.Image,
                             iconTint = GlassColors.Purple,
                             iconBg = GlassColors.PurpleSoft,
                             title = "提示词反推",
-                            subtitle = "上传图片 · WD14 提取英文标签 · 复制到正向提示词",
+                            subtitle = "",
                             onClick = { reversing = true },
                         )
-                    }
-                }
-
-                item(key = "home-xhh-feed") {
-                    Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
                         ResourceCard(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.weight(1f),
                             icon = GlassIcon.Sparkles,
                             iconTint = GlassColors.BlueDeep,
                             iconBg = GlassColors.BlueSoft,
                             title = "小黑盒提示词",
-                            subtitle = "AI 生图提示词帖子 · 点开自动识别",
+                            subtitle = "",
                             onClick = onOpenXhhFeed,
                         )
                     }
@@ -527,7 +525,12 @@ internal fun HomeScreen(
         )
     }
     if (reversing) {
-        ReverseTagSheet(api = api, onDismiss = { reversing = false })
+        ReverseTagSheet(
+            api = api,
+            templates = items.orEmpty(),
+            onOpenTemplate = onOpenTemplate,
+            onDismiss = { reversing = false },
+        )
     }
 }
 
@@ -1062,7 +1065,7 @@ private fun ResourceCard(
     iconTint: Color,
     iconBg: Color,
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     onClick: () -> Unit,
 ) {
     Row(
@@ -1088,16 +1091,19 @@ private fun ResourceCard(
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.Bold,
                 color = GlassColors.Ink,
-                maxLines = 1,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkSoft,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (subtitle.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    subtitle,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = GlassColors.InkSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
