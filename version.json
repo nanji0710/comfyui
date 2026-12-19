@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.19",
-  "versionCode": 99,
+  "versionName": "1.0.20",
+  "versionCode": 100,
   "updateDate": "2026-12-19",
-  "updateLog": "v1.0.19 更新\n- 图片反推支持从作品画廊选择已生成图片",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.19/ComfyWorkbench-1.0.19.apk"
+  "updateLog": "v1.0.20 更新\n- 反推入口直达图片来源选择，更新检查改用实时 API 并进入页面自动重查",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.20/ComfyWorkbench-1.0.20.apk"
 }
