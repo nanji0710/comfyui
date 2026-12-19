@@ -24,8 +24,8 @@ android {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
         targetSdk = 36
-        versionCode = 101
-        versionName = "1.0.21"
+        versionCode = 102
+        versionName = "1.0.22"
     }
 
     buildTypes {
