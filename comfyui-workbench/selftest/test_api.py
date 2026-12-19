@@ -964,6 +964,80 @@ def main():
     status, _ = jcall(f"{EXT}/workbench/api/prompts/{alice_second.get('id')}", "DELETE", headers=alice_h)
     check("prompts: 删过的再删 404", status == 404, str(status))
 
+    # ---- 提示词库批量操作：开启共享 / 禁用 / 启用 / 删除 ----
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "bulk-probe-a lowres blurry", "label": "批量A", "kind": "negative"},
+        headers=admin_h,
+    )
+    bulk_a = (data.get("prompt") or {}).get("id") or ""
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "bulk-probe-b bad hands extra fingers", "label": "批量B", "kind": "negative"},
+        headers=admin_h,
+    )
+    bulk_b = (data.get("prompt") or {}).get("id") or ""
+    check("prompts: 批量测试条目创建成功", bool(bulk_a) and bool(bulk_b))
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST",
+        {"action": "share", "ids": [bulk_a, bulk_b]},
+        headers=admin_h,
+    )
+    check(
+        "prompts: 批量开启共享",
+        status == 200 and data.get("updated") == 2 and data.get("skipped") == 0,
+        f"{status} {data}",
+    )
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
+    bulk_rows = {row.get("id"): row for row in (data.get("prompts") or []) if row.get("id") in {bulk_a, bulk_b}}
+    check(
+        "prompts: 批量共享后条目均为 shared",
+        len(bulk_rows) == 2 and all(row.get("shared") for row in bulk_rows.values()),
+        str(bulk_rows)[:200],
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST",
+        {"action": "disable", "ids": [bulk_a, bulk_b]},
+        headers=admin_h,
+    )
+    status2, data2 = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
+    bulk_rows = {row.get("id"): row for row in (data2.get("prompts") or []) if row.get("id") in {bulk_a, bulk_b}}
+    check(
+        "prompts: 批量禁用",
+        status == 200 and data.get("updated") == 2
+        and len(bulk_rows) == 2 and all(row.get("disabled") for row in bulk_rows.values()),
+        f"{status} {data} {str(bulk_rows)[:120]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST",
+        {"action": "enable", "ids": [bulk_a, bulk_b]},
+        headers=admin_h,
+    )
+    status3, data3 = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST",
+        {"action": "share", "ids": [bulk_a]},
+        headers=alice_h,
+    )
+    check(
+        "prompts: 普通账号批量共享被拒 403",
+        status3 == 403 and data3.get("ok") is False,
+        f"{status3} {data3}",
+    )
+    status4, data4 = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST",
+        {"action": "delete", "ids": [bulk_a, bulk_b]},
+        headers=admin_h,
+    )
+    status5, data5 = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=admin_h)
+    remaining_ids = {row.get("id") for row in (data5.get("prompts") or [])}
+    check(
+        "prompts: 批量启用后批量删除",
+        status == 200 and data.get("updated") == 2
+        and status4 == 200 and data4.get("updated") == 2
+        and bulk_a not in remaining_ids and bulk_b not in remaining_ids,
+        f"{status} {data} {status4} {data4}",
+    )
+
     # ---- 提示词自动查重 / 去重 ----
     probe_neg = "selftest-dedupe-probe blurry edges"
     status, data = jcall(
@@ -1454,6 +1528,19 @@ def main():
     )
     _huge_text = "a," * 100000 + "low quality, blurry, watermark"
     _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"
+    _sorted_feed = sorted(
+        [
+            {"id": "old", "created_at": 100},
+            {"id": "new", "created_at": 300},
+            {"id": "mid", "created_at": 200},
+        ],
+        key=_xhh.feed_post_sort_key,
+    )
+    check(
+        "xhh feed: 按发布时间降序排序",
+        [p["id"] for p in _sorted_feed] == ["new", "mid", "old"],
+        str(_sorted_feed),
+    )
     _parsed = _xhh.extract_prompt_fields(_huge_text)
     check(
         "xhh: 超长正文/HTML 限量解析",

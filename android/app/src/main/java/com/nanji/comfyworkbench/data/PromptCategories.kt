@@ -23,5 +23,5 @@ object PromptCategories {
     fun isHidden(category: String): Boolean = category.trim().equals("other", ignoreCase = true)
 
     fun isDrawablePart(item: PromptItem): Boolean =
-        !item.isNegative && item.category in labels
+        !item.isNegative && !item.disabled && item.category in labels
 }

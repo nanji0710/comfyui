@@ -1209,6 +1209,15 @@ def parse_search_items(data: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def feed_post_sort_key(post: dict[str, Any]) -> tuple[int, str]:
+    """小黑盒推荐流排序：按发布时间倒序，时间相同再按帖子 id 稳定排序。"""
+    try:
+        created = int(post.get("created_at") or 0)
+    except (TypeError, ValueError):
+        created = 0
+    return (-created, str(post.get("id") or ""))
+
+
 def is_ai_prompt_post(post: dict[str, Any]) -> bool:
     """只保留和 AI 生图提示词相关的帖子，过滤普通 AI 闲聊/新闻。"""
     title = str(post.get("title") or "")
@@ -1762,6 +1771,8 @@ class XhhService:
                 if is_ai_prompt_post(post):
                     buffer.append(post)
                     added += 1
+        if added:
+            buffer.sort(key=feed_post_sort_key)
         session["harvest_index"] = len(captured)
         return added
 
@@ -1838,6 +1849,7 @@ class XhhService:
                     session["raw_seen"].clear()
                 self._feed_open_query(owner_key, ctx, session, next_index)
                 session["no_progress"] = 0
+        out.sort(key=feed_post_sort_key)
         return {"posts": out, "cursor": session["token"], "has_more": True}
 
     def _open_login_modal(self, owner_key: str, ctx: Any):

@@ -389,6 +389,7 @@ object WorkbenchStore {
                 put("template", p.template)
                 put("kind", p.kind)
                 put("shared", p.shared)
+                put("disabled", p.disabled)
                 put("created_at", p.createdAt)
                 put("updated_at", p.updatedAt)
                 put("category", p.category)
@@ -409,6 +410,7 @@ object WorkbenchStore {
             template = o.optString("template"),
             kind = o.optString("kind").takeIf { it.isNotBlank() && it != "null" } ?: "positive",
             shared = o.optBoolean("shared"),
+            disabled = o.optBoolean("disabled", false),
             createdAt = created,
             updatedAt = updated.takeIf { it > 0.0 } ?: created,
             category = o.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
