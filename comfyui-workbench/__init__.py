@@ -576,7 +576,8 @@ def _init_db() -> None:
                 label TEXT,
                 created_at REAL NOT NULL,
                 category TEXT NOT NULL DEFAULT '',
-                parent_id TEXT
+                parent_id TEXT,
+                disabled INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS favorites (
                 key TEXT PRIMARY KEY,
@@ -655,6 +656,8 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE prompts ADD COLUMN category TEXT NOT NULL DEFAULT ''")
         if "parent_id" not in prompt_columns:
             conn.execute("ALTER TABLE prompts ADD COLUMN parent_id TEXT")
+        if "disabled" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
         device_columns = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
         if "last_addr" not in device_columns:
             conn.execute("ALTER TABLE devices ADD COLUMN last_addr TEXT")
@@ -2241,6 +2244,7 @@ def _prompt_public(row: Any) -> dict:
         "template": row["template"],
         "owner": _public_prompt_owner(row["owner"]),
         "shared": bool(row["shared"]),
+        "disabled": bool(row["disabled"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"] or row["created_at"],
         "category": category,
@@ -2249,7 +2253,7 @@ def _prompt_public(row: Any) -> dict:
     }
 
 
-_PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id"
+_PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, disabled, created_at, updated_at, category, parent_id"
 
 
 def _fragment_base_label(label: Any) -> str:
@@ -3993,6 +3997,75 @@ async def api_prompt_dedupe(request: web.Request) -> web.Response:
     owner = None if access["admin"] else _request_owner(request)
     removed = _dedupe_prompts(owner)
     return web.json_response({"ok": True, "removed": removed})
+
+
+_BULK_PROMPT_ACTIONS = ("share", "unshare", "disable", "enable", "delete")
+
+
+@routes.post("/workbench/api/prompts/bulk")
+async def api_prompt_bulk(request: web.Request) -> web.Response:
+    """提示词库批量操作：开启/取消共享（仅管理员）、禁用/启用、删除。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    action = str(data.get("action") or "").strip().lower()
+    if action not in _BULK_PROMPT_ACTIONS:
+        return _json_error("不支持的批量操作")
+    raw_ids = data.get("ids")
+    if not isinstance(raw_ids, list):
+        return _json_error("请先选择提示词")
+    ids: list[str] = []
+    seen: set[str] = set()
+    for item in raw_ids[:500]:
+        pid = str(item or "").strip()
+        if pid and pid not in seen:
+            seen.add(pid)
+            ids.append(pid)
+    if not ids:
+        return _json_error("请先选择提示词")
+    access = _request_access(request)
+    if action in ("share", "unshare") and not access["admin"]:
+        return _json_error("只有管理员能共享提示词", 403)
+    owner = None if access["admin"] else _request_owner(request)
+    now = time.time()
+    updated = 0
+    skipped = 0
+    with closing(_connect()) as conn:
+        for pid in ids:
+            row = conn.execute("SELECT id, owner FROM prompts WHERE id=?", (pid,)).fetchone()
+            if row is None:
+                skipped += 1
+                continue
+            if owner is not None:
+                raw_owner = row["owner"]
+                if raw_owner is None or str(raw_owner) == "" or str(raw_owner) != owner:
+                    skipped += 1
+                    continue
+            if action == "delete":
+                cur = conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+            elif action == "share":
+                cur = conn.execute("UPDATE prompts SET shared=1, updated_at=? WHERE id=?", (now, pid))
+            elif action == "unshare":
+                cur = conn.execute("UPDATE prompts SET shared=0, updated_at=? WHERE id=?", (now, pid))
+            elif action == "disable":
+                cur = conn.execute("UPDATE prompts SET disabled=1, updated_at=? WHERE id=?", (now, pid))
+            else:
+                cur = conn.execute("UPDATE prompts SET disabled=0, updated_at=? WHERE id=?", (now, pid))
+            if cur.rowcount > 0:
+                updated += 1
+            else:
+                skipped += 1
+        if updated:
+            conn.commit()
+    return web.json_response({
+        "ok": True,
+        "action": action,
+        "updated": updated,
+        "skipped": skipped,
+    })
 
 
 # --------------------------------------------------------------------------
@@ -6719,6 +6792,74 @@ async def api_expand(request: web.Request) -> web.Response:
         "ok": True,
         "prompt": prompt,
         "categories": categories,
+        "model": _ollama_model(),
+        "server_id": _server_id(),
+    })
+
+
+_TITLE_SYSTEM_PROMPT = (
+    "你是提示词库命名助手。根据用户给的提示词内容，生成一个简洁、具体的中文标题，"
+    "6~16 个字，概括画面主体、风格或用途；不要引号、书名号、序号、解释、换行或句号，只输出标题本身。"
+)
+
+
+def _sanitize_generated_title(raw: Any) -> str:
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", str(raw or "").strip()).strip()
+    text = text.splitlines()[0].strip() if text else ""
+    text = re.sub(r"^(?:标题|名称)\s*[:：]\s*", "", text).strip()
+    text = text.strip(" \t\r\n\"'“”‘’《》【】[]()（）")
+    text = re.sub(r"[。.!！?？，,；;]+$", "", text).strip()
+    return text[:28].rstrip()
+
+
+async def _ollama_title(text: str, kind: str = "positive") -> str:
+    kind_label = "反向提示词" if str(kind).strip().lower() == "negative" else "正向提示词"
+    messages = [
+        {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
+        {"role": "user", "content": f"类型：{kind_label}\n内容：\n{text[:1800]}\n\n请生成标题。"},
+    ]
+    raw = await _ollama_chat(messages, num_predict=48, temperature=0.35)
+    title = _sanitize_generated_title(raw)
+    if not title:
+        raise RuntimeError("标题生成结果为空")
+    return title
+
+
+@routes.post("/workbench/api/title")
+async def api_title(request: web.Request) -> web.Response:
+    """根据提示词内容让本机 Ollama 生成简洁中文标题；调用方失败时回退原命名策略。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体格式不对")
+    text = str(data.get("text") or "").strip()
+    if not text:
+        return _json_error("缺少提示词内容")
+    if len(text) > 8000:
+        text = text[:8000]
+    if not await _ensure_ollama():
+        return _json_error("本地 Ollama 未启动，无法生成标题", 502)
+    async with _EXPAND_LOCK:
+        try:
+            title = await _ollama_title(text, str(data.get("kind") or "positive"))
+        except asyncio.TimeoutError:
+            return _json_error("标题生成超时，请稍后重试", 504)
+        except aiohttp.ClientError:
+            LOGGER.exception("workbench: ollama title request failed")
+            return _json_error("连接本地 Ollama 失败", 502)
+        except RuntimeError as exc:
+            detail = str(exc)
+            if "not found" in detail.lower() or ("model" in detail.lower() and "pull" in detail.lower()):
+                return _json_error(f"本地模型未安装：{_ollama_model()}", 502)
+            LOGGER.warning("workbench: ollama title failed: %s", detail)
+            return _json_error("本地标题生成失败", 502)
+    global _OLLAMA_LOADED_UNTIL
+    _OLLAMA_LOADED_UNTIL = time.time() + 300
+    return web.json_response({
+        "ok": True,
+        "title": title,
         "model": _ollama_model(),
         "server_id": _server_id(),
     })

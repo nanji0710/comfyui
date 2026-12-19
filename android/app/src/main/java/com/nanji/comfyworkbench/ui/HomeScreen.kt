@@ -449,11 +449,11 @@ internal fun HomeScreen(
                         ResourceCard(
                             modifier = Modifier.weight(1f),
                             icon = GlassIcon.Image,
-                            iconTint = GlassColors.Blue,
-                            iconBg = GlassColors.BlueSoft,
-                            title = "作品画廊",
-                            subtitle = "${galleryItems.size} 张 · $favCount 张收藏",
-                            onClick = onOpenGallery,
+                            iconTint = GlassColors.Purple,
+                            iconBg = GlassColors.PurpleSoft,
+                            title = "提示词反推",
+                            subtitle = "",
+                            onClick = { reverseSourceSheet = true },
                         )
                     }
                 }
@@ -461,19 +461,9 @@ internal fun HomeScreen(
                 item(key = "home-tools") {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         ResourceCard(
-                            modifier = Modifier.weight(1f),
-                            icon = GlassIcon.Image,
-                            iconTint = GlassColors.Purple,
-                            iconBg = GlassColors.PurpleSoft,
-                            title = "提示词反推",
-                            subtitle = "",
-                            onClick = { reverseSourceSheet = true },
-                        )
-                        ResourceCard(
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                             icon = GlassIcon.Sparkles,
                             iconTint = GlassColors.BlueDeep,
                             iconBg = GlassColors.BlueSoft,

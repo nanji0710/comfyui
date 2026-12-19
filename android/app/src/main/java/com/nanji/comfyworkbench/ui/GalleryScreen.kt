@@ -969,7 +969,15 @@ internal fun GalleryViewer(
                                 busy = true
                                 scope.launch {
                                     try {
-                                        api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
+                                        val startedAt = System.currentTimeMillis()
+                                        val newRunId = api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
+                                        GenerationIslandService.startForRun(
+                                            context,
+                                            newRunId,
+                                            run.templateName,
+                                            startedAt,
+                                            1,
+                                        )
                                         toast("已提交 1 张")
                                     } catch (e: Exception) {
                                         toast("提交失败：${e.message}")

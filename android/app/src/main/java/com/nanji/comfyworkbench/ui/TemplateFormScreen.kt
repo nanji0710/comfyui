@@ -266,7 +266,7 @@ internal fun TemplateFormScreen(
 
                 // 反向提示词沿用原逻辑；正向没有分类片段时也退回单条随机。
                 val candidates = library.filter {
-                    it.text.isNotBlank() &&
+                    !it.disabled && it.text.isNotBlank() &&
                         (if (negative) it.isNegative else PromptCategories.isDrawablePart(it))
                 }
                 if (candidates.isEmpty()) {
@@ -547,6 +547,7 @@ internal fun TemplateFormScreen(
                 val id = api.generate(template.id, submitValues(template, values, randomSeeds), batch)
                 currentRunId = id
                 WorkbenchStore.saveActiveRun(id, template.id, start, promptTextNow())
+                GenerationIslandService.startForRun(context, id, template.name, start, batch)
                 pollRun(id, start)
             } catch (e: CancellationException) {
                 throw e

@@ -141,6 +141,27 @@ fun XhhImportSheet(
         saveError = null
         savedKinds = emptySet()
         step = XhhStep.Save
+        // 后台让 Ollama 根据内容生成标题；生成失败或用户抢先保存时沿用原命名策略兜底。
+        val fallbackPositive = savePositiveName
+        val fallbackNegative = saveNegativeName
+        val positiveSnapshot = positiveText.trim()
+        val negativeSnapshot = negativeText.trim()
+        scope.launch {
+            if (positiveSnapshot.isNotBlank()) {
+                val generated = runCatching { api.generatePromptTitle(positiveSnapshot, "positive") }
+                    .getOrNull()?.trim().orEmpty()
+                if (generated.isNotBlank() && savePositiveName == fallbackPositive) {
+                    savePositiveName = "${generated.take(28)} · 正向"
+                }
+            }
+            if (negativeSnapshot.isNotBlank()) {
+                val generated = runCatching { api.generatePromptTitle(negativeSnapshot, "negative") }
+                    .getOrNull()?.trim().orEmpty()
+                if (generated.isNotBlank() && saveNegativeName == fallbackNegative) {
+                    saveNegativeName = "${generated.take(28)} · 反向"
+                }
+            }
+        }
     }
 
     fun startExtract() {
@@ -797,12 +818,16 @@ fun XhhPostExtractSheet(
     var negativeChecked by remember(post.id) { mutableStateOf(true) }
     var saving by remember(post.id) { mutableStateOf(false) }
     var saveError by remember(post.id) { mutableStateOf<String?>(null) }
+    var positiveTitle by remember(post.id) { mutableStateOf("") }
+    var negativeTitle by remember(post.id) { mutableStateOf("") }
 
     fun extract() {
         if (loading && result != null) return
         loading = true
         error = null
         saveError = null
+        positiveTitle = ""
+        negativeTitle = ""
         scope.launch {
             try {
                 val r = api.xhhExtract(post.url)
@@ -811,6 +836,18 @@ fun XhhPostExtractSheet(
                 negativeText = r.negative
                 positiveChecked = r.positive.isNotBlank()
                 negativeChecked = r.negative.isNotBlank()
+                val positiveSnapshot = r.positive.trim()
+                val negativeSnapshot = r.negative.trim()
+                scope.launch {
+                    if (positiveSnapshot.isNotBlank()) {
+                        positiveTitle = runCatching { api.generatePromptTitle(positiveSnapshot, "positive") }
+                            .getOrNull()?.trim().orEmpty()
+                    }
+                    if (negativeSnapshot.isNotBlank()) {
+                        negativeTitle = runCatching { api.generatePromptTitle(negativeSnapshot, "negative") }
+                            .getOrNull()?.trim().orEmpty()
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -839,10 +876,12 @@ fun XhhPostExtractSheet(
         val jobs = mutableListOf<Triple<String, String, String>>()
         val title = post.title.trim().ifBlank { "小黑盒帖子" }.take(28)
         if (positiveChecked && positiveText.isNotBlank()) {
-            jobs.add(Triple("positive", positiveText.trim(), "$title · 正向"))
+            val base = positiveTitle.trim().takeIf { it.isNotBlank() } ?: title
+            jobs.add(Triple("positive", positiveText.trim(), "${base.take(28)} · 正向"))
         }
         if (negativeChecked && negativeText.isNotBlank()) {
-            jobs.add(Triple("negative", negativeText.trim(), "$title · 反向"))
+            val base = negativeTitle.trim().takeIf { it.isNotBlank() } ?: title
+            jobs.add(Triple("negative", negativeText.trim(), "${base.take(28)} · 反向"))
         }
         if (jobs.isEmpty()) return
         saving = true

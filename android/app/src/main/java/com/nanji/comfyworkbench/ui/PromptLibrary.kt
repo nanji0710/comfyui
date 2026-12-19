@@ -224,9 +224,9 @@ fun PromptPickerSheet(
     val visible = remember(library, filter, categoryFilter, keyword) {
         library.filter { item ->
             val kindOk = if (filter == "negative") {
-                item.isNegative
+                item.isNegative && !item.disabled
             } else {
-                !item.isNegative && !PromptCategories.isHidden(item.category) &&
+                !item.isNegative && !item.disabled && !PromptCategories.isHidden(item.category) &&
                     matchesPromptCategory(item, categoryFilter)
             }
             kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
@@ -533,6 +533,10 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     var editing by remember { mutableStateOf<PromptItem?>(null) }
     var deleting by remember { mutableStateOf<PromptItem?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var bulkDeleting by remember { mutableStateOf(false) }
+    var bulkBusy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = WorkbenchStore.promptScroll
     val clipboard = LocalClipboardManager.current
@@ -588,6 +592,44 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     val uncategorizedPositives = positives.filter { it.id !in categorizedIds }
     val canManage: (PromptItem) -> Boolean = { item -> isAdmin || !item.shared }
 
+    fun exitSelecting() {
+        selecting = false
+        selectedIds = emptySet()
+        bulkDeleting = false
+    }
+
+    fun doBulk(action: String) {
+        val targetIds = filtered.filter { it.id in selectedIds && canManage(it) }.map { it.id }
+        if (targetIds.isEmpty() || bulkBusy) return
+        bulkBusy = true
+        scope.launch {
+            try {
+                val changed = api.bulkPrompts(action, targetIds)
+                val actionLabel = when (action) {
+                    "share" -> "已开启共享"
+                    "unshare" -> "已取消共享"
+                    "disable" -> "已禁用"
+                    "enable" -> "已启用"
+                    "delete" -> "已删除"
+                    else -> "已处理"
+                }
+                val skipped = targetIds.size - changed
+                val suffix = if (skipped > 0) "，跳过 $skipped 条无权/不存在" else ""
+                Toast.makeText(context, "$actionLabel $changed 条$suffix", Toast.LENGTH_SHORT).show()
+                bulkDeleting = false
+                exitSelecting()
+                reload += 1
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                error = e.message ?: "批量操作失败"
+                bulkDeleting = false
+            } finally {
+                bulkBusy = false
+            }
+        }
+    }
+
     fun copyPrompt(text: String) {
         clipboard.setText(AnnotatedString(text))
         Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
@@ -599,27 +641,50 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             backLabel = "返回",
             onBack = onBack,
             trailing = {
-                NavTextButton(text = "导入", onClick = { importing = true })
-                NavTextButton(
-                    text = "全部复制",
-                    enabled = filtered.isNotEmpty(),
-                    onClick = {
-                        copyPrompt(filtered.joinToString("\n") { it.text })
-                    },
-                )
+                if (selecting) {
+                    val selectable = filtered.filter { canManage(it) }
+                    val allSelected = selectable.isNotEmpty() && selectable.all { it.id in selectedIds }
+                    NavTextButton(
+                        text = if (allSelected) "取消全选" else "全选",
+                        enabled = selectable.isNotEmpty() && !bulkBusy,
+                        onClick = {
+                            selectedIds = if (allSelected) emptySet() else selectable.map { it.id }.toSet()
+                        },
+                    )
+                    NavTextButton(
+                        text = "完成",
+                        enabled = !bulkBusy,
+                        onClick = { exitSelecting() },
+                    )
+                } else {
+                    NavTextButton(text = "导入", onClick = { importing = true })
+                    NavTextButton(
+                        text = "全部复制",
+                        enabled = filtered.isNotEmpty(),
+                        onClick = {
+                            copyPrompt(filtered.joinToString("\n") { it.text })
+                        },
+                    )
+                }
             },
         )
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+            modifier = Modifier.weight(1f).fillMaxWidth().then(
+                if (selecting) Modifier else Modifier.navigationBarsPadding()
+            ),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             item(key = "prompt-hero") {
                 PromptHero(
-                    positives = library.count { !it.isNegative && !PromptCategories.isHidden(it.category) },
-                    negatives = library.count { it.isNegative },
+                    positives = library.count { !it.isNegative && !it.disabled && !PromptCategories.isHidden(it.category) },
+                    negatives = library.count { it.isNegative && !it.disabled },
                     onNew = { creating = true },
+                    onBulk = {
+                        selecting = true
+                        selectedIds = emptySet()
+                    },
                 )
             }
             item(key = "prompt-controls") {
@@ -702,6 +767,11 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         PromptCard(
                             item = item,
                             canManage = canManage(item),
+                            selectable = selecting,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                            },
                             onCopy = { copyPrompt(item.text) },
                             onEdit = { editing = item },
                             onDelete = { deleting = item },
@@ -716,6 +786,11 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         PromptCard(
                             item = item,
                             canManage = canManage(item),
+                            selectable = selecting,
+                            selected = item.id in selectedIds,
+                            onToggleSelect = {
+                                selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                            },
                             onCopy = { copyPrompt(item.text) },
                             onEdit = { editing = item },
                             onDelete = { deleting = item },
@@ -731,11 +806,61 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     PromptCard(
                         item = item,
                         canManage = canManage(item),
+                        selectable = selecting,
+                        selected = item.id in selectedIds,
+                        onToggleSelect = {
+                            selectedIds = if (item.id in selectedIds) selectedIds - item.id else selectedIds + item.id
+                        },
                         onCopy = { copyPrompt(item.text) },
                         onEdit = { editing = item },
                         onDelete = { deleting = item },
                     )
                 }
+            }
+        }
+        if (selecting) {
+            val chosen = filtered.filter { it.id in selectedIds && canManage(it) }
+            val allDisabled = chosen.isNotEmpty() && chosen.all { it.disabled }
+            val allShared = chosen.isNotEmpty() && chosen.all { it.shared }
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Color(0xFFF7F7FA))
+                    .navigationBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                MiniButton(
+                    label = if (allDisabled) "启用" else "禁用",
+                    enabled = chosen.isNotEmpty() && !bulkBusy,
+                    color = if (allDisabled) GlassColors.BlueDeep else Color(0xFFB8640D),
+                    background = if (allDisabled) GlassColors.BlueSoft else GlassColors.OrangeSoft,
+                    onClick = { doBulk(if (allDisabled) "enable" else "disable") },
+                )
+                if (isAdmin) {
+                    MiniButton(
+                        label = if (allShared) "取消共享" else "开启共享",
+                        enabled = chosen.isNotEmpty() && !bulkBusy,
+                        color = Color(0xFFB8640D),
+                        background = GlassColors.OrangeSoft,
+                        onClick = { doBulk(if (allShared) "unshare" else "share") },
+                    )
+                }
+                MiniButton(
+                    label = "删除",
+                    enabled = chosen.isNotEmpty() && !bulkBusy,
+                    color = Color(0xFFC62D25),
+                    background = GlassColors.RedSoft,
+                    onClick = { bulkDeleting = true },
+                )
+                Spacer(Modifier.weight(1f))
+                Text(
+                    "已选 ${chosen.size}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = GlassColors.InkSoft,
+                )
             }
         }
     }
@@ -785,6 +910,18 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         )
     }
 
+    if (bulkDeleting) {
+        val chosenCount = filtered.count { it.id in selectedIds && canManage(it) }
+        GlassDialog(
+            title = "删除选中的 $chosenCount 条提示词？",
+            message = "删除后不可恢复。",
+            confirmLabel = "删除",
+            danger = true,
+            onConfirm = { doBulk("delete") },
+            onDismiss = { bulkDeleting = false },
+        )
+    }
+
     if (importing) {
         XhhImportSheet(
             api = api,
@@ -795,10 +932,16 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
         )
     }
 
-    BackHandler(enabled = creating || editing != null || deleting != null) {
-        creating = false
-        editing = null
-        deleting = null
+    BackHandler(enabled = creating || editing != null || deleting != null || bulkDeleting || selecting) {
+        when {
+            bulkDeleting -> bulkDeleting = false
+            creating || editing != null || deleting != null -> {
+                creating = false
+                editing = null
+                deleting = null
+            }
+            else -> exitSelecting()
+        }
     }
 }
 
@@ -807,6 +950,7 @@ private fun PromptHero(
     positives: Int,
     negatives: Int,
     onNew: () -> Unit,
+    onBulk: (() -> Unit)? = null,
 ) {
     Row(
         Modifier
@@ -845,7 +989,28 @@ private fun PromptHero(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
+        onBulk?.let { onBulkClick ->
+            Row(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color.White.copy(alpha = 0.16f))
+                    .clickable(interactionSource = null, indication = null, onClick = onBulkClick)
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                GlassIconView(GlassIcon.Check, Modifier.size(13.dp), tint = Color.White)
+                Text(
+                    "批量",
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+        }
         Row(
             Modifier
                 .heightIn(min = 44.dp)
@@ -935,20 +1100,32 @@ private fun PromptGroupTitle(text: String) {
 private fun PromptCard(
     item: PromptItem,
     canManage: Boolean,
+    selectable: Boolean,
+    selected: Boolean,
+    onToggleSelect: () -> Unit,
     onCopy: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
     GlassCard(
         modifier = Modifier.fillMaxWidth(),
+        onClick = if (selectable && canManage) onToggleSelect else null,
         contentPadding = PaddingValues(14.dp),
     ) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (selectable) {
+                GlassCheckbox(
+                    checked = selected,
+                    onCheckedChange = { if (canManage) onToggleSelect() },
+                    enabled = canManage,
+                    modifier = Modifier.padding(top = 1.dp),
+                )
+            }
             Text(
                 item.title,
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = if (item.disabled) GlassColors.InkFaint else GlassColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -965,6 +1142,9 @@ private fun PromptCard(
                 }
                 if (item.shared) {
                     IosPill("共享", Color(0xFFB8640D), GlassColors.OrangeSoft)
+                }
+                if (item.disabled) {
+                    IosPill("已禁用", Color(0xFF8A8A93), Color(0xFFE9E9EE))
                 }
             }
         }

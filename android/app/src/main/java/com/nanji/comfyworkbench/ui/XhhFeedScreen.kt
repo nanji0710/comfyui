@@ -42,6 +42,8 @@ import com.nanji.comfyworkbench.data.XhhPost
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
+private val xhhFeedOrder = compareByDescending<XhhPost> { it.createdAt }.thenByDescending { it.id }
+
 /**
  * 小黑盒提示词推荐页：只展示自动筛出的 AI 生图提示词相关帖子，支持无限流加载；
  * 点击帖子后自动识别正向 / 反向提示词。首次进入必须先登录小黑盒。
@@ -83,10 +85,10 @@ internal fun XhhFeedScreen(
                 if (reset) {
                     seenIds.clear()
                     page.posts.forEach { seenIds.add(it.id) }
-                    posts = page.posts
+                    posts = page.posts.sortedWith(xhhFeedOrder)
                 } else {
                     val fresh = page.posts.filter { seenIds.add(it.id) }
-                    posts = posts + fresh
+                    posts = (posts + fresh).sortedWith(xhhFeedOrder)
                 }
                 cursor = page.cursor
                 hasMore = page.hasMore

@@ -142,6 +142,7 @@ data class PromptItem(
     val template: String,
     val kind: String = "positive",
     val shared: Boolean = false,
+    val disabled: Boolean = false,
     val createdAt: Double = 0.0,
     val updatedAt: Double = 0.0,
     /** 正向提示词分类 key（character / clothing / ...）；反向提示词为空。 */
@@ -736,6 +737,31 @@ class WorkbenchApi(private val settings: Settings) {
         call("/workbench/api/prompts/dedupe", "POST", "{}").optInt("removed", 0)
     }
 
+    /** 提示词库批量操作：share / unshare / disable / enable / delete。 */
+    suspend fun bulkPrompts(action: String, ids: List<String>): Int = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("action", action)
+            put("ids", JSONArray(ids))
+        }
+        call("/workbench/api/prompts/bulk", "POST", body.toString(), readTimeoutMs = 60000)
+            .optInt("updated", 0)
+    }
+
+    /** 让本机 Ollama 根据提示词内容生成简洁中文标题；失败由调用方使用原命名策略兜底。 */
+    suspend fun generatePromptTitle(text: String, kind: String = "positive"): String = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("text", text.take(4000))
+            .put("kind", kind)
+            .toString()
+        call(
+            "/workbench/api/title",
+            "POST",
+            body,
+            connectTimeoutMs = 8000,
+            readTimeoutMs = 90000,
+        ).optString("title").trim()
+    }
+
     /** 改一条提示词：只提交传进来的字段（null = 不改）。 */
     suspend fun updatePrompt(
         id: String,
@@ -859,6 +885,7 @@ class WorkbenchApi(private val settings: Settings) {
             template = item.text("template"),
             kind = item.text("kind").ifBlank { "positive" },
             shared = item.optBoolean("shared"),
+            disabled = item.optBoolean("disabled", false),
             createdAt = created,
             // 老数据没有 updated_at：退回 created_at，界面不要显示 1970
             updatedAt = updated.takeIf { it > 0.0 } ?: created,

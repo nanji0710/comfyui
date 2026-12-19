@@ -53,6 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ExpandCategory
+import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.TemplateDetail
@@ -301,6 +302,7 @@ fun ReverseTagSheet(
                 val runId = api.generate(detail.id, submitValues(detail, values, randomSeeds), 1)
                 val startedAt = System.currentTimeMillis()
                 WorkbenchStore.saveActiveRun(runId, detail.id, startedAt, prompt)
+                GenerationIslandService.startForRun(context, runId, detail.name, startedAt, 1)
                 generating = false
                 onDismiss()
                 onOpenTemplate(detail.id)
@@ -317,16 +319,19 @@ fun ReverseTagSheet(
         val prompt = currentPrompt()
         if (prompt.isBlank() || busy || generating || saving) return
         val edited = categories.filter { it.text.isNotBlank() }
-        val label = edited.firstOrNull { it.key == "character" }?.text?.trim()?.take(12)
+        val fallbackLabel = edited.firstOrNull { it.key == "character" }?.text?.trim()?.take(12)
             ?: edited.firstOrNull()?.text?.trim()?.take(12)
             ?: "图片反推"
         saving = true
         saveError = null
         scope.launch {
             try {
+                val generatedTitle = runCatching { api.generatePromptTitle(prompt, "positive") }
+                    .getOrNull()?.trim().orEmpty()
+                val label = generatedTitle.ifBlank { fallbackLabel }
                 val result = api.createPrompt(
                     text = prompt,
-                    label = label,
+                    label = label.take(60),
                     kind = "positive",
                     template = "图片反推",
                     shared = null,

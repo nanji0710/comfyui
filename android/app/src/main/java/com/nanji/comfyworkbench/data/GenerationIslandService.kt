@@ -34,6 +34,8 @@ class GenerationIslandService : Service() {
     private var job: Job? = null
     @Volatile
     private var stopping = false
+    @Volatile
+    private var optimisticRunId: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
@@ -95,7 +97,8 @@ class GenerationIslandService : Service() {
         // 已经在前台运行：不要用旧缓存重置当前进度，只需保持服务活着。
         if (job?.isActive == true) return START_NOT_STICKY
         stopping = false
-        val initial = initialFromCache() ?: GenerationIsland.State()
+        val submitted = submittedStateFromIntent(intent)
+        val initial = submitted ?: initialFromCache() ?: GenerationIsland.State()
         try {
             val notification = GenerationIsland.buildNotification(applicationContext, initial)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -113,6 +116,11 @@ class GenerationIslandService : Service() {
         }
         running = true
         acquireLocks()
+        if (submitted != null) {
+            // 提交生成后立刻发布乐观状态，避免返回桌面后等首轮网络轮询才出现灵动岛。
+            optimisticRunId = submitted.runId
+            GenerationIsland.publish(applicationContext, submitted)
+        }
         if (job?.isActive != true) {
             job = scope.launch { monitor() }
         }
@@ -129,6 +137,7 @@ class GenerationIslandService : Service() {
 
     override fun onDestroy() {
         running = false
+        optimisticRunId = ""
         job?.cancel()
         scope.cancel()
         releaseLocks()
@@ -141,6 +150,7 @@ class GenerationIslandService : Service() {
         val settings = Settings(ctx)
         RunMonitor.init(ctx, settings)
         val startedAt = System.currentTimeMillis()
+        var pendingRunId = optimisticRunId
         var lastActive: Map<String, QueueRun> =
             WorkbenchStore.queue.orEmpty().filter { it.isActive }.associateBy { it.id }
         RunMonitor.setServiceActive(true)
@@ -158,6 +168,10 @@ class GenerationIslandService : Service() {
                 }
                 if (snapshot != null) {
                     val fresh = snapshot.updatedAt >= startedAt
+                    if (fresh && pendingRunId.isNotBlank()) {
+                        pendingRunId = ""
+                        optimisticRunId = ""
+                    }
                     val runs = snapshot.runs
                     val finishedNow = mutableListOf<QueueRun>()
                     for ((id, _) in lastActive) {
@@ -182,7 +196,12 @@ class GenerationIslandService : Service() {
                         requestStop()
                         return
                     }
-                    if (active.isNotEmpty()) {
+                    val keepOptimistic = !fresh && pendingRunId.isNotBlank() &&
+                        System.currentTimeMillis() - startedAt < 8000 &&
+                        runs.none { it.id == pendingRunId }
+                    if (keepOptimistic) {
+                        // 保留提交时的乐观通知，等 RunMonitor 拿到服务端确认状态后再覆盖。
+                    } else if (active.isNotEmpty()) {
                         lastActive = active.associateBy { it.id }
                         GenerationIsland.publish(
                             ctx,
@@ -330,6 +349,29 @@ class GenerationIslandService : Service() {
         )
     }
 
+    private fun submittedStateFromIntent(intent: Intent?): GenerationIsland.State? {
+        val runId = intent?.getStringExtra(EXTRA_RUN_ID).orEmpty().trim()
+        if (runId.isBlank()) return null
+        val title = intent?.getStringExtra(EXTRA_TITLE).orEmpty().trim().ifBlank { "像素光束" }
+        val createdAt = intent?.getLongExtra(EXTRA_STARTED_AT, 0L)?.takeIf { it > 0 }
+            ?: System.currentTimeMillis()
+        val total = intent?.getIntExtra(EXTRA_TOTAL, 1)?.coerceAtLeast(1) ?: 1
+        val elapsed = ((System.currentTimeMillis() - createdAt) / 1000L).coerceAtLeast(0L)
+        return GenerationIsland.State(
+            runId = runId,
+            title = title,
+            detail = "正在生成 · 已用 ${formatElapsed(elapsed)}",
+            shortText = "生成中",
+            progress = 0,
+            indeterminate = true,
+            activeCount = 1,
+            remaining = total,
+            total = total,
+            elapsedSec = elapsed,
+            executing = true,
+        )
+    }
+
     private fun initialFromCache(): GenerationIsland.State? {
         // 优先用本轮刚从服务端确认的快照；磁盘缓存只作为兜底，避免冷启动旧状态误上岛。
         val freshActive = RunMonitor.state.value
@@ -379,7 +421,38 @@ class GenerationIslandService : Service() {
         @Volatile
         private var running = false
         private const val ACTION_STOP = "com.nanji.comfyworkbench.action.STOP_ISLAND"
+        private const val EXTRA_RUN_ID = "island_run_id"
+        private const val EXTRA_TITLE = "island_title"
+        private const val EXTRA_STARTED_AT = "island_started_at"
+        private const val EXTRA_TOTAL = "island_total"
         private val FINISHED_STATUSES = setOf("done", "error", "cancelled", "partial")
+
+        /**
+         * 提交生成成功后立即启动前台服务并显示首帧灵动岛。
+         * 只用于刚由服务端返回 runId 的真实新任务，不读取冷启动磁盘缓存。
+         */
+        fun startForRun(
+            context: Context,
+            runId: String,
+            templateName: String,
+            startedAt: Long = System.currentTimeMillis(),
+            total: Int = 1,
+        ) {
+            val app = context.applicationContext
+            if (runId.isBlank()) return
+            if (!GenerationIsland.isSupported(app)) return
+            if (!Notifications.canNotify(app)) return
+            if (!Settings(app).hasStoredSession()) return
+            val intent = Intent(app, GenerationIslandService::class.java).apply {
+                putExtra(EXTRA_RUN_ID, runId)
+                putExtra(EXTRA_TITLE, templateName)
+                putExtra(EXTRA_STARTED_AT, startedAt)
+                putExtra(EXTRA_TOTAL, total.coerceAtLeast(1))
+            }
+            runCatching {
+                ContextCompat.startForegroundService(app, intent)
+            }.onFailure { Log.w(TAG, "startForRun failed: ${it.javaClass.simpleName}") }
+        }
 
         /** 有经服务端确认的活跃任务时才启动；缓存/旧状态不触发，避免冷启动假岛。 */
         fun ensureStarted(context: Context) {
