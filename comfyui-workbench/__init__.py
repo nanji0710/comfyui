@@ -6310,6 +6310,59 @@ async def api_upload(request: web.Request) -> web.Response:
             return web.Response(body=payload, status=resp.status, content_type="application/json")
 
 
+@routes.post("/workbench/api/tagger")
+async def api_tagger(request: web.Request) -> web.Response:
+    """WD14 图片反推：把已上传到 input 的图片交给本机 WD14 Tagger 输出标签。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体格式不对")
+    filename = _safe_path_component(data.get("filename"))
+    if not filename:
+        return _json_error("缺少图片文件名")
+    if os.path.splitext(filename)[1].lower() not in _IMAGE_EXTENSIONS:
+        return _json_error("只支持 png / jpg / webp / gif / bmp 图片", 400)
+    viewer_owner = _view_owner(request)
+    if viewer_owner is not None and not _image_allowed(viewer_owner, {"type": "input", "filename": filename}):
+        return _json_error("没有这张图片的权限", 403)
+    try:
+        input_dir = folder_paths.get_input_directory()
+    except Exception:  # noqa: BLE001
+        input_dir = ""
+    if input_dir and not os.path.isfile(os.path.join(input_dir, filename)):
+        return _json_error("图片不存在，请重新上传", 404)
+    timeout = aiohttp.ClientTimeout(total=180, connect=10)
+    try:
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(
+                f"{_base_url()}/pysssss/wd14tagger/tag",
+                params={"filename": filename, "type": "input"},
+            ) as resp:
+                body = await resp.text()
+                if resp.status != 200:
+                    LOGGER.warning("workbench: wd14 tagger returned %s: %s", resp.status, body[:200])
+                    return _json_error("WD14 反推不可用：请确认 WD14 Tagger 节点已加载且模型已就位", 502)
+                try:
+                    tags = json.loads(body)
+                except ValueError:
+                    return _json_error("WD14 返回格式异常", 502)
+    except asyncio.TimeoutError:
+        return _json_error("WD14 反推超时，请稍后重试", 504)
+    except aiohttp.ClientError:
+        LOGGER.exception("workbench: wd14 tagger request failed")
+        return _json_error("连接 WD14 反推服务失败", 502)
+    if not isinstance(tags, str):
+        tags = "" if tags is None else json.dumps(tags, ensure_ascii=False)
+    return web.json_response({
+        "ok": True,
+        "tags": tags.strip(),
+        "filename": filename,
+        "server_id": _server_id(),
+    })
+
+
 @routes.get("/workbench/api/image")
 async def api_image(request: web.Request) -> web.Response:
     query = {

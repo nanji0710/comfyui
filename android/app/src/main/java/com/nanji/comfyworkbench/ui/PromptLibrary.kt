@@ -533,6 +533,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     var editing by remember { mutableStateOf<PromptItem?>(null) }
     var deleting by remember { mutableStateOf<PromptItem?>(null) }
     var importing by remember { mutableStateOf(false) }
+    var reversing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val listState = WorkbenchStore.promptScroll
     val clipboard = LocalClipboardManager.current
@@ -661,6 +662,44 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         onValueChange = { query = it },
                         placeholder = "搜索名称、正文或来源工作流",
                     )
+                }
+            }
+            item(key = "prompt-reverse") {
+                GlassCard(
+                    Modifier.fillMaxWidth(),
+                    onClick = { if (!reversing) reversing = true },
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(
+                            Modifier
+                                .size(38.dp)
+                                .background(GlassColors.BlueSoft, RoundedCornerShape(12.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlassIconView(GlassIcon.Image, Modifier.size(19.dp), tint = GlassColors.BlueDeep)
+                        }
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "图片反推",
+                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = GlassColors.Ink,
+                            )
+                            Text(
+                                "上传图片，WD14 Tagger 提取英文标签",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = GlassColors.InkFaint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        GlassIconView(GlassIcon.ChevronRight, Modifier.size(16.dp), tint = GlassColors.InkFaint)
+                    }
                 }
             }
             if (loading) {
@@ -793,6 +832,10 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             onFill = null,
             onSaved = { reload += 1 },
         )
+    }
+
+    if (reversing) {
+        ReverseTagSheet(api = api, onDismiss = { reversing = false })
     }
 
     BackHandler(enabled = creating || editing != null || deleting != null) {
