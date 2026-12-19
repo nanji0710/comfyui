@@ -5019,6 +5019,9 @@ async def api_generate(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         batch = 1
 
+    # 扩写模型可能还占着显存：提交生成前先释放，避免和 ComfyUI 争 8G 显存
+    await _ollama_unload()
+
     # 公网试用设备按令牌算额度：有效期 + 张数上限（单个写事务内原子校验并扣减）
     owner = _request_owner(request)
     token_row = _token_for_device(owner)
@@ -6359,6 +6362,193 @@ async def api_tagger(request: web.Request) -> web.Response:
         "ok": True,
         "tags": tags.strip(),
         "filename": filename,
+        "server_id": _server_id(),
+    })
+
+
+_OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434"
+_OLLAMA_DEFAULT_MODEL = "qwen-expander"
+_OLLAMA_LAST_START = 0.0
+_OLLAMA_LOADED_UNTIL = 0.0
+_EXPAND_LOCK = asyncio.Lock()
+_EXPAND_SYSTEM_PROMPT = (
+    "你是 AI 绘画提示词扩写专家。用户会给你一组从图片反推得到的英文 danbooru 标签。"
+    "请把它们整理、扩写成一段适合 Z-Image / 千问等文生图模型使用的中文自然语言提示词。\n"
+    "要求：\n"
+    "1. 直接输出一段 120~260 字的中文自然语言，不要标题、解释、Markdown、编号或逗号标签列表。\n"
+    "2. 保留标签里的可见信息：人数、主体、发色发型、五官/表情、服装材质、动作姿态、道具、场景、天气、光线、构图、画风/质感。\n"
+    "3. 不要编造标签里没有的全新人物、主要道具或场景；重复或含义相近的标签合并成自然表达。\n"
+    "4. 写成连贯的画面描述，不要逐词翻译标签，也不要输出负面提示词。\n"
+    "5. 若标签包含未成年人不当内容，不要扩写，只输出：无法扩写。"
+)
+
+
+def _ollama_base() -> str:
+    return os.environ.get("COMFYUI_OLLAMA_URL", _OLLAMA_DEFAULT_URL).rstrip("/")
+
+
+def _ollama_model() -> str:
+    return os.environ.get("COMFYUI_OLLAMA_MODEL", _OLLAMA_DEFAULT_MODEL)
+
+
+def _ollama_root() -> str:
+    env_dir = os.environ.get("COMFYUI_OLLAMA_DIR", "").strip()
+    if env_dir:
+        return env_dir
+    try:
+        base = folder_paths.base_path
+    except Exception:  # noqa: BLE001
+        base = ""
+    candidates = []
+    if base:
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(base)), "ollama"))
+        candidates.append(os.path.join(os.path.abspath(base), "ollama"))
+    for path in candidates:
+        if os.path.isfile(os.path.join(path, "ollama.exe")):
+            return path
+    return candidates[0] if candidates else ""
+
+
+async def _ollama_ready(session: aiohttp.ClientSession) -> bool:
+    try:
+        async with session.get(f"{_ollama_base()}/api/tags", timeout=aiohttp.ClientTimeout(total=2)) as resp:
+            return resp.status == 200
+    except Exception:  # noqa: BLE001
+        return False
+
+
+async def _ensure_ollama() -> bool:
+    global _OLLAMA_LAST_START
+    timeout = aiohttp.ClientTimeout(total=3)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        if await _ollama_ready(session):
+            return True
+    root = _ollama_root()
+    exe = os.path.join(root, "ollama.exe") if root else ""
+    if not exe or not os.path.isfile(exe):
+        return False
+    now = time.time()
+    if now - _OLLAMA_LAST_START > 15:
+        _OLLAMA_LAST_START = now
+        env = os.environ.copy()
+        env["OLLAMA_MODELS"] = os.path.join(root, "models")
+        env["OLLAMA_HOST"] = "127.0.0.1:11434"
+        env["OLLAMA_KEEP_ALIVE"] = "0"
+        env["OLLAMA_MAX_LOADED_MODELS"] = "1"
+        env["OLLAMA_NUM_PARALLEL"] = "1"
+        flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        try:
+            log_path = os.path.join(root, "ollama-serve.log")
+            with open(log_path, "ab") as log:
+                subprocess.Popen(
+                    [exe, "serve"],
+                    cwd=root,
+                    env=env,
+                    stdout=log,
+                    stderr=subprocess.STDOUT,
+                    stdin=subprocess.DEVNULL,
+                    creationflags=flags,
+                    close_fds=True,
+                )
+        except Exception:  # noqa: BLE001
+            LOGGER.exception("workbench: start ollama failed")
+    deadline = time.time() + 20
+    timeout = aiohttp.ClientTimeout(total=2)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        while time.time() < deadline:
+            if await _ollama_ready(session):
+                return True
+            await asyncio.sleep(0.5)
+    return False
+
+
+async def _ollama_expand(tags: str) -> str:
+    model = _ollama_model()
+    payload = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content": _EXPAND_SYSTEM_PROMPT},
+            {"role": "user", "content": f"图片反推标签：\n{tags}\n\n请扩写为自然语言绘画提示词。"},
+        ],
+        "stream": False,
+        "keep_alive": "5m",
+        "options": {"num_ctx": 4096, "num_predict": 512, "temperature": 0.7, "top_p": 0.9},
+    }
+    timeout = aiohttp.ClientTimeout(total=240, connect=5)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(f"{_ollama_base()}/api/chat", json=payload) as resp:
+            text = await resp.text()
+            if resp.status != 200:
+                raise RuntimeError(f"Ollama HTTP {resp.status}: {text[:300]}")
+            try:
+                data = json.loads(text)
+            except ValueError as exc:
+                raise RuntimeError("Ollama 返回格式异常") from exc
+    message = data.get("message") if isinstance(data, dict) else None
+    content = message.get("content") if isinstance(message, dict) else data.get("response")
+    return str(content or "").strip()
+
+
+async def _ollama_unload() -> None:
+    """生成前释放 Ollama 占用的显存：模型已加载时发送 keep_alive=0。"""
+    global _OLLAMA_LOADED_UNTIL
+    if time.time() > _OLLAMA_LOADED_UNTIL:
+        return
+    _OLLAMA_LOADED_UNTIL = 0.0
+    try:
+        timeout = aiohttp.ClientTimeout(total=4)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            await session.post(
+                f"{_ollama_base()}/api/generate",
+                json={"model": _ollama_model(), "keep_alive": 0, "stream": False},
+            )
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("workbench: unload ollama failed", exc_info=True)
+
+
+@routes.post("/workbench/api/expand")
+async def api_expand(request: web.Request) -> web.Response:
+    """把 WD14 标签交给本机 Ollama（Ornith 9B）扩写成自然语言提示词。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体格式不对")
+    tags = str(data.get("tags") or "").strip()
+    if not tags:
+        return _json_error("缺少图片反推标签")
+    if len(tags) > 4000:
+        return _json_error("标签太长，最多 4000 字符")
+    if not await _ensure_ollama():
+        return _json_error(
+            "本地扩写服务 Ollama 未启动：请运行 D 盘 ollama 目录的 start-ollama.bat（ComfyUI 同级的 ollama 目录）",
+            502,
+        )
+    async with _EXPAND_LOCK:
+        try:
+            result = await _ollama_expand(tags)
+        except asyncio.TimeoutError:
+            return _json_error("扩写超时，请稍后重试", 504)
+        except aiohttp.ClientError:
+            LOGGER.exception("workbench: ollama expand request failed")
+            return _json_error("连接本地扩写服务失败", 502)
+        except RuntimeError as exc:
+            detail = str(exc)
+            if "not found" in detail.lower() or "model" in detail.lower() and "pull" in detail.lower():
+                return _json_error(f"本地扩写模型未安装：{_ollama_model()}", 502)
+            LOGGER.warning("workbench: ollama expand failed: %s", detail)
+            return _json_error("本地扩写失败，请确认 Ollama 已启动并已导入模型", 502)
+    result = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", result.strip()).strip()
+    result = re.sub(r"^(提示词|扩写结果|扩写后提示词)\s*[:：]\s*", "", result).strip()
+    if not result:
+        return _json_error("扩写结果为空，请重试", 502)
+    global _OLLAMA_LOADED_UNTIL
+    _OLLAMA_LOADED_UNTIL = time.time() + 300
+    return web.json_response({
+        "ok": True,
+        "prompt": result[:4000],
+        "model": _ollama_model(),
         "server_id": _server_id(),
     })
 
@@ -8173,5 +8363,15 @@ _dedupe_prompts(None)
 _blank_all_template_prompts()
 _restore_tailscale_state()
 _start_remote()
+
+
+def _bootstrap_ollama_bg() -> None:
+    try:
+        asyncio.run(_ensure_ollama())
+    except Exception:  # noqa: BLE001
+        LOGGER.debug("workbench: ollama bootstrap failed", exc_info=True)
+
+
+threading.Thread(target=_bootstrap_ollama_bg, name="workbench-ollama", daemon=True).start()
 
 LOGGER.info("ComfyUI Workbench ready: /workbench")

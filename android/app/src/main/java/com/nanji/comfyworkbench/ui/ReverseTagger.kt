@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -42,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -57,8 +57,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * WD14 图片反推底部弹层：选图 → 上传到工作台 input → 调服务端 WD14 → 展示/复制英文标签。
- * 识别结果不支持直接存进「正向提示词库」的分类体系（词库只收中文分类片段），以复制为主。
+ * 图片反推 + 自动扩写底部弹层：
+ * 选图 → 上传 input → WD14 识别英文标签 → 自动交给本机 Ollama（本机模型）扩写 →
+ * 输出框直接显示可编辑的自然语言提示词，可一键复制。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -74,15 +75,19 @@ fun ReverseTagSheet(
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
-    var tags by remember { mutableStateOf("") }
+    var expandError by remember { mutableStateOf<String?>(null) }
+    var rawTags by remember { mutableStateOf("") }
+    var output by remember { mutableStateOf("") }
     var hasImage by remember { mutableStateOf(false) }
-    var preview by remember { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
+    var preview by remember { mutableStateOf<ImageBitmap?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         busy = true
         error = null
-        tags = ""
+        expandError = null
+        rawTags = ""
+        output = ""
         status = "上传图片…"
         scope.launch {
             try {
@@ -96,10 +101,24 @@ fun ReverseTagSheet(
                     "wd14_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
-                status = "正在识别标签…（首次加载模型可能久一点）"
-                tags = api.reverseTag(uploaded)
+                status = "正在识别图片标签…"
+                val tags = api.reverseTag(uploaded).trim()
+                rawTags = tags
+                if (tags.isBlank()) {
+                    error = "没有识别出标签，可以换一张图再试"
+                    return@launch
+                }
+                status = "正在扩写提示词…"
+                try {
+                    output = api.expandPrompt(tags)
+                    expandError = null
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    expandError = e.message ?: "扩写失败：未知错误"
+                    output = tags
+                }
                 status = ""
-                if (tags.isBlank()) error = "没有识别出标签，可以换一张图再试"
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -107,6 +126,27 @@ fun ReverseTagSheet(
                 error = e.message ?: "反推失败：未知错误"
             } finally {
                 busy = false
+            }
+        }
+    }
+
+    fun retryExpand() {
+        val tags = rawTags.trim()
+        if (tags.isBlank() || busy) return
+        busy = true
+        expandError = null
+        status = "正在扩写提示词…"
+        scope.launch {
+            try {
+                output = api.expandPrompt(tags)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                expandError = e.message ?: "扩写失败：未知错误"
+                if (output.isBlank()) output = tags
+            } finally {
+                busy = false
+                status = ""
             }
         }
     }
@@ -142,7 +182,7 @@ fun ReverseTagSheet(
                         color = GlassColors.Ink,
                     )
                     Text(
-                        "WD14 Tagger · 上传图片提取英文标签",
+                        "WD14 识别标签 · 本机大模型自动扩写",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         color = GlassColors.InkFaint,
                     )
@@ -219,37 +259,66 @@ fun ReverseTagSheet(
                 )
             }
 
-            if (tags.isNotBlank() || (hasImage && !busy && error == null)) {
+            if (output.isNotBlank() || (hasImage && !busy && rawTags.isNotBlank())) {
                 Spacer(Modifier.height(14.dp))
                 Text(
-                    "反推标签（可编辑）",
+                    "反推提示词（可编辑）",
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF383840),
                 )
                 Spacer(Modifier.height(6.dp))
                 GlassTextField(
-                    value = tags,
-                    onValueChange = { tags = it },
+                    value = output,
+                    onValueChange = { output = it },
                     label = "",
-                    placeholder = "识别结果会显示在这里",
+                    placeholder = "自动识别并扩写后的提示词会显示在这里",
                     minLines = 5,
                     maxLines = 10,
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "${tags.length} 字符 · 英文 danbooru 标签，可复制到标签型模型的正向提示词",
+                    if (expandError == null) {
+                        "${output.length} 字符 · AI 扩写提示词，可直接粘贴到 Z-Image / 千问正向提示词"
+                    } else {
+                        "${output.length} 字符 · 当前显示原始标签（扩写失败），可编辑或重试"
+                    },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = GlassColors.InkFaint,
                 )
+                expandError?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "扩写失败：$message",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GlassColors.Danger,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    GlassButton(
+                        onClick = { retryExpand() },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 10.dp),
+                    ) {
+                        GlassIconView(GlassIcon.Refresh, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "重试扩写",
+                            color = GlassColors.BlueDeep,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     GlassButton(
-                        onClick = { onDismiss() },
+                        onClick = { if (!busy) onDismiss() },
                         enabled = !busy,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 12.dp),
@@ -258,20 +327,20 @@ fun ReverseTagSheet(
                     }
                     GlassButton(
                         onClick = {
-                            if (tags.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(tags))
-                                Toast.makeText(context, "已复制标签", Toast.LENGTH_SHORT).show()
+                            if (output.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(output))
+                                Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        enabled = tags.isNotBlank() && !busy,
+                        enabled = output.isNotBlank() && !busy,
                         filled = true,
-                        modifier = Modifier.weight(1.35f),
+                        modifier = Modifier.weight(1.5f),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
                         GlassIconView(GlassIcon.Copy, Modifier.size(15.dp), tint = Color.White)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "复制标签",
+                            "复制提示词",
                             color = Color.White,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
@@ -282,7 +351,7 @@ fun ReverseTagSheet(
 
             Spacer(Modifier.height(10.dp))
             Text(
-                "说明：输出为英文标签；如需转换成 Z-Image / 千问用的自然语言，可再交给 22期 Ornith 9B 或其他本地模型扩写。",
+                "流程：选图 → WD14 识别英文标签 → 本机 Ollama 大模型自动扩写 → 输出可用的中文自然语言提示词。",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                 color = GlassColors.InkFaint,
                 textAlign = TextAlign.Start,

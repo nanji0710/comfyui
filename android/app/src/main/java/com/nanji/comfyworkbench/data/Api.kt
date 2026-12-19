@@ -1131,6 +1131,18 @@ class WorkbenchApi(private val settings: Settings) {
         ).optString("tags")
     }
 
+    /** 把英文反推标签交给本机 Ollama 扩写成自然语言提示词。 */
+    suspend fun expandPrompt(tags: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("tags", tags).toString()
+        call(
+            "/workbench/api/expand",
+            "POST",
+            body,
+            connectTimeoutMs = 8000,
+            readTimeoutMs = 240000,
+        ).optString("prompt")
+    }
+
     suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {
         if (bytes.size > HttpLimits.UPLOAD_MAX_BYTES) {
             throw ApiException("图片太大（上限 32 MB）")
