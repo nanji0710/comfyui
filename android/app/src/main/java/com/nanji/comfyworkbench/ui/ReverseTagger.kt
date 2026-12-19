@@ -52,6 +52,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.ExpandCategory
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.TemplateDetail
@@ -91,6 +92,9 @@ fun ReverseTagSheet(
     var generateError by remember { mutableStateOf<String?>(null) }
     var rawTags by remember { mutableStateOf("") }
     var output by remember { mutableStateOf("") }
+    var categories by remember { mutableStateOf<List<ExpandCategory>>(emptyList()) }
+    var saving by remember { mutableStateOf(false) }
+    var saveError by remember { mutableStateOf<String?>(null) }
     var uploadedName by remember { mutableStateOf("") }
     var hasImage by remember { mutableStateOf(false) }
     var preview by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -99,6 +103,17 @@ fun ReverseTagSheet(
     var sourceSheet by remember { mutableStateOf(false) }
     var gallerySheet by remember { mutableStateOf(false) }
     var autoSourceHandled by remember { mutableStateOf(false) }
+
+    /** 分类结果按九大分类拼接成生成用提示词；扩写失败时退回可编辑的原始标签。 */
+    fun currentPrompt(): String {
+        if (categories.isNotEmpty()) {
+            val parts = categories
+                .map { it.text.trim().trimEnd('。', '，', '；', ',', ';') }
+                .filter { it.isNotBlank() }
+            return if (parts.isEmpty()) "" else parts.joinToString("。") + "。"
+        }
+        return output.trim()
+    }
 
     LaunchedEffect(Unit) {
         val list = templates.ifEmpty { WorkbenchStore.templates.orEmpty() }
@@ -126,6 +141,9 @@ fun ReverseTagSheet(
         generateError = null
         rawTags = ""
         output = ""
+        categories = emptyList()
+        saveError = null
+        saving = false
         uploadedName = ""
         try {
             status = "上传图片…"
@@ -141,14 +159,22 @@ fun ReverseTagSheet(
                 error = "没有识别出标签，可以换一张图再试"
                 return
             }
-            status = "正在扩写提示词…"
+            status = "正在按分类扩写提示词…"
             try {
-                output = api.expandPrompt(tags)
+                val expanded = api.expandPrompt(tags)
+                if (expanded.categories.isNotEmpty()) {
+                    categories = expanded.categories
+                    output = ""
+                } else {
+                    categories = emptyList()
+                    output = expanded.prompt.ifBlank { tags }
+                }
                 expandError = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 expandError = e.message ?: "扩写失败：未知错误"
+                categories = emptyList()
                 output = tags
             }
         } finally {
@@ -216,15 +242,24 @@ fun ReverseTagSheet(
         if (tags.isBlank() || busy) return
         busy = true
         expandError = null
-        status = "正在扩写提示词…"
+        saveError = null
+        status = "正在按分类扩写提示词…"
         scope.launch {
             try {
-                output = api.expandPrompt(tags)
+                val expanded = api.expandPrompt(tags)
+                if (expanded.categories.isNotEmpty()) {
+                    categories = expanded.categories
+                    output = ""
+                } else {
+                    categories = emptyList()
+                    output = expanded.prompt.ifBlank { tags }
+                }
+                expandError = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 expandError = e.message ?: "扩写失败：未知错误"
-                if (output.isBlank()) output = tags
+                if (categories.isEmpty() && output.isBlank()) output = tags
             } finally {
                 busy = false
                 status = ""
@@ -233,8 +268,8 @@ fun ReverseTagSheet(
     }
 
     fun generateWithModel() {
-        val prompt = output.trim()
-        if (prompt.isBlank() || busy || generating) return
+        val prompt = currentPrompt()
+        if (prompt.isBlank() || busy || generating || saving) return
         val detail = modelOptions.firstOrNull { it.id == selectedModelId }
         if (detail == null) {
             generateError = "请先选择生成模型"
@@ -278,10 +313,46 @@ fun ReverseTagSheet(
         }
     }
 
-    BackHandler(enabled = true) { if (!busy && !generating) onDismiss() }
+    fun saveToLibrary() {
+        val prompt = currentPrompt()
+        if (prompt.isBlank() || busy || generating || saving) return
+        val edited = categories.filter { it.text.isNotBlank() }
+        val label = edited.firstOrNull { it.key == "character" }?.text?.trim()?.take(12)
+            ?: edited.firstOrNull()?.text?.trim()?.take(12)
+            ?: "图片反推"
+        saving = true
+        saveError = null
+        scope.launch {
+            try {
+                val result = api.createPrompt(
+                    text = prompt,
+                    label = label,
+                    kind = "positive",
+                    template = "图片反推",
+                    shared = null,
+                    categories = edited,
+                )
+                val message = when {
+                    result.saved > 0 && result.skipped > 0 -> "已存入 ${result.saved} 条，跳过 ${result.skipped} 条重复"
+                    result.saved > 0 -> "已保存到提示词库"
+                    result.skipped > 0 || result.duplicate -> "提示词库已有，已跳过"
+                    else -> "没有新增提示词"
+                }
+                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                saveError = e.message ?: "保存失败：未知错误"
+            } finally {
+                saving = false
+            }
+        }
+    }
+
+    BackHandler(enabled = true) { if (!busy && !generating && !saving) onDismiss() }
 
     ModalBottomSheet(
-        onDismissRequest = { if (!busy && !generating) onDismiss() },
+        onDismissRequest = { if (!busy && !generating && !saving) onDismiss() },
         sheetState = sheetState,
         containerColor = Color(0xFFF8F8FB),
         scrimColor = Color(0x61101218),
@@ -313,7 +384,7 @@ fun ReverseTagSheet(
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
                         .background(Color(0xFFEDEDF3))
-                        .clickable(enabled = !busy && !generating, interactionSource = null, indication = null) { onDismiss() },
+                        .clickable(enabled = !busy && !generating && !saving, interactionSource = null, indication = null) { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
                     GlassIconView(GlassIcon.Close, Modifier.size(16.dp), tint = GlassColors.InkSoft)
@@ -342,9 +413,9 @@ fun ReverseTagSheet(
 
             GlassButton(
                 onClick = {
-                    if (!busy && !generating) sourceSheet = true
+                    if (!busy && !generating && !saving) sourceSheet = true
                 },
-                enabled = !busy && !generating,
+                enabled = !busy && !generating && !saving,
                 filled = !hasImage,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 12.dp),
@@ -380,7 +451,7 @@ fun ReverseTagSheet(
                 )
             }
 
-            if (output.isNotBlank() || (hasImage && !busy && rawTags.isNotBlank())) {
+            if (categories.isNotEmpty() || output.isNotBlank() || (hasImage && !busy && rawTags.isNotBlank())) {
                 Spacer(Modifier.height(14.dp))
                 Text(
                     "反推提示词（可编辑）",
@@ -388,17 +459,40 @@ fun ReverseTagSheet(
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF383840),
                 )
-                Spacer(Modifier.height(6.dp))
-                GlassTextField(
-                    value = output,
-                    onValueChange = { output = it; generateError = null },
-                    label = "",
-                    placeholder = "自动识别并扩写后的提示词会显示在这里",
-                    minLines = 5,
-                    maxLines = 10,
-                    modifier = Modifier.fillMaxWidth(),
-                    enabled = !busy && !generating,
-                )
+                if (categories.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    categories.forEach { item ->
+                        Spacer(Modifier.height(6.dp))
+                        GlassTextField(
+                            value = item.text,
+                            onValueChange = { updated ->
+                                categories = categories.map {
+                                    if (it.key == item.key) it.copy(text = updated) else it
+                                }
+                                generateError = null
+                                saveError = null
+                            },
+                            label = item.label,
+                            placeholder = "",
+                            minLines = 2,
+                            maxLines = 5,
+                            modifier = Modifier.fillMaxWidth(),
+                            enabled = !busy && !generating && !saving,
+                        )
+                    }
+                } else {
+                    Spacer(Modifier.height(6.dp))
+                    GlassTextField(
+                        value = output,
+                        onValueChange = { output = it; generateError = null; saveError = null },
+                        label = "",
+                        placeholder = "自动识别并扩写后的提示词会显示在这里",
+                        minLines = 5,
+                        maxLines = 10,
+                        modifier = Modifier.fillMaxWidth(),
+                        enabled = !busy && !generating && !saving,
+                    )
+                }
                 expandError?.let { message ->
                     Spacer(Modifier.height(8.dp))
                     Text(
@@ -410,7 +504,7 @@ fun ReverseTagSheet(
                     Spacer(Modifier.height(8.dp))
                     GlassButton(
                         onClick = { retryExpand() },
-                        enabled = !busy && !generating,
+                        enabled = !busy && !generating && !saving,
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 10.dp),
                     ) {
@@ -423,6 +517,15 @@ fun ReverseTagSheet(
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
+                }
+                saveError?.let { message ->
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "保存失败：$message",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = GlassColors.Danger,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
                 if (modelOptions.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
@@ -441,7 +544,7 @@ fun ReverseTagSheet(
                             ChoicePill(
                                 label = model.name,
                                 selected = selectedModelId == model.id,
-                                enabled = !busy && !generating,
+                                enabled = !busy && !generating && !saving,
                                 onClick = { selectedModelId = model.id; generateError = null },
                             )
                         }
@@ -457,18 +560,46 @@ fun ReverseTagSheet(
                     )
                 }
                 Spacer(Modifier.height(12.dp))
+                GlassButton(
+                    onClick = { saveToLibrary() },
+                    enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
+                    if (saving) {
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = GlassColors.BlueDeep)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "保存中…",
+                            color = GlassColors.BlueDeep,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    } else {
+                        GlassIconView(GlassIcon.Book, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "保存到词库",
+                            color = GlassColors.BlueDeep,
+                            fontWeight = FontWeight.SemiBold,
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+                Spacer(Modifier.height(10.dp))
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     GlassButton(
                         onClick = {
-                            if (output.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(output))
+                            val prompt = currentPrompt()
+                            if (prompt.isNotBlank()) {
+                                clipboard.setText(AnnotatedString(prompt))
                                 Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
                             }
                         },
-                        enabled = output.isNotBlank() && !busy && !generating,
+                        enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving,
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
@@ -483,7 +614,7 @@ fun ReverseTagSheet(
                     }
                     GlassButton(
                         onClick = { generateWithModel() },
-                        enabled = output.isNotBlank() && !busy && !generating && modelOptions.isNotEmpty(),
+                        enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving && modelOptions.isNotEmpty(),
                         filled = true,
                         modifier = Modifier.weight(1.25f),
                         contentPadding = PaddingValues(vertical = 12.dp),

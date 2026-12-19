@@ -264,6 +264,19 @@ data class PromptSaveResult(
     val duplicate: Boolean = false,
 )
 
+/** Ollama 按九大分类扩写后返回的一条分类提示词。 */
+data class ExpandCategory(
+    val key: String,
+    val label: String,
+    val text: String,
+)
+
+/** 图片反推扩写结果：按分类整理好的提示词 + 可直接用于生成的合成提示词。 */
+data class ExpandResult(
+    val prompt: String,
+    val categories: List<ExpandCategory> = emptyList(),
+)
+
 /**
  * 老版本缓存里没有 `random` 字段（升级前存的 TemplateDetail），
  * 这时按 key / input 名字兜底判断：种子类参数必须默认随机，否则一批 4 张会全命中缓存。
@@ -681,6 +694,7 @@ class WorkbenchApi(private val settings: Settings) {
         kind: String = "positive",
         template: String? = null,
         shared: Boolean? = null,
+        categories: List<ExpandCategory> = emptyList(),
     ): PromptSaveResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             put("text", text)
@@ -688,6 +702,15 @@ class WorkbenchApi(private val settings: Settings) {
             put("kind", kind)
             if (!template.isNullOrBlank()) put("template", template)
             if (shared != null) put("shared", shared)
+            if (categories.isNotEmpty()) {
+                put("categories", JSONArray().apply {
+                    categories.forEach { item ->
+                        if (item.key.isNotBlank() && item.text.isNotBlank()) {
+                            put(JSONObject().put("key", item.key).put("text", item.text.trim()))
+                        }
+                    }
+                })
+            }
         }
         val json = call("/workbench/api/prompts", "POST", body.toString())
         val prompt = json.optJSONObject("prompt")?.let { parsePrompt(it) }
@@ -1131,16 +1154,30 @@ class WorkbenchApi(private val settings: Settings) {
         ).optString("tags")
     }
 
-    /** 把英文反推标签交给本机 Ollama 扩写成自然语言提示词。 */
-    suspend fun expandPrompt(tags: String): String = withContext(Dispatchers.IO) {
+    /** 把英文反推标签交给本机 Ollama 按九大分类扩写成中文提示词。 */
+    suspend fun expandPrompt(tags: String): ExpandResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("tags", tags).toString()
-        call(
+        val json = call(
             "/workbench/api/expand",
             "POST",
             body,
             connectTimeoutMs = 8000,
             readTimeoutMs = 240000,
-        ).optString("prompt")
+        )
+        val prompt = json.optString("prompt").trim()
+        val array = json.optJSONArray("categories") ?: JSONArray()
+        val categories = (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val key = item.optString("key").trim()
+            val text = item.optString("text").trim()
+            if (key.isBlank() || text.isBlank()) {
+                null
+            } else {
+                val label = item.optString("label").trim().ifBlank { PromptCategories.label(key) }
+                ExpandCategory(key = key, label = label, text = text)
+            }
+        }
+        ExpandResult(prompt = prompt, categories = categories)
     }
 
     suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {
