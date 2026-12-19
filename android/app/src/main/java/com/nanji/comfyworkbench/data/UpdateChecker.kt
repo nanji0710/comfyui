@@ -3,6 +3,7 @@ package com.nanji.comfyworkbench.data
 import com.nanji.comfyworkbench.BuildConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
@@ -44,30 +45,54 @@ internal fun isValidDownloadUrl(url: String): Boolean {
 internal fun isValidVersionName(v: String): Boolean =
     Regex("""^v?\d+(\.\d+){1,3}$""").matches(v.trim())
 
-/** App 更新检查：只请求固定 GitHub 仓库的 version.json，并校验元数据。 */
+/** App 更新检查：优先读取 GitHub Contents API（不受 raw CDN 缓存影响），失败再回退 raw。 */
 object UpdateChecker {
-    private const val VERSION_URL =
+    private const val VERSION_API_URL =
+        "https://api.github.com/repos/nanji0710/comfyui/contents/version.json?ref=main"
+    private const val VERSION_RAW_URL =
         "https://raw.githubusercontent.com/nanji0710/comfyui/main/version.json"
 
-    suspend fun check(currentVersionCode: Int): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+    private fun fetchText(url: String, accept: String): String {
         var conn: HttpURLConnection? = null
         try {
-            // 时间戳绕过 raw.githubusercontent.com 的 CDN 缓存
-            val url = URL("$VERSION_URL?t=${System.currentTimeMillis()}")
-            conn = (url.openConnection() as HttpURLConnection).apply {
+            val sep = if (url.contains("?")) "&" else "?"
+            val target = URL("$url${sep}t=${System.currentTimeMillis()}")
+            conn = (target.openConnection() as HttpURLConnection).apply {
                 connectTimeout = 8000
                 readTimeout = 8000
                 requestMethod = "GET"
-                setRequestProperty("Accept", "application/json")
-                setRequestProperty("Cache-Control", "no-cache")
+                setRequestProperty("Accept", accept)
+                setRequestProperty("Cache-Control", "no-cache, no-store")
                 setRequestProperty("User-Agent", "ComfyWorkbench/${BuildConfig.VERSION_NAME}")
             }
             val code = conn.responseCode
             if (code !in 200..299) {
                 throw IOException("更新服务器返回 $code")
             }
-            val json = conn.inputStream.bufferedReader(Charsets.UTF_8).use { readLimited(it, 256 * 1024) }
-            val obj = JSONObject(json)
+            return conn.inputStream.bufferedReader(Charsets.UTF_8).use { readLimited(it, 512 * 1024) }
+        } finally {
+            runCatching { conn?.disconnect() }
+        }
+    }
+
+    private fun fetchVersionJson(): JSONObject {
+        // GitHub Contents API 返回 base64 内容，不受 raw.githubusercontent.com 的 CDN 缓存影响
+        try {
+            val wrapper = JSONObject(fetchText(VERSION_API_URL, "application/vnd.github+json"))
+            val encoded = wrapper.optString("content").replace("\n", "").replace("\r", "")
+            if (encoded.isNotBlank()) {
+                val decoded = String(Base64.decode(encoded, Base64.DEFAULT), Charsets.UTF_8)
+                return JSONObject(decoded)
+            }
+        } catch (_: Exception) {
+            // 回退 raw（例如 API 限流或网络策略拦截）
+        }
+        return JSONObject(fetchText(VERSION_RAW_URL, "application/json"))
+    }
+
+    suspend fun check(currentVersionCode: Int): Result<UpdateInfo?> = withContext(Dispatchers.IO) {
+        try {
+            val obj = fetchVersionJson()
             val remoteCode = obj.optInt("versionCode", -1)
             if (remoteCode <= 0) throw IllegalStateException("Invalid update metadata")
             if (remoteCode <= currentVersionCode) {
@@ -91,8 +116,6 @@ object UpdateChecker {
             }
         } catch (e: Exception) {
             Result.failure(e)
-        } finally {
-            runCatching { conn?.disconnect() }
         }
     }
 

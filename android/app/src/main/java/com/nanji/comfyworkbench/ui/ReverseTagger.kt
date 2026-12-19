@@ -74,6 +74,7 @@ import kotlinx.coroutines.launch
 fun ReverseTagSheet(
     api: WorkbenchApi,
     templates: List<TemplateInfo>,
+    autoSource: String? = null,
     onOpenTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -97,6 +98,7 @@ fun ReverseTagSheet(
     var selectedModelId by remember { mutableStateOf("") }
     var sourceSheet by remember { mutableStateOf(false) }
     var gallerySheet by remember { mutableStateOf(false) }
+    var autoSourceHandled by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val list = templates.ifEmpty { WorkbenchStore.templates.orEmpty() }
@@ -194,6 +196,17 @@ fun ReverseTagSheet(
                 busy = false
                 status = ""
                 error = e.message ?: "读取作品失败"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (!autoSourceHandled && !autoSource.isNullOrBlank()) {
+            autoSourceHandled = true
+            if (autoSource == "从作品选择") {
+                gallerySheet = true
+            } else {
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
         }
     }
