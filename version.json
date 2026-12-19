@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.14",
-  "versionCode": 94,
-  "updateDate": "2026-12-18",
-  "updateLog": "v1.0.14 更新\n- 最近作品缩略图点击直接打开图片查看器并定位对应图片，不再跳转作品页\n- 生成完成任务页/工作流结果网格点击缩略图直接打开对应大图，支持滑动、缩放、收藏、保存原图与按参数再生成\n- 查看器在非作品页隐藏删除操作，收藏状态同步写回本地图库缓存",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.14/ComfyWorkbench-1.0.14.apk"
+  "versionName": "1.0.15",
+  "versionCode": 95,
+  "updateDate": "2026-12-19",
+  "updateLog": "v1.0.15 更新\n- 新增 WD14 图片反推：提示词库入口与服务端反推接口",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.15/ComfyWorkbench-1.0.15.apk"
 }
