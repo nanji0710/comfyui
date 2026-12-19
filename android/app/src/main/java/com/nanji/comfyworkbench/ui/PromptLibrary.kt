@@ -41,6 +41,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -819,48 +820,77 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             }
         }
         if (selecting) {
-            val chosen = filtered.filter { it.id in selectedIds && canManage(it) }
+            val chosen = library.filter { it.id in selectedIds && canManage(it) }
             val allDisabled = chosen.isNotEmpty() && chosen.all { it.disabled }
             val allShared = chosen.isNotEmpty() && chosen.all { it.shared }
-            Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
-            Row(
+            Box(
                 Modifier
                     .fillMaxWidth()
                     .background(Color(0xFFF7F7FA))
                     .navigationBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
-                MiniButton(
-                    label = if (allDisabled) "启用" else "禁用",
-                    enabled = chosen.isNotEmpty() && !bulkBusy,
-                    color = if (allDisabled) GlassColors.BlueDeep else Color(0xFFB8640D),
-                    background = if (allDisabled) GlassColors.BlueSoft else GlassColors.OrangeSoft,
-                    onClick = { doBulk(if (allDisabled) "enable" else "disable") },
-                )
-                if (isAdmin) {
-                    MiniButton(
-                        label = if (allShared) "取消共享" else "开启共享",
-                        enabled = chosen.isNotEmpty() && !bulkBusy,
-                        color = Color(0xFFB8640D),
-                        background = GlassColors.OrangeSoft,
-                        onClick = { doBulk(if (allShared) "unshare" else "share") },
-                    )
+                GlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(GlassColors.BlueSoft)
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            GlassIconView(GlassIcon.Check, Modifier.size(12.dp), tint = GlassColors.BlueDeep)
+                            Text(
+                                "已选 ${chosen.size} 项",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = GlassColors.BlueDeep,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        BulkActionPill(
+                            modifier = Modifier.weight(1f),
+                            icon = if (allDisabled) GlassIcon.Check else GlassIcon.Lock,
+                            label = if (allDisabled) "启用" else "禁用",
+                            tint = if (allDisabled) GlassColors.BlueDeep else Color(0xFFB8640D),
+                            background = if (allDisabled) GlassColors.BlueSoft else GlassColors.OrangeSoft,
+                            enabled = chosen.isNotEmpty() && !bulkBusy,
+                            onClick = { doBulk(if (allDisabled) "enable" else "disable") },
+                        )
+                        if (isAdmin) {
+                            BulkActionPill(
+                                modifier = Modifier.weight(1f),
+                                icon = if (allShared) GlassIcon.Close else GlassIcon.Globe,
+                                label = if (allShared) "取消共享" else "开启共享",
+                                tint = if (allShared) GlassColors.InkSoft else GlassColors.BlueDeep,
+                                background = if (allShared) Color(0xFFEFEFF3) else GlassColors.BlueSoft,
+                                enabled = chosen.isNotEmpty() && !bulkBusy,
+                                onClick = { doBulk(if (allShared) "unshare" else "share") },
+                            )
+                        }
+                        BulkActionPill(
+                            modifier = Modifier.weight(1f),
+                            icon = GlassIcon.Trash,
+                            label = "删除",
+                            tint = Color(0xFFC62D25),
+                            background = GlassColors.RedSoft,
+                            enabled = chosen.isNotEmpty() && !bulkBusy,
+                            onClick = { bulkDeleting = true },
+                        )
+                    }
                 }
-                MiniButton(
-                    label = "删除",
-                    enabled = chosen.isNotEmpty() && !bulkBusy,
-                    color = Color(0xFFC62D25),
-                    background = GlassColors.RedSoft,
-                    onClick = { bulkDeleting = true },
-                )
-                Spacer(Modifier.weight(1f))
-                Text(
-                    "已选 ${chosen.size}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    color = GlassColors.InkSoft,
-                )
             }
         }
     }
@@ -942,6 +972,44 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             }
             else -> exitSelecting()
         }
+    }
+}
+
+@Composable
+private fun BulkActionPill(
+    modifier: Modifier = Modifier,
+    icon: GlassIcon,
+    label: String,
+    tint: Color,
+    background: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier
+            .heightIn(min = 42.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .background(background)
+            .clickable(
+                enabled = enabled,
+                interactionSource = null,
+                indication = null,
+                onClick = onClick,
+            )
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        GlassIconView(icon, Modifier.size(14.dp), tint = tint)
+        Spacer(Modifier.width(5.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = tint,
+            maxLines = 1,
+        )
     }
 }
 
