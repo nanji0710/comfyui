@@ -2450,7 +2450,7 @@ private fun ReferenceImageField(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun GalleryImagePickerSheet(
+internal fun GalleryImagePickerSheet(
     api: WorkbenchApi,
     busyKey: String?,
     error: String?,
