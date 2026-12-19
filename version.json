@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.17",
-  "versionCode": 97,
+  "versionName": "1.0.18",
+  "versionCode": 98,
   "updateDate": "2026-12-19",
-  "updateLog": "v1.0.17 更新\n- 图片反推接入 Ollama：自动扩写并输出提示词，生成前释放显存",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.17/ComfyWorkbench-1.0.17.apk"
+  "updateLog": "v1.0.18 更新\n- 精简反推弹层文字并支持选择模型直接生成图片",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.18/ComfyWorkbench-1.0.18.apk"
 }
