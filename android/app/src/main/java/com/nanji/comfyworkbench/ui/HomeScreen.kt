@@ -112,6 +112,7 @@ internal fun HomeScreen(
     var gallery by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var reversing by remember { mutableStateOf(false) }
     val monitorState by RunMonitor.state.collectAsState()
     val queueRuns = monitorState?.runs ?: WorkbenchStore.queue
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -455,6 +456,20 @@ internal fun HomeScreen(
                     }
                 }
 
+                item(key = "home-reverse") {
+                    Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
+                        ResourceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            icon = GlassIcon.Image,
+                            iconTint = GlassColors.Purple,
+                            iconBg = GlassColors.PurpleSoft,
+                            title = "提示词反推",
+                            subtitle = "上传图片 · WD14 提取英文标签 · 复制到正向提示词",
+                            onClick = { reversing = true },
+                        )
+                    }
+                }
+
                 item(key = "home-xhh-feed") {
                     Box(Modifier.padding(horizontal = 16.dp).padding(top = 10.dp)) {
                         ResourceCard(
@@ -510,6 +525,9 @@ internal fun HomeScreen(
             },
             onClose = { viewerItem = null },
         )
+    }
+    if (reversing) {
+        ReverseTagSheet(api = api, onDismiss = { reversing = false })
     }
 }
 
