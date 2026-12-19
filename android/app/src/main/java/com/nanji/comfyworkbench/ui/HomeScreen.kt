@@ -113,6 +113,8 @@ internal fun HomeScreen(
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
     var reversing by remember { mutableStateOf(false) }
+    var reverseSourceSheet by remember { mutableStateOf(false) }
+    var reverseAutoSource by remember { mutableStateOf<String?>(null) }
     val monitorState by RunMonitor.state.collectAsState()
     val queueRuns = monitorState?.runs ?: WorkbenchStore.queue
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -468,7 +470,7 @@ internal fun HomeScreen(
                             iconBg = GlassColors.PurpleSoft,
                             title = "提示词反推",
                             subtitle = "",
-                            onClick = { reversing = true },
+                            onClick = { reverseSourceSheet = true },
                         )
                         ResourceCard(
                             modifier = Modifier.weight(1f),
@@ -524,12 +526,29 @@ internal fun HomeScreen(
             onClose = { viewerItem = null },
         )
     }
+    if (reverseSourceSheet) {
+        OptionSheet(
+            title = "选择图片来源",
+            options = listOf("相册上传", "从作品选择"),
+            selected = null,
+            onSelect = { option ->
+                reverseSourceSheet = false
+                reverseAutoSource = option
+                reversing = true
+            },
+            onDismiss = { reverseSourceSheet = false },
+        )
+    }
     if (reversing) {
         ReverseTagSheet(
             api = api,
             templates = items.orEmpty(),
+            autoSource = reverseAutoSource,
             onOpenTemplate = onOpenTemplate,
-            onDismiss = { reversing = false },
+            onDismiss = {
+                reversing = false
+                reverseAutoSource = null
+            },
         )
     }
 }

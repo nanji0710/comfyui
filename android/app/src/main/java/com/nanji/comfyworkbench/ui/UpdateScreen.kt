@@ -81,6 +81,11 @@ internal fun UpdateScreen(
 
     BackHandler(enabled = mode != null) { mode = null }
 
+    // 每次进入更新页都重新检查一次，避免沿用启动时的旧版本结果（刚发布的新版本也能立刻发现）
+    LaunchedEffect(Unit) {
+        onCheck()
+    }
+
     LaunchedEffect(mode, historyReload) {
         if (mode == ChangelogMode.HISTORY && releases == null && !historyLoading) {
             historyLoading = true
