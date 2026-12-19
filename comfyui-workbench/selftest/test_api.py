@@ -744,6 +744,38 @@ def main():
         f"{EXT}/workbench/api/prompts",
         "POST",
         {
+            "text": "反推分类保存测试",
+            "label": "反推分类",
+            "kind": "positive",
+            "template": "图片反推",
+            "categories": [
+                {"key": "character", "text": "一位银白长发的年轻女性，蓝眼睛，神情自信"},
+                {"key": "camera", "text": "仰视低机位全身构图，主体位于画面中央"},
+                {"key": "style", "text": "写实摄影质感，光影细腻"},
+            ],
+        },
+        headers=admin_h,
+    )
+    status2, data2 = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=admin_h)
+    reverse_parts = [
+        row for row in (data2.get("prompts") or [])
+        if (row.get("label") or "").startswith("反推分类 · ")
+    ]
+    reverse_by_key = {row.get("category"): row for row in reverse_parts}
+    check(
+        "prompts: 图片反推按九大分类直接入库且不重分类",
+        status == 201
+        and int(data.get("saved") or 0) == 3
+        and set(reverse_by_key) == {"character", "camera", "style"}
+        and reverse_by_key.get("character", {}).get("text") == "一位银白长发的年轻女性，蓝眼睛，神情自信"
+        and all(row.get("template") == "图片反推" for row in reverse_parts),
+        f"{status} {str(data)[:160]} {sorted(reverse_by_key)}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {
             "text": "后膝在画面右下方贴地，手持透明玻璃杯，画面无文字无水印，3:4竖幅人物占画面约65%",
             "label": "真实样本规则",
             "kind": "positive",

@@ -2423,9 +2423,12 @@ def _save_prompt(
     kind: str = "positive",
     shared: bool = False,
     dedupe_owner: str | None = None,
+    category_fragments: list[tuple[str, str]] | None = None,
 ) -> dict:
     """保存提示词；按当前可见范围规范化查重，重复片段自动跳过。
 
+    category_fragments 是调用方（如 Ollama 图片反推）已按九大分类整理好的
+    (分类 key, 片段正文)，传入时不再走自动拆分与重新分类。
     返回 {"id": 首条/命中的已有 id, "saved": 新增条数, "skipped": 跳过重复条数, "duplicate": 是否全部重复}。
     """
     now = time.time()
@@ -2434,8 +2437,18 @@ def _save_prompt(
     owner_value = str(owner or "").strip() or None
     template_value = str(template or "").strip()[:60] or None
     if normalized_kind == "positive":
-        # 仅保存能归入 9 个分类的片段；无法归类的片段直接跳过，不再建「其他」分类。
-        fragments = _split_positive_prompt(stored_text)
+        if category_fragments is not None:
+            order = {key: index for index, (key, _label) in enumerate(PROMPT_CATEGORIES)}
+            fragments = []
+            for raw_category, raw_fragment in category_fragments:
+                category = str(raw_category or "").strip().lower()
+                fragment = str(raw_fragment or "").strip()
+                if category in PROMPT_CATEGORY_KEYS and fragment:
+                    fragments.append((category, fragment[:8000]))
+            fragments.sort(key=lambda item: order.get(item[0], len(order)))
+        else:
+            # 仅保存能归入 9 个分类的片段；无法归类的片段直接跳过，不再建「其他」分类。
+            fragments = _split_positive_prompt(stored_text)
     else:
         fragments = [("", stored_text)]
     with closing(_connect()) as conn:
@@ -3838,13 +3851,34 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体必须是对象")
+    # 图片反推等调用方可直接提交按九大分类整理好的片段，原样入库不再自动重分类。
+    category_fragments: list[tuple[str, str]] = []
+    raw_categories = data.get("categories")
+    if isinstance(raw_categories, list):
+        label_to_key = {label: key for key, label in PROMPT_CATEGORIES}
+        merged: dict[str, list[str]] = {}
+        for item in raw_categories[:20]:
+            if not isinstance(item, dict):
+                continue
+            raw_key = str(item.get("key") or item.get("category") or "").strip()
+            key = raw_key.lower() if raw_key.lower() in PROMPT_CATEGORY_KEYS else label_to_key.get(raw_key, "")
+            if not key:
+                continue
+            fragment_text = str(item.get("text") or "").strip()[:8000]
+            if fragment_text:
+                merged.setdefault(key, []).append(fragment_text)
+        for key, _label in PROMPT_CATEGORIES:
+            if key in merged:
+                category_fragments.append((key, "，".join(merged[key])[:8000]))
     text = str(data.get("text") or "").strip()
+    if not text and category_fragments:
+        text = "。".join(fragment.strip("。；;，, ") for _key, fragment in category_fragments) + "。"
     if not text:
         return _json_error("提示词不能为空")
     access = _request_access(request)
     template = str(data.get("template") or "").strip()
-    # 「小黑盒」是外部来源标记，不是工作流名，普通账号也允许
-    if template and template != "小黑盒":
+    # 「小黑盒」「图片反推」是外部来源标记，不是工作流名，普通账号也允许
+    if template and template not in ("小黑盒", "图片反推"):
         if access["templates"] is not None:
             allowed_names = {
                 item["name"] for item in _list_templates() if item["id"] in access["templates"]
@@ -3855,7 +3889,7 @@ async def api_prompt_save(request: web.Request) -> web.Response:
     shared = _as_flag(data.get("shared", False)) if access["admin"] else False
     request_owner = _request_owner(request)
     request_kind = _prompt_kind(data.get("kind"))
-    if request_kind == "positive" and not _split_positive_prompt(text[:8000]):
+    if request_kind == "positive" and not category_fragments and not _split_positive_prompt(text[:8000]):
         return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
     result = _save_prompt(
         text,
@@ -3865,6 +3899,7 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         request_kind,
         shared,
         dedupe_owner=None if access["admin"] else request_owner,
+        category_fragments=category_fragments if request_kind == "positive" and category_fragments else None,
     )
     pid = str(result.get("id") or "")
     return web.json_response({
@@ -6372,14 +6407,60 @@ _OLLAMA_LAST_START = 0.0
 _OLLAMA_LOADED_UNTIL = 0.0
 _EXPAND_LOCK = asyncio.Lock()
 _EXPAND_SYSTEM_PROMPT = (
-    "你是 AI 绘画提示词扩写专家。用户会给你一组从图片反推得到的英文 danbooru 标签。"
-    "请把它们整理、扩写成一段适合 Z-Image / 千问等文生图模型使用的中文自然语言提示词。\n"
-    "要求：\n"
-    "1. 直接输出一段 120~260 字的中文自然语言，不要标题、解释、Markdown、编号或逗号标签列表。\n"
-    "2. 保留标签里的可见信息：人数、主体、发色发型、五官/表情、服装材质、动作姿态、道具、场景、天气、光线、构图、画风/质感。\n"
-    "3. 不要编造标签里没有的全新人物、主要道具或场景；重复或含义相近的标签合并成自然表达。\n"
-    "4. 写成连贯的画面描述，不要逐词翻译标签，也不要输出负面提示词。\n"
-    "5. 若标签包含未成年人不当内容，不要扩写，只输出：无法扩写。"
+    "你是资深 AI 绘画提示词扩写专家。根据一组 WD14 英文标签，把画面按九个固定分类扩写成细节丰富、可直接用于文生图模型的中文提示词。\n"
+    "九个分类（JSON key 必须完全一致）：\n"
+    "- character（人物）：人数、性别、年龄感、发型发色、五官眼神、肤色肤质、体型气质、妆容；\n"
+    "- clothing（服装配饰）：服装款式、领口袖口、版型长度、颜色配色、材质纹理、鞋袜、首饰与随身配饰；\n"
+    "- pose（姿势）：站坐卧跪倚靠、身体朝向、重心、肩颈与头部角度、手臂腿部摆放、手部动作；\n"
+    "- action（动作）：人物正在进行的动作、互动关系或动态趋势；\n"
+    "- expression（表情）：情绪、眼神方向、嘴角与眉眼细节、脸红/泪/汗等神态；\n"
+    "- scene（场景环境）：室内外地点、陈设、道具、背景元素、季节天气与远景层次；\n"
+    "- camera（镜头构图）：视角平视/仰视/俯视、景别全身/半身/特写、焦距与虚化、主体位置与占比、构图方式；\n"
+    "- lighting（光线氛围）：光源方向与类型、光质软硬、明暗对比、色温色调与整体氛围；\n"
+    "- style（画质风格）：画风、细节质感、清晰度、景深与成片质感。\n"
+    "常见标签对应：1girl=一位女性，1boy=一位男性，solo=独自一人，full body=全身景别，upper body=半身景别，"
+    "close-up=特写，cowboy shot=七分身，from below=仰视低机位，from above=俯视高机位，from side=侧面视角，"
+    "looking at viewer=看向镜头，standing=站立，sitting=坐着，hand on hip=单手叉腰。\n"
+    "输出要求：\n"
+    "- 只输出一个合法 JSON 对象，包含且仅包含上述 9 个 key；每个 key 的值是一段中文描述字符串，不要 Markdown、不要解释。\n"
+    "- 每个分类写 55~100 字、至少 2 句的具体画面描述，句子通顺、细节丰富、可直接拼进绘画提示词；总共约 550~800 字。\n"
+    "- 每个分类只写本分类维度的内容，不要把服装、姿势、表情、场景写进 character，也不要把人物外貌写进 clothing、pose 等；各分类之间不要重复。\n"
+    "- 严格保留标签里的颜色、款式、材质、数量与画风，不得改色或替换（silver hair=银白色头发，绝不能写成黑发；1girl=只有一位女性）；"
+    "标签没写颜色时不要出现具体颜色词（例如 pleated skirt 不要写成白色百褶裙）；标签没写出的鞋袜款式、额外动作或道具不要凭空新增，用中性描述或省略。\n"
+    "- 视角、景别和动作严格按标签：from below 必须写仰视/低机位（镜头从下往上拍），不能写俯视；from above 写俯视；"
+    "full body 必须写全身景别，不能写中景或半身；hand on hip 写单手叉腰，不能写成双手叉腰。\n"
+    "- 标签没提到的维度按画面合理补全；可以补充与标签一致的材质、光影、镜头与氛围，但不要编造主要人物、核心道具或改变场景类型，前后不能矛盾。\n"
+    "- 只写画面里有什么，禁止出现「未提及」「没有」「无明显」「不明」「可能是」「也许」「似乎」「仿佛」「宛如」「如同一幅」「堪称」「艺术作品」「令人赞叹」"
+    "等否定、空缺、猜测、比喻或评价性说法，也不要写「仿佛一幅精美的艺术品」这类比喻。\n"
+    "- 只写正向描述，不写负面提示词；若图片没有人物，character/clothing/pose/action/expression 输出空字符串。\n"
+    "- 如果标签涉及未成年人的不当或色情内容，只输出 error 键为「无法扩写」的 JSON 对象。"
+)
+_EXPAND_EXAMPLE = {
+    "character": "一位年轻女性独自坐在窗台上，柔顺的黑色长发自然垂落肩头与胸前、发尾微卷，一双清澈的红色眼眸望向前方，五官清秀柔和，肤色白皙，体态纤细，气质安静温柔",
+    "clothing": "身着一袭白色露肩连衣裙，一字领口露出纤细的锁骨与圆润肩线，裙身采用轻薄柔软的棉麻面料，带着细密褶皱与自然纹理，腰间收束出柔和腰线，裙摆垂至膝下，耳畔点缀一对细小的珍珠耳饰",
+    "pose": "侧身坐在窗台边缘，身体微微朝向镜头，一只手捧着一本翻开的书，另一只手轻搭在书页上，双腿并拢自然垂下，头部微侧，肩颈放松，姿态安静而舒展",
+    "action": "安静地捧着一本翻开的书停在膝头，视线从书页缓缓抬起望向前方，像刚从阅读中抬起头来，动作轻柔而带有停顿感，整个人沉浸在傍晚的安静时光里",
+    "expression": "嘴角带着浅浅笑意，眉眼舒展，眼神专注而温柔，脸颊透着自然的红润，神情柔和沉静，带着几分惬意与放松，目光与镜头轻轻相接，情绪平静而温暖",
+    "scene": "窗外是落日时分的城市天际线，高低错落的楼宇在暖橙色天空下逐渐虚化，几缕晚霞映在窗玻璃上，窗台边放着一只简约的陶瓷杯，远处楼群笼罩在淡淡的暮色薄雾中",
+    "camera": "镜头以侧面中景取景，平视略偏的角度把人物与窗外景色一并纳入画面，主体位于画面中央偏左，前景窗框形成自然的框架构图，背景适度虚化，人物与景色层次分明",
+    "lighting": "暖色夕阳从窗外斜照进来，在她的轮廓与发丝边缘勾出柔和的金边，室内阴影被压得较暗，明暗对比自然，色调偏暖，整体氛围温暖静谧而带一点电影感，光线柔和通透",
+    "style": "画面呈写实人像摄影风格，肤色与发丝质感细腻真实，布料纹理与窗外光斑清晰可见，浅景深虚化柔和，细节丰富，色彩过渡自然，整体色调干净通透而富有层次",
+}
+_EXPAND_FEW_SHOT = (
+    {
+        "role": "user",
+        "content": (
+            "图片反推标签：\n"
+            "1girl, solo, long black hair, red eyes, white off-shoulder dress, sitting on windowsill, "
+            "holding a book, looking at viewer, gentle smile, sunset, cityscape, from side, medium shot, "
+            "warm lighting, cinematic lighting, depth of field, masterpiece, best quality, ultra detailed\n\n"
+            "请按九个分类扩写并只输出 JSON。"
+        ),
+    },
+    {
+        "role": "assistant",
+        "content": json.dumps(_EXPAND_EXAMPLE, ensure_ascii=False),
+    },
 )
 
 
@@ -6462,19 +6543,29 @@ async def _ensure_ollama() -> bool:
     return False
 
 
-async def _ollama_expand(tags: str) -> str:
-    model = _ollama_model()
+async def _ollama_chat(
+    messages: list[dict],
+    num_predict: int,
+    temperature: float,
+    json_format: bool = False,
+) -> str:
+    """单次 Ollama 对话请求，限制生成长度，避免长时间占用本机显存与算力。"""
     payload = {
-        "model": model,
-        "messages": [
-            {"role": "system", "content": _EXPAND_SYSTEM_PROMPT},
-            {"role": "user", "content": f"图片反推标签：\n{tags}\n\n请扩写为自然语言绘画提示词。"},
-        ],
+        "model": _ollama_model(),
+        "messages": messages,
         "stream": False,
         "keep_alive": "5m",
-        "options": {"num_ctx": 4096, "num_predict": 512, "temperature": 0.7, "top_p": 0.9},
+        "options": {
+            "num_ctx": 4096,
+            "num_predict": num_predict,
+            "temperature": temperature,
+            "top_p": 0.9,
+            "repeat_penalty": 1.05,
+        },
     }
-    timeout = aiohttp.ClientTimeout(total=240, connect=5)
+    if json_format:
+        payload["format"] = "json"
+    timeout = aiohttp.ClientTimeout(total=150, connect=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(f"{_ollama_base()}/api/chat", json=payload) as resp:
             text = await resp.text()
@@ -6487,6 +6578,83 @@ async def _ollama_expand(tags: str) -> str:
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else data.get("response")
     return str(content or "").strip()
+
+
+def _extract_expand_json(text: str) -> dict:
+    raw = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", str(text or "").strip()).strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        start = raw.find("{")
+        end = raw.rfind("}")
+        if start < 0 or end <= start:
+            raise RuntimeError("本地扩写返回格式异常")
+        try:
+            data = json.loads(raw[start:end + 1])
+        except ValueError as exc:
+            raise RuntimeError("本地扩写返回格式异常") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("本地扩写返回格式异常")
+    return data
+
+
+def _normalize_expand_categories(payload: dict) -> list[dict]:
+    """把模型返回的 JSON 归一成固定 9 个分类，兼容 key 或中文分类名。"""
+    label_to_key = {label: key for key, label in PROMPT_CATEGORIES}
+    by_key: dict[str, str] = {}
+    for raw_key, raw_value in payload.items():
+        if not isinstance(raw_value, str):
+            continue
+        key_text = str(raw_key or "").strip()
+        lowered = key_text.lower()
+        category = ""
+        if lowered in PROMPT_CATEGORY_KEYS:
+            category = lowered
+        elif key_text in label_to_key:
+            category = label_to_key[key_text]
+        if not category:
+            continue
+        text = re.sub(r"\s+", " ", str(raw_value)).strip()
+        text = re.sub(
+            r"^(人物|服装配饰|姿势|动作|表情|场景环境|镜头构图|光线氛围|画质风格|character|clothing|pose|action|expression|scene|camera|lighting|style)\s*[:：]\s*",
+            "",
+            text,
+            flags=re.IGNORECASE,
+        ).strip()
+        if text:
+            by_key[category] = text[:400]
+    categories: list[dict] = []
+    for key, label in PROMPT_CATEGORIES:
+        text = by_key.get(key, "").strip()
+        if text:
+            categories.append({"key": key, "label": label, "text": text})
+    return categories
+
+
+def _compose_expand_prompt(categories: list[dict]) -> str:
+    parts: list[str] = []
+    for item in categories:
+        text = str(item.get("text") or "").strip().strip("。；;，, ")
+        if text:
+            parts.append(text)
+    return ("。".join(parts) + "。") if parts else ""
+
+
+async def _ollama_expand(tags: str) -> dict:
+    """一次 Ollama 调用：把 WD14 标签扩写成按提示词库九大分类组织的中文提示词。"""
+    messages = [
+        {"role": "system", "content": _EXPAND_SYSTEM_PROMPT},
+        *_EXPAND_FEW_SHOT,
+        {"role": "user", "content": f"图片反推标签：\n{tags}\n\n请按九个分类扩写并只输出 JSON。"},
+    ]
+    raw = await _ollama_chat(messages, num_predict=900, temperature=0.65, json_format=True)
+    data = _extract_expand_json(raw)
+    if str(data.get("error") or "").strip() == "无法扩写":
+        raise ValueError("无法扩写")
+    categories = _normalize_expand_categories(data)
+    if not categories:
+        raise RuntimeError("本地扩写没有返回分类结果")
+    return {"prompt": _compose_expand_prompt(categories), "categories": categories}
 
 
 async def _ollama_unload() -> None:
@@ -6508,7 +6676,7 @@ async def _ollama_unload() -> None:
 
 @routes.post("/workbench/api/expand")
 async def api_expand(request: web.Request) -> web.Response:
-    """把 WD14 标签交给本机 Ollama（Ornith 9B）扩写成自然语言提示词。"""
+    """把 WD14 标签交给本机 Ollama 按提示词库九大分类扩写成中文提示词。"""
     try:
         data = await request.json()
     except json.JSONDecodeError:
@@ -6528,6 +6696,8 @@ async def api_expand(request: web.Request) -> web.Response:
     async with _EXPAND_LOCK:
         try:
             result = await _ollama_expand(tags)
+        except ValueError:
+            return _json_error("无法扩写", 422)
         except asyncio.TimeoutError:
             return _json_error("扩写超时，请稍后重试", 504)
         except aiohttp.ClientError:
@@ -6539,15 +6709,16 @@ async def api_expand(request: web.Request) -> web.Response:
                 return _json_error(f"本地扩写模型未安装：{_ollama_model()}", 502)
             LOGGER.warning("workbench: ollama expand failed: %s", detail)
             return _json_error("本地扩写失败，请确认 Ollama 已启动并已导入模型", 502)
-    result = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", result.strip()).strip()
-    result = re.sub(r"^(提示词|扩写结果|扩写后提示词)\s*[:：]\s*", "", result).strip()
-    if not result:
+    prompt = str(result.get("prompt") or "").strip()[:4000]
+    categories = result.get("categories") or []
+    if not prompt or not categories:
         return _json_error("扩写结果为空，请重试", 502)
     global _OLLAMA_LOADED_UNTIL
     _OLLAMA_LOADED_UNTIL = time.time() + 300
     return web.json_response({
         "ok": True,
-        "prompt": result[:4000],
+        "prompt": prompt,
+        "categories": categories,
         "model": _ollama_model(),
         "server_id": _server_id(),
     })
