@@ -1119,6 +1119,18 @@ class WorkbenchApi(private val settings: Settings) {
         call("/workbench/api/favorites", "POST", body.toString()).optBoolean("on")
     }
 
+    /** WD14 图片反推：filename 为 uploadImage 返回的 input 文件名。首次加载 ONNX 可能较慢。 */
+    suspend fun reverseTag(filename: String): String = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("filename", filename).toString()
+        call(
+            "/workbench/api/tagger",
+            "POST",
+            body,
+            connectTimeoutMs = 8000,
+            readTimeoutMs = 180000,
+        ).optString("tags")
+    }
+
     suspend fun uploadImage(bytes: ByteArray, filename: String, mime: String): String = withContext(Dispatchers.IO) {
         if (bytes.size > HttpLimits.UPLOAD_MAX_BYTES) {
             throw ApiException("图片太大（上限 32 MB）")
