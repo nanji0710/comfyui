@@ -1,7 +1,7 @@
 {
-  "versionName": "1.0.23",
-  "versionCode": 103,
-  "updateDate": "2026-12-19",
-  "updateLog": "v1.0.23 更新\n- 底部批量操作栏改为玻璃卡片 + 已选数量胶囊 + 等宽图标胶囊按钮\n- 禁用/启用、开启/取消共享、删除按钮统一圆角与配色，适配管理员和普通账号",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.23/ComfyWorkbench-1.0.23.apk"
+  "versionName": "1.0.24",
+  "versionCode": 104,
+  "updateDate": "2026-12-20",
+  "updateLog": "v1.0.24 更新\n- 管理后台切换深色 + 橙色强调，指标卡片、账号卡、列表、连接和系统维护统一视觉\n- 发布弹窗重做布局与样式：并排字段、自动同步开关条、底部操作栏、关闭按钮和手机适配\n- 同步更新交接文档",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.0.24/ComfyWorkbench-1.0.24.apk"
 }
