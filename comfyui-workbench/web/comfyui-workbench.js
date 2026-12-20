@@ -189,17 +189,17 @@ function injectStyles() {
   style.id = "wb-style";
   style.textContent = `
     #wb-dock{position:fixed;z-index:100000;display:flex;flex-direction:column;align-items:flex-end;gap:8px;
-      font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
-      --wb-btn-bg:rgba(35,35,40,.92);--wb-btn-bg-hover:rgba(48,48,66,.96);--wb-btn-fg:#e8e8ea;
-      --wb-btn-border:rgba(255,255,255,.18);--wb-btn-shadow:0 2px 10px rgba(0,0,0,.35);
-      --wb-muted:#9a9aa6;--wb-ok:#7ad19a;--wb-fail:#ff9b9b;--wb-busy:#7fb0ff}
-    #wb-dock[data-wb-theme="light"]{--wb-btn-bg:rgba(255,255,255,.95);--wb-btn-bg-hover:rgba(245,246,252,.98);--wb-btn-fg:#1f2430;
-      --wb-btn-border:rgba(0,0,0,.18);--wb-btn-shadow:0 2px 10px rgba(0,0,0,.15);
-      --wb-muted:#5d6470;--wb-ok:#1f7a45;--wb-fail:#b3392f;--wb-busy:#2456a6}
-    #wb-dock .wb-btn{padding:7px 12px;border-radius:8px;border:1px solid var(--wb-btn-border);
+      font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+      --wb-btn-bg:rgba(18,21,29,.94);--wb-btn-bg-hover:rgba(29,34,48,.98);--wb-btn-fg:#e9ecf4;
+      --wb-btn-border:rgba(255,255,255,.13);--wb-btn-shadow:0 10px 28px rgba(0,0,0,.45);
+      --wb-muted:#858d9f;--wb-ok:#43c98a;--wb-fail:#ff6b6b;--wb-busy:#ffa37a}
+    #wb-dock[data-wb-theme="light"]{--wb-btn-bg:rgba(255,255,255,.96);--wb-btn-bg-hover:rgba(247,248,251,.98);--wb-btn-fg:#1f2430;
+      --wb-btn-border:rgba(0,0,0,.14);--wb-btn-shadow:0 4px 14px rgba(0,0,0,.14);
+      --wb-muted:#5d6470;--wb-ok:#1f7a45;--wb-fail:#b3392f;--wb-busy:#c2410c}
+    #wb-dock .wb-btn{padding:7px 12px;border-radius:9px;border:1px solid var(--wb-btn-border);
       background:var(--wb-btn-bg);color:var(--wb-btn-fg);font:inherit;cursor:pointer;box-shadow:var(--wb-btn-shadow)}
     #wb-dock .wb-btn:hover{background:var(--wb-btn-bg-hover)}
-    #wb-dock .wb-btn:focus-visible,#workbench-sync-status:focus-visible{outline:2px solid #7b8cff;outline-offset:2px}
+    #wb-dock .wb-btn:focus-visible,#workbench-sync-status:focus-visible{outline:2px solid #ff7a45;outline-offset:2px}
     #wb-publish-wrap{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
     #workbench-sync-status{max-width:180px;padding:0 2px;border:none;background:none;cursor:pointer;
       font:10px/1.2 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--wb-muted);
@@ -207,41 +207,66 @@ function injectStyles() {
     #workbench-sync-status[data-state="ok"]{color:var(--wb-ok)}
     #workbench-sync-status[data-state="busy"]{color:var(--wb-busy)}
     #workbench-sync-status[data-state="fail"]{color:var(--wb-fail)}
-    #wb-overlay{position:fixed;inset:0;background:rgba(0,0,0,.62);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px}
-    #wb-panel{width:min(560px,94vw);max-height:86vh;display:flex;flex-direction:column;background:rgba(26,26,38,.94);border:1px solid rgba(255,255,255,.08);border-radius:14px;color:#e8e8ee;font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei",sans-serif;box-shadow:0 18px 60px rgba(0,0,0,.55)}
-    #wb-panel header{padding:16px 18px 12px;border-bottom:1px solid #2b2b33}
-    #wb-panel header h2{margin:0;font-size:15px;font-weight:600}
-    #wb-panel header p{margin:4px 0 0;font-size:12px;color:#9a9aa6}
-    #wb-body{padding:14px 18px;overflow:auto}
-    .wb-field{display:flex;align-items:center;gap:10px;margin-bottom:12px}
-    .wb-field label{flex:none;width:64px;color:#9a9aa6}
-    .wb-field input,.wb-field select{flex:1;min-width:0;padding:8px 10px;border:1px solid #33333d;border-radius:8px;background:#131317;color:#e8e8ee;font:inherit}
-    .wb-toggle{display:flex;align-items:center;gap:8px;margin:0 0 12px;color:#c9c9d4;font-size:12px;cursor:pointer}
-    .wb-toggle input{width:15px;height:15px;flex:none}
-    .wb-toggle-tip{color:#7f7f8c}
-    .wb-search-row{display:flex;align-items:center;gap:8px;margin:2px 0 8px}
-    .wb-search-row input{flex:1;min-width:0;padding:7px 10px;border:1px solid #33333d;border-radius:8px;background:#131317;color:#e8e8ee;font:inherit}
-    .wb-count{flex:none;font-size:12px;color:#9a9aa6}
-    .wb-tools{display:flex;align-items:center;gap:8px;margin:2px 0 10px;flex-wrap:wrap}
-    .wb-legend{font-size:11px;color:#7f7f8c}
-    .wb-hint{margin:-6px 0 10px 74px;font-size:12px;color:#7f7f8c}
-    .wb-hint-update{color:#7fb0ff}
-    .wb-tip{margin:12px 0 0;font-size:12px;color:#7f7f8c;line-height:1.5}
-    .wb-tools button{padding:4px 10px;border:1px solid #33333d;border-radius:7px;background:#22222a;color:#c9c9d4;font-size:12px;cursor:pointer}
-    .wb-group{margin-bottom:10px;border:1px solid #2b2b33;border-radius:10px;overflow:hidden}
-    .wb-group-title{padding:7px 10px;background:#22222a;color:#b9b9c6;font-size:12px;font-weight:600}
-    .wb-row{display:flex;align-items:center;gap:9px;padding:7px 10px;border-top:1px solid #26262e;cursor:pointer}
-    .wb-row:hover{background:#202028}
-    .wb-row input{width:15px;height:15px;flex:none}
-    .wb-row .wb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .wb-row .wb-kind{flex:none;font-size:11px;color:#7f7f8c;border:1px solid #33333d;border-radius:5px;padding:1px 6px}
-    .wb-adv{flex:none;font-size:10px;color:#ffd48a;border:1px solid rgba(255,212,138,.45);border-radius:5px;padding:0 5px}
-    #wb-panel footer{display:flex;justify-content:flex-end;gap:10px;padding:12px 18px;border-top:1px solid #2b2b33}
-    #wb-panel footer button{padding:8px 16px;border-radius:9px;font:inherit;cursor:pointer}
-    #wb-cancel{background:#26262e;border:1px solid #33333d;color:#c9c9d4}
-    #wb-ok{background:linear-gradient(180deg,#93a0ff,#7b8cff);border:none;color:#0b1020;font-weight:700}
-    #wb-ok:disabled{opacity:.5;cursor:default}
-    .wb-empty{padding:24px 10px;text-align:center;color:#8a8a96}
+    #wb-overlay{position:fixed;inset:0;background:rgba(5,6,9,.72);z-index:100001;display:flex;align-items:center;justify-content:center;padding:20px;
+      --wb-bg:#12151d;--wb-bg-2:#171b25;--wb-bg-3:#1d2230;--wb-input:#0d1017;--wb-line:rgba(255,255,255,.075);--wb-line-2:rgba(255,255,255,.14);
+      --wb-text:#e9ecf4;--wb-text-2:#b6bccb;--wb-muted:#858d9f;--wb-faint:#5f6779;--wb-accent:#ff7a45;--wb-accent-2:#ffa37a;
+      --wb-ok:#43c98a;--wb-warn:#f0b45a;--wb-bad:#ff6b6b}
+    #wb-panel{width:min(720px,94vw);max-height:88vh;display:flex;flex-direction:column;background:var(--wb-bg);border:1px solid var(--wb-line-2);border-radius:20px;color:var(--wb-text);font:13px/1.5 -apple-system,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;box-shadow:0 40px 90px -30px rgba(0,0,0,.85),0 0 0 1px rgba(255,255,255,.03) inset;overflow:hidden}
+    #wb-panel header{padding:18px 22px 14px;border-bottom:1px solid var(--wb-line);display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+    #wb-panel header h2{margin:0;font-size:17px;font-weight:700;letter-spacing:-.01em;display:flex;align-items:center;gap:9px}
+    #wb-panel header p{margin:4px 0 0;font-size:12px;color:var(--wb-muted)}
+    #wb-close{flex:none;min-height:30px;padding:0 11px;border-radius:8px;border:1px solid var(--wb-line-2);background:var(--wb-bg-2);color:var(--wb-text-2);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+    #wb-close:hover{background:var(--wb-bg-3);color:var(--wb-text)}
+    #wb-body{padding:16px 22px 18px;overflow:auto}
+    .wb-row-2{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+    .wb-field{display:flex;flex-direction:column;gap:5px;margin-bottom:12px;min-width:0}
+    .wb-row-2 .wb-field{margin-bottom:0}
+    .wb-field label{font-size:11.5px;color:var(--wb-muted)}
+    .wb-field input,.wb-field select{width:100%;min-width:0;height:36px;padding:0 11px;border:1px solid var(--wb-line-2);border-radius:10px;background:var(--wb-input);color:var(--wb-text);font:inherit;font-size:12.5px;outline:none}
+    .wb-field select{appearance:none;-webkit-appearance:none;padding-right:30px;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23858d9f' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 10px center}
+    .wb-field input:focus,.wb-field select:focus{border-color:var(--wb-accent);box-shadow:0 0 0 3px rgba(255,122,69,.14)}
+    .wb-hint{margin:-4px 0 12px;font-size:12px;color:var(--wb-muted)}
+    .wb-hint-update{color:var(--wb-accent-2)}
+    .wb-toggle-row{display:flex;align-items:center;gap:10px;padding:11px 13px;border-radius:12px;background:var(--wb-bg-2);border:1px solid var(--wb-line);margin:0 0 14px}
+    .wb-toggle-row .wb-toggle-txt{flex:1;min-width:0}
+    .wb-toggle-row .wb-toggle-txt b{display:block;font-size:12.5px;font-weight:600;color:var(--wb-text)}
+    .wb-toggle-row .wb-toggle-txt small{display:block;font-size:11px;color:var(--wb-muted)}
+    .wb-toggle{display:flex;align-items:center;gap:8px;color:var(--wb-text-2);font-size:12px;cursor:pointer}
+    .wb-toggle input{width:16px;height:16px;accent-color:var(--wb-accent);flex:none;margin:0}
+    .wb-search-row{display:flex;align-items:center;gap:8px;margin:2px 0 10px}
+    .wb-search-row input{flex:1;min-width:0;height:36px;padding:0 11px;border:1px solid var(--wb-line-2);border-radius:10px;background:var(--wb-input);color:var(--wb-text);font:inherit;font-size:12.5px;outline:none}
+    .wb-search-row input:focus{border-color:var(--wb-accent);box-shadow:0 0 0 3px rgba(255,122,69,.14)}
+    .wb-count{flex:none;font-size:12px;color:var(--wb-muted)}
+    .wb-tools{display:flex;align-items:center;gap:6px;margin:2px 0 12px;flex-wrap:wrap}
+    .wb-legend{margin-left:auto;font-size:11px;color:var(--wb-faint);display:inline-flex;align-items:center;gap:5px}
+    .wb-tip{margin:12px 0 0;font-size:11.5px;color:var(--wb-faint);line-height:1.6}
+    .wb-tools button{height:30px;padding:0 10px;border:1px solid var(--wb-line-2);border-radius:8px;background:var(--wb-bg-2);color:var(--wb-text);font:inherit;font-size:12px;font-weight:600;cursor:pointer}
+    .wb-tools button:hover{background:var(--wb-bg-3)}
+    .wb-group{margin-bottom:10px;border:1px solid var(--wb-line);border-radius:12px;overflow:hidden;background:var(--wb-bg-2)}
+    .wb-group-title{padding:8px 13px;background:var(--wb-bg-3);color:var(--wb-text-2);font-size:12px;font-weight:700;display:flex;align-items:center;justify-content:space-between}
+    .wb-row{display:flex;align-items:center;gap:10px;padding:9px 13px;border-top:1px solid var(--wb-line);cursor:pointer}
+    .wb-row:hover{background:rgba(255,255,255,.025)}
+    .wb-row input{width:16px;height:16px;accent-color:var(--wb-accent);flex:none;margin:0}
+    .wb-row .wb-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12.5px}
+    .wb-row .wb-kind{flex:none;font-size:11px;color:var(--wb-muted);border:1px solid var(--wb-line);border-radius:999px;padding:1px 8px;background:var(--wb-bg-3)}
+    .wb-adv{flex:none;font-size:10.5px;color:var(--wb-warn);border:1px solid rgba(240,180,90,.36);border-radius:999px;padding:1px 7px;background:rgba(240,180,90,.12)}
+    #wb-panel footer{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 22px 16px;border-top:1px solid var(--wb-line);background:#0e1118}
+    #wb-panel footer .wb-foot-note{font-size:11.5px;color:var(--wb-faint)}
+    #wb-panel footer .wb-foot-actions{display:flex;gap:9px}
+    #wb-panel footer button{height:40px;padding:0 20px;border-radius:11px;font:inherit;font-size:13px;font-weight:600;cursor:pointer}
+    #wb-cancel{background:var(--wb-bg-2);border:1px solid var(--wb-line-2);color:var(--wb-text)}
+    #wb-cancel:hover{background:var(--wb-bg-3)}
+    #wb-ok{background:var(--wb-accent);border:none;color:#1a0d06;font-weight:700}
+    #wb-ok:hover{background:var(--wb-accent-2)}
+    #wb-ok:disabled{opacity:.45;cursor:default}
+    .wb-empty{padding:24px 10px;text-align:center;color:var(--wb-muted)}
+    @media (max-width:640px){
+      #wb-overlay{padding:10px}
+      #wb-panel{width:100%;max-height:92vh;border-radius:16px}
+      #wb-panel header,#wb-body,#wb-panel footer{padding-left:14px;padding-right:14px}
+      .wb-row-2{grid-template-columns:1fr}
+      #wb-panel footer{flex-wrap:wrap}
+    }
   `;
   document.head.appendChild(style);
 }
@@ -603,24 +628,33 @@ async function openDialog() {
   overlay.innerHTML = `
     <div id="wb-panel">
       <header>
-        <h2>发布到工作台</h2>
-        <p>发布「${escapeHtml(currentName)}」，再勾选手机上要改的参数</p>
+        <div>
+          <h2>发布到工作台</h2>
+          <p id="wb-sub">当前画布 · ${escapeHtml(currentName)}</p>
+        </div>
+        <button id="wb-close" type="button">关闭</button>
       </header>
       <div id="wb-body">
-        <div class="wb-field">
-          <label>工作流</label>
-          <select id="wb-source">${options}</select>
+        <div class="wb-row-2">
+          <div class="wb-field">
+            <label for="wb-source">工作流</label>
+            <select id="wb-source">${options}</select>
+          </div>
+          <div class="wb-field">
+            <label for="wb-name">模板名</label>
+            <input id="wb-name" type="text" value="${escapeHtml(currentName)}" />
+          </div>
         </div>
-        <div id="wb-pub-hint" class="wb-hint" style="margin-left:0"></div>
-        <div class="wb-field">
-          <label>模板名</label>
-          <input id="wb-name" type="text" value="${escapeHtml(currentName)}" />
+        <div id="wb-pub-hint" class="wb-hint"></div>
+        <div class="wb-toggle-row">
+          <div class="wb-toggle-txt">
+            <b>画布改动自动同步到模板</b>
+            <small>仅管理员，改动约 3 秒后同步</small>
+          </div>
+          <label class="wb-toggle">
+            <input id="wb-autosync" type="checkbox" />
+          </label>
         </div>
-        <label class="wb-toggle">
-          <input id="wb-autosync" type="checkbox" />
-          <span>画布改动自动同步到模板</span>
-          <span class="wb-toggle-tip">（仅管理员，改动约 3 秒后同步）</span>
-        </label>
         <div class="wb-search-row">
           <input id="wb-search" type="search" placeholder="搜索节点标题 / 参数名" />
           <span id="wb-count" class="wb-count">已选 0 / 0</span>
@@ -635,8 +669,11 @@ async function openDialog() {
         <p class="wb-tip">下拉里选一个 .json 文件会直接解析发布；「当前画布」用的是画布当前内容，不用先保存。</p>
       </div>
       <footer>
-        <button id="wb-cancel">取消</button>
-        <button id="wb-ok">发布</button>
+        <span class="wb-foot-note">发布后手机上打开 /workbench 即可使用</span>
+        <div class="wb-foot-actions">
+          <button id="wb-cancel" type="button">取消</button>
+          <button id="wb-ok" type="button">发布</button>
+        </div>
       </footer>
     </div>`;
   document.body.appendChild(overlay);
@@ -683,6 +720,7 @@ async function openDialog() {
     if (event.target === overlay) close();
   });
   document.getElementById("wb-cancel").addEventListener("click", close);
+  document.getElementById("wb-close").addEventListener("click", close);
   document.getElementById("wb-name").addEventListener("input", refreshPublishedHint);
   document.getElementById("wb-search").addEventListener("input", () => buildList());
 
@@ -700,6 +738,8 @@ async function openDialog() {
       applySavedSelection(dialogSourceKey);
       buildList();
       refreshPublishedHint();
+      const sub = document.getElementById("wb-sub");
+      if (sub) sub.textContent = `当前画布 · ${currentName}`;
       return;
     }
 
@@ -717,6 +757,8 @@ async function openDialog() {
       const nameInput = document.getElementById("wb-name");
       if (nameInput) nameInput.value = value.replace(/\.json$/i, "").split("/").pop();
       refreshPublishedHint();
+      const sub = document.getElementById("wb-sub");
+      if (sub) sub.textContent = value;
     } catch (error) {
       dialogOutput = null;
       dialogTempGraph = null;
