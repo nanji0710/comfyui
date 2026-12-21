@@ -79,8 +79,7 @@ import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
-import com.nanji.comfyworkbench.data.PromptCategories
-import com.nanji.comfyworkbench.data.PromptItem
+import com.nanji.comfyworkbench.data.PromptPack
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.RunMonitor
@@ -134,7 +133,16 @@ internal fun TemplateFormScreen(
     var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
-    val lastDrawnPartIds = remember(template.id) { mutableStateMapOf<String, Map<String, String>>() }
+    // 正向抽卡的主题搭配：默认随机主题，选中某个搭配后立即用该主题抽一次。
+    var packs by remember(template.id) { mutableStateOf<List<PromptPack>>(emptyList()) }
+    var selectedPackId by remember(template.id) { mutableStateOf("") }
+    var themeSheetSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
+    var savePackSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
+    var noPacksSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
+    var showPackManager by remember(template.id) { mutableStateOf(false) }
+    var packSaving by remember(template.id) { mutableStateOf(false) }
+    var packSaveError by remember(template.id) { mutableStateOf<String?>(null) }
+    val lastDrawnPartTexts = remember(template.id) { mutableStateMapOf<String, List<String>>() }
     var showPromotionPrompt by remember(template.id) { mutableStateOf(false) }
     var showCancelConfirm by remember(template.id) { mutableStateOf(false) }
     // 草稿只在“尚未提交的表单编辑”阶段保存：生成提交后清空并暂停保存，
@@ -216,12 +224,101 @@ internal fun TemplateFormScreen(
         viewMode = FormView.Form
     }
 
-    /** 抽卡：反向仍随机抽一条反向；正向从每个分类各抽一个片段拼成完整正向提示词。 */
-    fun drawRandomPrompt(spec: ParamSpec, negative: Boolean) {
+    fun loadPacks() {
+        scope.launch {
+            try {
+                val list = api.promptPacks(template.name)
+                packs = list
+                if (selectedPackId.isNotBlank() && list.none { it.id == selectedPackId }) {
+                    selectedPackId = ""
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // 保留已有搭配缓存；本地列表为空时抽卡会显示读取失败提示，不误报“没有搭配”。
+            }
+        }
+    }
+
+    LaunchedEffect(template.id) { loadPacks() }
+
+    /** 抽卡：反向随机抽一条反向；正向从选中主题搭配（默认随机主题）里每类抽一条。 */
+    fun drawRandomPrompt(spec: ParamSpec, negative: Boolean, packIdOverride: String? = null) {
         if (drawingField != null) return
         drawingField = spec.key
         scope.launch {
             try {
+                val current = values[spec.key]?.toString().orEmpty().trim()
+                val last = lastDrawnPrompts[spec.key].orEmpty().trim()
+                if (!negative) {
+                    val fetchedPacks = try {
+                        api.promptPacks(template.name)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        if (packs.isEmpty()) {
+                            Toast.makeText(
+                                context,
+                                "读取搭配主题失败：${e.message ?: "网络错误"}",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            return@launch
+                        }
+                        null
+                    }
+                    if (fetchedPacks != null) {
+                        packs = fetchedPacks
+                        if (selectedPackId.isNotBlank() && fetchedPacks.none { it.id == selectedPackId }) {
+                            selectedPackId = ""
+                        }
+                    }
+                    val availablePacks = fetchedPacks ?: packs
+                    if (availablePacks.isEmpty()) {
+                        noPacksSpec = spec
+                        return@launch
+                    }
+                    val requestedPackId = (packIdOverride ?: selectedPackId)
+                        .takeIf { pid -> pid.isNotBlank() && availablePacks.any { it.id == pid } }
+                    val exclude = lastDrawnPartTexts[spec.key].orEmpty()
+                    val result = try {
+                        api.drawPromptPack(
+                            templateName = template.name,
+                            packId = requestedPackId,
+                            exclude = exclude,
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: ApiException) {
+                        if (e.code == 404 && requestedPackId != null) {
+                            // 选中的搭配包已被删除：退回随机主题重试一次。
+                            selectedPackId = ""
+                            try {
+                                api.drawPromptPack(
+                                    templateName = template.name,
+                                    packId = null,
+                                    exclude = exclude,
+                                )
+                            } catch (retryError: ApiException) {
+                                if (retryError.errorCode == "no_prompt_packs") {
+                                    noPacksSpec = spec
+                                    return@launch
+                                }
+                                throw retryError
+                            }
+                        } else if (e.errorCode == "no_prompt_packs") {
+                            noPacksSpec = spec
+                            return@launch
+                        } else {
+                            throw e
+                        }
+                    }
+                    values[spec.key] = result.positive
+                    lastDrawnPrompts[spec.key] = result.positive
+                    lastDrawnPartTexts[spec.key] = result.items.map { it.text }
+                    return@launch
+                }
+
+                // 反向提示词：保持单条随机，不参与主题搭配。
                 val ticket = WorkbenchStore.beginLoad("form", "prompts")
                 val fetched = try {
                     api.prompts()
@@ -234,61 +331,11 @@ internal fun TemplateFormScreen(
                     WorkbenchStore.savePrompts(fetched)
                 }
                 val library = fetched ?: WorkbenchStore.prompts.orEmpty()
-                val current = values[spec.key]?.toString().orEmpty().trim()
-                val last = lastDrawnPrompts[spec.key].orEmpty().trim()
-
-                if (!negative) {
-                    val groups = library
-                        .filter { PromptCategories.isDrawablePart(it) && it.text.isNotBlank() }
-                        .groupBy { it.category }
-                    val usable = PromptCategories.drawOrder.mapNotNull { key ->
-                        val group = groups[key].orEmpty()
-                        if (group.isEmpty()) null else key to group
-                    }
-                    if (usable.isNotEmpty()) {
-                        val lastIds = lastDrawnPartIds[spec.key].orEmpty()
-                        var combined = ""
-                        var pickedByCategory: Map<String, PromptItem> = emptyMap()
-                        var attempt = 0
-                        do {
-                            val chosen = usable.map { (category, group) ->
-                                val previousId = lastIds[category]
-                                val pool = if (group.size > 1 && !previousId.isNullOrBlank()) {
-                                    group.filter { it.id != previousId }.ifEmpty { group }
-                                } else {
-                                    group
-                                }
-                                category to pool.random()
-                            }
-                            combined = chosen.joinToString("\n") { (category, item) ->
-                                val label = PromptCategories.label(category).ifBlank { "正向" }
-                                "【$label】${item.text.trim()}"
-                            }
-                            pickedByCategory = chosen.associate { it.first to it.second }
-                            attempt += 1
-                        } while (
-                            attempt < 4 &&
-                            (combined == current || combined == last) &&
-                            usable.any { it.second.size > 1 }
-                        )
-                        values[spec.key] = combined
-                        lastDrawnPrompts[spec.key] = combined
-                        lastDrawnPartIds[spec.key] = pickedByCategory.mapValues { it.value.id }
-                        return@launch
-                    }
-                }
-
-                // 反向提示词沿用原逻辑；正向没有分类片段时也退回单条随机。
                 val candidates = library.filter {
-                    !it.disabled && it.text.isNotBlank() &&
-                        (if (negative) it.isNegative else PromptCategories.isDrawablePart(it))
+                    it.isNegative && !it.disabled && it.text.isNotBlank()
                 }
                 if (candidates.isEmpty()) {
-                    Toast.makeText(
-                        context,
-                        if (negative) "反向提示词库还是空的" else "正向提示词库还是空的",
-                        Toast.LENGTH_SHORT,
-                    ).show()
+                    Toast.makeText(context, "反向提示词库还是空的", Toast.LENGTH_SHORT).show()
                     return@launch
                 }
                 val pool = candidates.filter {
@@ -300,8 +347,48 @@ internal fun TemplateFormScreen(
                 val picked = pool.random()
                 values[spec.key] = picked.text
                 lastDrawnPrompts[spec.key] = picked.text
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "抽卡失败：${e.message ?: "网络错误"}", Toast.LENGTH_SHORT).show()
             } finally {
                 drawingField = null
+            }
+        }
+    }
+
+    fun savePromptPack(name: String, description: String, templateText: String, shared: Boolean) {
+        val spec = savePackSpec ?: return
+        val body = values[spec.key]?.toString().orEmpty().trim()
+        if (body.isBlank() || packSaving) return
+        packSaving = true
+        packSaveError = null
+        scope.launch {
+            try {
+                val created = api.createPromptPack(
+                    name = name,
+                    positiveText = body,
+                    description = description,
+                    template = templateText.trim().ifBlank { null },
+                    shared = if (isAdmin) shared else null,
+                )
+                val refreshed = try {
+                    api.promptPacks(template.name)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    packs + created
+                }
+                packs = refreshed
+                selectedPackId = if (refreshed.any { it.id == created.id }) created.id else ""
+                savePackSpec = null
+                Toast.makeText(context, "已存为搭配主题「${created.name}」", Toast.LENGTH_SHORT).show()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                packSaveError = e.message ?: "保存搭配失败，请检查网络"
+            } finally {
+                packSaving = false
             }
         }
     }
@@ -781,6 +868,15 @@ internal fun TemplateFormScreen(
                                                 onOpenPicker = { picker = spec },
                                                 onDraw = { drawRandomPrompt(spec, negative = false) },
                                                 drawing = drawingField == spec.key,
+                                                themeLabel = packs.firstOrNull { it.id == selectedPackId }?.name ?: "随机主题",
+                                                onThemeClick = {
+                                                    loadPacks()
+                                                    themeSheetSpec = spec
+                                                },
+                                                onSavePack = {
+                                                    packSaveError = null
+                                                    savePackSpec = spec
+                                                },
                                             )
                                         }
                                     }
@@ -1100,6 +1196,71 @@ internal fun TemplateFormScreen(
                 picker = null
             },
             onDismiss = { picker = null },
+        )
+    }
+
+    themeSheetSpec?.let { spec ->
+        PromptThemePackSheet(
+            packs = packs,
+            selectedPackId = selectedPackId.takeIf { it.isNotBlank() },
+            onSelect = { packId ->
+                themeSheetSpec = null
+                selectedPackId = packId.orEmpty()
+                drawRandomPrompt(spec, negative = false, packIdOverride = packId)
+            },
+            onManage = {
+                themeSheetSpec = null
+                showPackManager = true
+            },
+            onDismiss = { themeSheetSpec = null },
+        )
+    }
+
+    savePackSpec?.let { spec ->
+        SavePromptPackDialog(
+            text = values[spec.key]?.toString().orEmpty(),
+            templateName = template.name,
+            isAdmin = isAdmin,
+            saving = packSaving,
+            error = packSaveError,
+            onSave = { name, description, templateText, shared ->
+                savePromptPack(name, description, templateText, shared)
+            },
+            onDismiss = {
+                if (!packSaving) {
+                    savePackSpec = null
+                    packSaveError = null
+                }
+            },
+        )
+    }
+
+    noPacksSpec?.let { spec ->
+        GlassDialog(
+            title = "还没有可用的搭配主题",
+            message = "正向抽卡需要先保存一套搭配：把当前正向提示词存成搭配主题（同一套里每个分类可放多个候选），之后抽卡整套抽取，场景/服装/姿势就不会互相打架。",
+            confirmLabel = "去保存搭配",
+            dismissLabel = "稍后",
+            onConfirm = {
+                noPacksSpec = null
+                packSaveError = null
+                savePackSpec = spec
+            },
+            onDismiss = { noPacksSpec = null },
+        )
+    }
+
+    if (showPackManager) {
+        PromptPackManagerOverlay(
+            api = api,
+            isAdmin = isAdmin,
+            packs = packs,
+            currentTemplate = template.name,
+            onChanged = { loadPacks() },
+            onBack = {
+                showPackManager = false
+                loadPacks()
+            },
         )
     }
 

@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.PromptCategories
 import com.nanji.comfyworkbench.data.PromptItem
+import com.nanji.comfyworkbench.data.PromptThemes
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import kotlinx.coroutines.launch
@@ -93,6 +94,9 @@ fun PromptInputRow(
     onOpenPicker: () -> Unit,
     onDraw: (() -> Unit)? = null,
     drawing: Boolean = false,
+    themeLabel: String? = null,
+    onThemeClick: (() -> Unit)? = null,
+    onSavePack: (() -> Unit)? = null,
 ) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -167,12 +171,96 @@ fun PromptInputRow(
             modifier = Modifier.fillMaxWidth(),
         )
         Spacer(Modifier.height(4.dp))
-        Text(
-            "${value.length} / 2000",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-            color = GlassColors.InkFaint,
-            modifier = Modifier.align(Alignment.End).padding(end = 2.dp),
-        )
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onThemeClick != null || onSavePack != null) {
+                Row(
+                    Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    if (onThemeClick != null) {
+                        Row(
+                            Modifier
+                                .weight(1f, fill = false)
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(GlassColors.BlueSoft)
+                                .clickable(interactionSource = null, indication = null, onClick = onThemeClick)
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            Text(
+                                "主题：${themeLabel?.takeIf { it.isNotBlank() } ?: "随机主题"}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = GlassColors.BlueDeep,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            GlassIconView(GlassIcon.ChevronDown, Modifier.size(11.dp), tint = GlassColors.BlueDeep)
+                        }
+                    }
+                    if (onSavePack != null) {
+                        Row(
+                            Modifier
+                                .heightIn(min = 44.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .clickable(interactionSource = null, indication = null, onClick = onSavePack)
+                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            GlassIconView(GlassIcon.Plus, Modifier.size(11.dp), tint = GlassColors.PurpleInk)
+                            Text(
+                                "存为搭配",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = GlassColors.PurpleInk,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            } else {
+                Spacer(Modifier.weight(1f))
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                "${value.length} / 2000",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = GlassColors.InkFaint,
+                modifier = Modifier.padding(end = 2.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun PromptThemePills(themes: List<String>, themed: Boolean, max: Int = 3) {
+    if (themes.isEmpty() && themed) return
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (themes.isEmpty()) {
+            IosPill("分类中", GlassColors.InkSoft, GlassColors.Fill)
+        } else {
+            themes.take(max).forEach { theme ->
+                IosPill(theme, GlassColors.BlueDeep, GlassColors.BlueSoft)
+            }
+            if (themes.size > max) {
+                Text(
+                    "+${themes.size - max}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    color = GlassColors.InkFaint,
+                )
+            }
+        }
     }
 }
 
@@ -199,6 +287,7 @@ fun PromptPickerSheet(
     var loading by remember { mutableStateOf(library.isEmpty()) }
     var filter by remember { mutableStateOf(if (kind == "negative") "negative" else "positive") }
     var categoryFilter by remember { mutableStateOf("all") }
+    var themeFilter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
@@ -222,7 +311,7 @@ fun PromptPickerSheet(
     }
 
     val keyword = query.trim()
-    val visible = remember(library, filter, categoryFilter, keyword) {
+    val visible = remember(library, filter, categoryFilter, themeFilter, keyword) {
         library.filter { item ->
             val kindOk = if (filter == "negative") {
                 item.isNegative && !item.disabled
@@ -230,8 +319,10 @@ fun PromptPickerSheet(
                 !item.isNegative && !item.disabled && !PromptCategories.isHidden(item.category) &&
                     matchesPromptCategory(item, categoryFilter)
             }
-            kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
-                .any { it.contains(keyword, ignoreCase = true) })
+            val themeOk = themeFilter == "all" || item.themes.contains(themeFilter)
+            kindOk && themeOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
+                .any { it.contains(keyword, ignoreCase = true) } ||
+                item.themes.any { it.contains(keyword, ignoreCase = true) })
         }
     }
 
@@ -325,6 +416,30 @@ fun PromptPickerSheet(
                             },
                         )
                     }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                ChoicePill(
+                    label = "全部主题",
+                    selected = themeFilter == "all",
+                    onClick = {
+                        themeFilter = "all"
+                        picked = null
+                    },
+                )
+                PromptThemes.labels.forEach { theme ->
+                    ChoicePill(
+                        label = theme,
+                        selected = themeFilter == theme,
+                        onClick = {
+                            themeFilter = theme
+                            picked = null
+                        },
+                    )
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -507,6 +622,10 @@ private fun PromptPickRow(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
+        if (item.themes.isNotEmpty() || !item.themed) {
+            Spacer(Modifier.height(6.dp))
+            PromptThemePills(item.themes, item.themed)
+        }
         Spacer(Modifier.height(4.dp))
         Text(
             "来源：${item.template.ifBlank { "通用" }}",
@@ -528,6 +647,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     var error by remember { mutableStateOf<String?>(null) }
     var filter by remember { mutableStateOf("all") }
     var categoryFilter by remember { mutableStateOf("all") }
+    var themeFilter by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
     var reload by remember { mutableStateOf(0) }
     var creating by remember { mutableStateOf(false) }
@@ -543,7 +663,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    LaunchedEffect(filter, categoryFilter) {
+    LaunchedEffect(filter, categoryFilter, themeFilter) {
         selectedIds = emptySet()
         bulkDeleting = false
     }
@@ -577,7 +697,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     val keyword = query.trim()
-    val filtered = remember(library, filter, categoryFilter, keyword) {
+    val filtered = remember(library, filter, categoryFilter, themeFilter, keyword) {
         library.filter { item ->
             val categoryOk = when (filter) {
                 "negative" -> item.isNegative
@@ -589,8 +709,10 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         matchesPromptCategory(item, categoryFilter)
                 }
             }
-            categoryOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
-                .any { it.contains(keyword, ignoreCase = true) })
+            val themeOk = themeFilter == "all" || item.themes.contains(themeFilter)
+            categoryOk && themeOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
+                .any { it.contains(keyword, ignoreCase = true) } ||
+                item.themes.any { it.contains(keyword, ignoreCase = true) })
         }
     }
     val positives = filtered.filter { !it.isNegative }
@@ -715,6 +837,24 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                                     onClick = { categoryFilter = key },
                                 )
                             }
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        ChoicePill(
+                            label = "全部主题",
+                            selected = themeFilter == "all",
+                            onClick = { themeFilter = "all" },
+                        )
+                        PromptThemes.labels.forEach { theme ->
+                            ChoicePill(
+                                label = theme,
+                                selected = themeFilter == theme,
+                                onClick = { themeFilter = theme },
+                            )
                         }
                     }
                     Spacer(Modifier.height(9.dp))
@@ -1166,6 +1306,10 @@ private fun PromptCard(
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
+        if (item.themes.isNotEmpty() || !item.themed) {
+            Spacer(Modifier.height(7.dp))
+            PromptThemePills(item.themes, item.themed)
+        }
         Spacer(Modifier.height(9.dp))
         Text(
             buildString {

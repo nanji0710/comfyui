@@ -1851,7 +1851,21 @@ document.addEventListener("change", async (event) => {
 
 /* ───────────────────────── 提示词库（正向 / 反向 + 共享） ───────────────────────── */
 
-const libState = { list: [], kind: "all", query: "", editingId: "" };
+const libState = { list: [], kind: "all", theme: "all", query: "", editingId: "" };
+
+const PROMPT_THEME_LABELS = [
+  "人像写真", "夏日海边", "冬日雪景", "都市夜景", "街拍日常", "室内居家",
+  "校园青春", "古风国风", "二次元动漫", "赛博科幻", "自然旅拍", "职场商务",
+  "复古胶片", "美食静物", "通用",
+];
+
+function libThemesHtml(item) {
+  const themes = Array.isArray(item.themes) ? item.themes.filter(Boolean) : [];
+  if (!themes.length) {
+    return item.themed === false ? '<span class="lib-themes"><span class="lib-theme pending">分类中</span></span>' : "";
+  }
+  return `<span class="lib-themes">${themes.slice(0, 3).map((theme) => `<span class="lib-theme">${escapeHtml(theme)}</span>`).join("")}</span>`;
+}
 
 function libKindBadge(kind) {
   return kind === "negative"
@@ -1876,11 +1890,17 @@ function renderPrompts() {
   el("lib-count").textContent = libState.list.length;
 
   const query = (libState.query || "").trim().toLowerCase();
-  const list = query
-    ? libState.list.filter((item) =>
-        `${item.label || ""} ${item.text || ""} ${item.template || ""}`.toLowerCase().includes(query),
-      )
-    : libState.list;
+  const list = libState.list.filter((item) => {
+    if (libState.theme && libState.theme !== "all") {
+      const themes = Array.isArray(item.themes) ? item.themes : [];
+      if (!themes.includes(libState.theme)) return false;
+    }
+    if (!query) return true;
+    const themes = Array.isArray(item.themes) ? item.themes.join(" ") : "";
+    return `${item.label || ""} ${item.text || ""} ${item.template || ""} ${themes}`
+      .toLowerCase()
+      .includes(query);
+  });
 
   if (!list.length) {
     body.innerHTML = "";
@@ -1893,6 +1913,7 @@ function renderPrompts() {
       <td data-label="提示词">
         <span class="lib-title">${escapeHtml(item.label || "未命名")}${item.shared ? ' <span class="badge">共享</span>' : ""}</span>
         <span class="lib-text">${escapeHtml(item.text || "")}</span>
+        ${libThemesHtml(item)}
       </td>
       <td data-label="类型">${libKindBadge(item.kind)}</td>
       <td data-label="来源模板"><span class="lib-src">${escapeHtml(item.template || "—")}</span></td>
@@ -1905,6 +1926,26 @@ function renderPrompts() {
     </tr>`).join("");
 }
 
+async function refreshThemeStatus() {
+  const node = el("lib-theme-status");
+  if (!node) return;
+  try {
+    const data = await api("/workbench/api/prompts/themes/status");
+    const job = data.job || {};
+    const pending = Number(data.pending || 0);
+    const total = Number(data.total || 0);
+    if (job.running) {
+      node.textContent = `主题分类：进行中 ${job.done_groups || 0}/${job.total_groups || "?"} 组 · 待补 ${pending} 条`;
+    } else if (pending > 0) {
+      node.textContent = `主题分类：待补 ${pending}/${total} 条${job.error ? `（上次失败：${job.error}）` : ""}`;
+    } else {
+      node.textContent = `主题分类：已完成 ${total} 条`;
+    }
+  } catch (error) {
+    node.textContent = `主题分类：读取失败${error && error.message ? `（${error.message}）` : ""}`;
+  }
+}
+
 async function loadPrompts() {
   try {
     const kind = libState.kind || "all";
@@ -1912,6 +1953,7 @@ async function loadPrompts() {
     libState.list = data.prompts || [];
     renderPrompts();
     markUpdated("prompts");
+    refreshThemeStatus();
     return true;
   } catch (error) {
     markFailed("prompts", error);
@@ -2018,6 +2060,44 @@ async function deletePrompt(button, id, label) {
 }
 
 function bindPromptEvents() {
+  const themeFilter = el("lib-theme-filter");
+  if (themeFilter) {
+    PROMPT_THEME_LABELS.forEach((label) => {
+      const option = document.createElement("option");
+      option.value = label;
+      option.textContent = label;
+      themeFilter.appendChild(option);
+    });
+    themeFilter.addEventListener("change", () => {
+      libState.theme = themeFilter.value || "all";
+      renderPrompts();
+    });
+  }
+  const themeRun = el("lib-theme-run");
+  if (themeRun) {
+    themeRun.addEventListener("click", async () => {
+      if (themeRun.disabled) return;
+      themeRun.disabled = true;
+      const original = themeRun.textContent;
+      themeRun.textContent = "分类中…";
+      try {
+        await api("/workbench/api/prompts/themes/classify", {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: "{}",
+        });
+        wbNotify("已触发后台主题分类", "ok");
+        refreshThemeStatus();
+        setTimeout(refreshThemeStatus, 1500);
+        setTimeout(() => { loadPrompts(); }, 3000);
+      } catch (error) {
+        wbNotify(`触发主题分类失败：${error.message || "未知错误"}`, "err");
+      } finally {
+        themeRun.disabled = false;
+        themeRun.textContent = original;
+      }
+    });
+  }
   el("lib-new").addEventListener("click", () => openPromptEditor(null));
   el("lib-cancel").addEventListener("click", closePromptEditor);
   el("lib-save").addEventListener("click", savePrompt);

@@ -151,6 +151,10 @@ data class PromptItem(
     val parentId: String = "",
     /** 当前登录账号能否编辑/删除/批量操作这条提示词（服务端按 owner/admin 计算）。 */
     val canManage: Boolean? = null,
+    /** 本地 Ollama 自动划分的主题标签（最多 3 个）。 */
+    val themes: List<String> = emptyList(),
+    /** 是否已经完成主题分类（失败/待分类为 false）。 */
+    val themed: Boolean = false,
 ) {
     val title: String
         get() = label.ifBlank { text.replace("\n", " ").take(14) }
@@ -249,6 +253,52 @@ data class PromptSaveResult(
     val saved: Int = 0,
     val skipped: Int = 0,
     val duplicate: Boolean = false,
+)
+
+/** 主题搭配包里的一个候选提示词片段。 */
+data class PromptPackItem(
+    val id: String = "",
+    val text: String,
+)
+
+/** 主题搭配包按九大分类组织的一组候选片段；抽卡时每个非空分类随机出一条。 */
+data class PromptPackSlot(
+    val category: String,
+    val label: String,
+    val items: List<PromptPackItem>,
+)
+
+/** 主题搭配包：一整套互相协调的人物 / 服装 / 场景 / 镜头等候选集合。 */
+data class PromptPack(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val template: String = "",
+    val owner: String = "",
+    val shared: Boolean = false,
+    val slots: List<PromptPackSlot> = emptyList(),
+    val supplements: List<String> = emptyList(),
+    val canManage: Boolean? = null,
+    val createdAt: Double = 0.0,
+    val updatedAt: Double = 0.0,
+) {
+    fun slotTexts(): Map<String, List<String>> =
+        slots.associate { slot -> slot.category to slot.items.map { it.text } }
+}
+
+/** 一次主题抽卡实际抽中的分类片段。 */
+data class PromptDrawnItem(
+    val category: String,
+    val label: String,
+    val text: String,
+    val id: String = "",
+)
+
+data class PromptDrawResult(
+    val pack: PromptPack?,
+    val items: List<PromptDrawnItem> = emptyList(),
+    val supplements: List<String> = emptyList(),
+    val positive: String = "",
 )
 
 /** Ollama 按九大分类扩写后返回的一条分类提示词。 */
@@ -778,6 +828,152 @@ class WorkbenchApi(private val settings: Settings) {
         Unit
     }
 
+    /** 当前账号可见的主题搭配包；传 template 时返回匹配该工作流 + 通用的包。 */
+    suspend fun promptPacks(template: String? = null): List<PromptPack> = withContext(Dispatchers.IO) {
+        val query = if (template.isNullOrBlank()) "" else "?template=${enc(template)}"
+        val json = call("/workbench/api/prompt-packs$query")
+        val list = json.optJSONArray("packs") ?: JSONArray()
+        (0 until list.length()).map { i -> parsePromptPack(list.getJSONObject(i)) }
+    }
+
+    suspend fun createPromptPack(
+        name: String,
+        positiveText: String? = null,
+        slots: Map<String, List<String>>? = null,
+        supplements: List<String>? = null,
+        description: String = "",
+        template: String? = null,
+        shared: Boolean? = null,
+    ): PromptPack = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            put("name", name)
+            if (description.isNotBlank()) put("description", description)
+            if (!template.isNullOrBlank()) put("template", template)
+            if (shared != null) put("shared", shared)
+            if (slots != null) {
+                put("slots", packSlotsJson(slots))
+                if (supplements != null) put("supplements", JSONArray(supplements))
+            } else if (!positiveText.isNullOrBlank()) {
+                put("positive_text", positiveText)
+            }
+        }
+        val json = call("/workbench/api/prompt-packs", "POST", body.toString(), readTimeoutMs = 30000)
+        parsePromptPack(json.getJSONObject("pack"))
+    }
+
+    suspend fun updatePromptPack(
+        id: String,
+        name: String? = null,
+        description: String? = null,
+        template: String? = null,
+        shared: Boolean? = null,
+        slots: Map<String, List<String>>? = null,
+        supplements: List<String>? = null,
+        positiveText: String? = null,
+    ): PromptPack = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (name != null) put("name", name)
+            if (description != null) put("description", description)
+            if (template != null) put("template", template)
+            if (shared != null) put("shared", shared)
+            if (slots != null) put("slots", packSlotsJson(slots))
+            if (supplements != null) put("supplements", JSONArray(supplements))
+            if (positiveText != null) put("positive_text", positiveText)
+        }
+        val json = call("/workbench/api/prompt-packs/$id", "PATCH", body.toString(), readTimeoutMs = 30000)
+        parsePromptPack(json.getJSONObject("pack"))
+    }
+
+    suspend fun deletePromptPack(id: String) = withContext(Dispatchers.IO) {
+        call("/workbench/api/prompt-packs/$id", "DELETE")
+        Unit
+    }
+
+    /** 从主题搭配包抽卡：不传 packId 时从当前工作流可用搭配包中随机抽一套。 */
+    suspend fun drawPromptPack(
+        templateName: String? = null,
+        templateId: String? = null,
+        packId: String? = null,
+        exclude: List<String> = emptyList(),
+    ): PromptDrawResult = withContext(Dispatchers.IO) {
+        val body = JSONObject().apply {
+            if (!packId.isNullOrBlank()) put("pack_id", packId)
+            if (!templateName.isNullOrBlank()) put("template", templateName)
+            if (!templateId.isNullOrBlank()) put("template_id", templateId)
+            if (exclude.isNotEmpty()) put("exclude", JSONArray(exclude))
+        }
+        val json = call("/workbench/api/prompt-packs/draw", "POST", body.toString(), readTimeoutMs = 30000)
+        val items = json.optJSONArray("items")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val text = o.text("text")
+                if (text.isBlank()) null else PromptDrawnItem(
+                    category = o.text("category"),
+                    label = o.text("label"),
+                    text = text,
+                    id = o.text("id"),
+                )
+            }
+        } ?: emptyList()
+        val supplements = json.optJSONArray("supplements")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        } ?: emptyList()
+        PromptDrawResult(
+            pack = json.optJSONObject("pack")?.let { parsePromptPack(it) },
+            items = items,
+            supplements = supplements,
+            positive = json.text("positive"),
+        )
+    }
+
+    private fun packSlotsJson(slots: Map<String, List<String>>): JSONObject = JSONObject().apply {
+        slots.forEach { (category, texts) ->
+            val arr = JSONArray()
+            texts.forEach { text ->
+                if (text.isNotBlank()) arr.put(JSONObject().put("text", text.trim()))
+            }
+            if (arr.length() > 0) put(category, arr)
+        }
+    }
+
+    private fun parsePromptPack(item: JSONObject): PromptPack {
+        val slots = item.optJSONArray("slots")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val o = arr.optJSONObject(i) ?: return@mapNotNull null
+                val category = o.text("category")
+                if (category.isBlank()) return@mapNotNull null
+                val items = o.optJSONArray("items")?.let { list ->
+                    (0 until list.length()).mapNotNull { j ->
+                        val io = list.optJSONObject(j) ?: return@mapNotNull null
+                        val text = io.text("text")
+                        if (text.isBlank()) null else PromptPackItem(id = io.text("id"), text = text)
+                    }
+                } ?: emptyList()
+                PromptPackSlot(
+                    category = category,
+                    label = o.text("label").ifBlank { PromptCategories.label(category) },
+                    items = items,
+                )
+            }.filter { it.items.isNotEmpty() }
+        } ?: emptyList()
+        val supplements = item.optJSONArray("supplements")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        } ?: emptyList()
+        return PromptPack(
+            id = item.text("id"),
+            name = item.text("name"),
+            description = item.text("description"),
+            template = item.text("template"),
+            owner = item.text("owner"),
+            shared = item.optBoolean("shared", false),
+            slots = slots,
+            supplements = supplements,
+            canManage = if (item.has("can_manage")) item.optBoolean("can_manage", false) else null,
+            createdAt = item.optDouble("created_at", 0.0),
+            updatedAt = item.optDouble("updated_at", 0.0),
+        )
+    }
+
     /* ───────────── 小黑盒帖子提示词导入 ───────────── */
 
     suspend fun xhhStatus(): Boolean = withContext(Dispatchers.IO) {
@@ -871,6 +1067,9 @@ class WorkbenchApi(private val settings: Settings) {
     private fun parsePrompt(item: JSONObject): PromptItem {
         val created = item.optDouble("created_at", 0.0)
         val updated = item.optDouble("updated_at", 0.0)
+        val themes = item.optJSONArray("themes")?.let { arr ->
+            (0 until arr.length()).mapNotNull { i -> arr.optString(i).takeIf { it.isNotBlank() } }
+        } ?: emptyList()
         return PromptItem(
             id = item.optString("id"),
             text = item.text("text"),
@@ -886,6 +1085,8 @@ class WorkbenchApi(private val settings: Settings) {
             categoryLabel = item.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             parentId = item.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             canManage = if (item.has("can_manage")) item.optBoolean("can_manage", false) else null,
+            themes = themes,
+            themed = item.optBoolean("themed", themes.isNotEmpty()),
         )
     }
 

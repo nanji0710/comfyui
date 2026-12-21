@@ -504,6 +504,8 @@ object WorkbenchStore {
                 put("category", p.category)
                 put("category_label", p.categoryLabel)
                 put("parent_id", p.parentId)
+                put("themes", JSONArray(p.themes))
+                put("themed", p.themed)
             })
         }
     }
@@ -512,6 +514,9 @@ object WorkbenchStore {
         val o = arr.getJSONObject(i)
         val created = o.optDouble("created_at", 0.0)
         val updated = o.optDouble("updated_at", 0.0)
+        val themes = o.optJSONArray("themes")?.let { list ->
+            (0 until list.length()).mapNotNull { k -> list.optString(k).takeIf { it.isNotBlank() } }
+        } ?: emptyList()
         PromptItem(
             id = o.optString("id"),
             text = o.optString("text"),
@@ -525,6 +530,8 @@ object WorkbenchStore {
             category = o.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             categoryLabel = o.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             parentId = o.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            themes = themes,
+            themed = o.optBoolean("themed", themes.isNotEmpty()),
         )
     }
 

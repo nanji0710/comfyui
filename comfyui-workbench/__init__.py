@@ -59,6 +59,12 @@ try:
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
         CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
         CLASSIFIER_VERSION as _PROMPT_CLASSIFIER_VERSION,
+        PROMPT_THEMES,
+        PROMPT_THEME_LABELS,
+        PROMPT_THEME_SET,
+        PROMPT_THEME_KEY_TO_LABEL,
+        PROMPT_THEME_DESCRIPTIONS,
+        PROMPT_THEME_ALIASES,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -68,6 +74,12 @@ except ImportError:
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
         CATEGORY_LABELS as PROMPT_CATEGORY_LABELS,
         CLASSIFIER_VERSION as _PROMPT_CLASSIFIER_VERSION,
+        PROMPT_THEMES,
+        PROMPT_THEME_LABELS,
+        PROMPT_THEME_SET,
+        PROMPT_THEME_KEY_TO_LABEL,
+        PROMPT_THEME_DESCRIPTIONS,
+        PROMPT_THEME_ALIASES,
         category_label as _prompt_category_label,
         split_positive_prompt as _split_positive_prompt,
     )
@@ -110,6 +122,23 @@ WORKBENCH_CLIENT_ID = "comfyui-workbench"
 # }
 _RUN_PROGRESS: dict[str, dict[str, Any]] = {}
 _RUN_PROGRESS_LOCK = threading.Lock()
+_THEME_SAVE_WAIT = 0.6
+_THEME_BATCH_MAX_GROUPS = 6
+_THEME_BATCH_MAX_CHARS = 2600
+_THEME_JOB: dict[str, Any] = {
+    "running": False,
+    "scheduled": False,
+    "force": False,
+    "total_groups": 0,
+    "done_groups": 0,
+    "failed_groups": 0,
+    "total_prompts": 0,
+    "done_prompts": 0,
+    "started_at": 0.0,
+    "updated_at": 0.0,
+    "error": "",
+}
+_THEME_JOB_LOCK = threading.Lock()
 
 
 # --------------------------------------------------------------------------
@@ -569,7 +598,21 @@ def _init_db() -> None:
                 parent_id TEXT,
                 disabled INTEGER NOT NULL DEFAULT 0,
                 dedupe_key TEXT,
-                dedupe_scope TEXT NOT NULL DEFAULT ''
+                dedupe_scope TEXT NOT NULL DEFAULT '',
+                themes TEXT NOT NULL DEFAULT '[]',
+                themed_at REAL NOT NULL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS prompt_packs (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                template TEXT,
+                owner TEXT,
+                shared INTEGER NOT NULL DEFAULT 0,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                slots_json TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL
             );
             CREATE TABLE IF NOT EXISTS favorites (
                 key TEXT PRIMARY KEY,
@@ -642,6 +685,10 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE prompts ADD COLUMN dedupe_key TEXT")
         if "dedupe_scope" not in prompt_columns:
             conn.execute("ALTER TABLE prompts ADD COLUMN dedupe_scope TEXT NOT NULL DEFAULT ''")
+        if "themes" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN themes TEXT NOT NULL DEFAULT '[]'")
+        if "themed_at" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN themed_at REAL NOT NULL DEFAULT 0")
         run_columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
         if "owner" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
@@ -674,6 +721,8 @@ def _init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_prompts_parent ON prompts(parent_id);
             CREATE INDEX IF NOT EXISTS idx_favorites_owner ON favorites(owner);
             CREATE INDEX IF NOT EXISTS idx_xhh_installations_account ON xhh_installations(account_id, last_seen);
+            CREATE INDEX IF NOT EXISTS idx_prompt_packs_owner ON prompt_packs(owner);
+            CREATE INDEX IF NOT EXISTS idx_prompts_themed ON prompts(themed_at);
             """
         )
         # 启动时清掉过期会话：平时只在登录 / 使用会话时顺手清，长期不重启会攒一堆
@@ -1758,8 +1807,30 @@ def _public_prompt_owner(owner: Any) -> str:
     return "旧设备"
 
 
+def _prompt_themes(value: Any) -> list[str]:
+    """解析/规范化提示词主题标签：只保留已知主题，最多 3 个且去重。"""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value or "[]")
+        except (TypeError, ValueError):
+            return []
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: list[str] = []
+    for item in value:
+        label = str(item or "").strip()
+        if label in PROMPT_THEME_SET and label not in out:
+            out.append(label)
+        if len(out) >= 3:
+            break
+    return out
+
+
 def _prompt_public(row: Any, viewer_owner: str | None = None) -> dict:
     category = str(row["category"] or "")
+    keys = row.keys() if hasattr(row, "keys") else []
+    themes = _prompt_themes(row["themes"]) if "themes" in keys else []
+    themed_at = float(row["themed_at"] or 0.0) if "themed_at" in keys else 0.0
     return {
         "id": row["id"],
         "text": row["text"],
@@ -1774,13 +1845,15 @@ def _prompt_public(row: Any, viewer_owner: str | None = None) -> dict:
         "category": category,
         "category_label": _prompt_category_label(category),
         "parent_id": str(row["parent_id"] or ""),
+        "themes": themes,
+        "themed": themed_at > 0,
         "can_manage": viewer_owner is None or str(row["owner"] or "") == viewer_owner,
     }
 
 
 _PROMPT_COLUMNS = (
     "id, text, label, kind, template, owner, shared, disabled, created_at, updated_at,"
-    " category, parent_id, dedupe_key, dedupe_scope"
+    " category, parent_id, dedupe_key, dedupe_scope, themes, themed_at"
 )
 
 
@@ -1894,6 +1967,686 @@ def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dic
     with closing(_connect()) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
     return [_prompt_public(row, owner) for row in rows]
+
+
+# --------------------------------------------------------------------------
+# 提示词主题（本地 Ollama 自动划分）与主题搭配包
+# --------------------------------------------------------------------------
+
+def _theme_job_update(**fields: Any) -> None:
+    with _THEME_JOB_LOCK:
+        _THEME_JOB.update(fields)
+        _THEME_JOB["updated_at"] = time.time()
+
+
+def _theme_job_snapshot() -> dict:
+    with _THEME_JOB_LOCK:
+        return dict(_THEME_JOB)
+
+
+def _theme_system_prompt() -> str:
+    lines = [
+        "你是AI绘画提示词的固定主题分类器。只能从下面固定标签中选择1~3个最贴切的标签，必须原样输出中文标签，禁止自造标签：",
+    ]
+    for _key, label, desc in PROMPT_THEMES:
+        lines.append(f"- {label}：{desc}")
+    lines.append(
+        "规则：1) 主题是画面题材/整体场景/氛围的大类，不是人物/服装/姿势等片段分类；"
+        "2) 优先选最具体的主题，可多选但最多3个且去重；"
+        "3) 没有明显主题或只是质量/负面限制才选「通用」。"
+        "只输出一个JSON对象，不要markdown、不要解释：{\"themes\":[\"标签1\",\"标签2\"]}"
+    )
+    return "\n".join(lines)
+
+
+def _normalize_theme_labels(values: Any) -> list[str]:
+    if isinstance(values, str):
+        values = [values]
+    if not isinstance(values, (list, tuple)):
+        return []
+    labels: list[str] = []
+    for value in values:
+        raw = str(value or "").strip().strip(" \t\r\n\"'“”‘’{}[]")
+        if not raw:
+            continue
+        low = raw.lower()
+        label = PROMPT_THEME_KEY_TO_LABEL.get(low, "")
+        if not label:
+            label = (
+                raw
+                if raw in PROMPT_THEME_SET
+                else PROMPT_THEME_ALIASES.get(raw, PROMPT_THEME_ALIASES.get(low, ""))
+            )
+        if label and label not in labels:
+            labels.append(label)
+        if len(labels) >= 3:
+            break
+    if len(labels) > 1 and "通用" in labels:
+        labels = [label for label in labels if label != "通用"]
+    return labels
+
+
+def _parse_theme_response(raw: str) -> list[str]:
+    data = _extract_expand_json(raw)
+    values: Any = None
+    if isinstance(data, dict):
+        for key in ("themes", "theme", "labels", "items", "result"):
+            if key in data:
+                values = data.get(key)
+                break
+        if values is None:
+            values = data
+    else:
+        values = data
+    if isinstance(values, dict):
+        flattened: list[Any] = []
+        for key, value in values.items():
+            if isinstance(value, (list, tuple)):
+                flattened.extend(value)
+            elif isinstance(value, str):
+                flattened.append(value)
+            elif value is True:
+                flattened.append(key)
+        values = flattened
+    return _normalize_theme_labels(values)
+
+
+async def _ollama_theme_classify(items: list[tuple[str, str]]) -> dict[str, list[str]]:
+    """本地 Ollama 逐条给提示词/搭配分组打主题标签（小模型逐条比多项 JSON 稳）。"""
+    payload_items: list[tuple[str, str]] = []
+    seen_keys: set[str] = set()
+    for key, text in items:
+        k = str(key)
+        normalized = re.sub(r"\s+", " ", str(text or "").strip())[:1600]
+        if not normalized or k in seen_keys:
+            continue
+        seen_keys.add(k)
+        payload_items.append((k, normalized))
+    if not payload_items:
+        return {}
+    if not await _ensure_ollama():
+        raise RuntimeError("本地 Ollama 未启动")
+    system_prompt = _theme_system_prompt()
+    out: dict[str, list[str]] = {}
+    for key, text in payload_items:
+        labels: list[str] = []
+        last_error = ""
+        for attempt in range(2):
+            messages = [
+                {"role": "system", "content": system_prompt},
+                {
+                    "role": "user",
+                    "content": (
+                        "请重新输出：只能原样使用固定主题标签，格式 {\"themes\":[\"标签1\"]}。\n\n"
+                        if attempt
+                        else ""
+                    ) + "提示词：\n" + text,
+                },
+            ]
+            try:
+                async with _EXPAND_LOCK:
+                    raw = await asyncio.wait_for(
+                        _ollama_chat(messages, num_predict=80, temperature=0.1, json_format=True),
+                        timeout=45.0,
+                    )
+                labels = _parse_theme_response(raw)
+                if labels:
+                    break
+                last_error = "主题分类结果为空"
+            except asyncio.TimeoutError:
+                last_error = "主题分类超时"
+                break
+            except Exception as exc:  # noqa: BLE001
+                last_error = str(exc)
+                if "未启动" in last_error:
+                    raise
+        if labels:
+            out[key] = labels
+        else:
+            LOGGER.info("workbench: theme classify empty key=%s error=%s", key, last_error[:120])
+    if payload_items and not out:
+        raise RuntimeError("主题分类结果为空")
+    return out
+
+
+def _mark_prompts_generic(ids: list[str]) -> None:
+    ids = [str(pid) for pid in ids if str(pid or "").strip()]
+    if not ids:
+        return
+    now = time.time()
+    with closing(_connect()) as conn:
+        conn.executemany(
+            "UPDATE prompts SET themes=?, themed_at=? WHERE id=?",
+            [('["通用"]', now, pid) for pid in ids],
+        )
+        conn.commit()
+
+
+def _theme_stamps(ids: list[str]) -> list[tuple[str, float]]:
+    ids = [str(pid) for pid in ids if str(pid or "").strip()]
+    if not ids:
+        return []
+    placeholders = ",".join("?" for _ in ids)
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT id, updated_at, created_at FROM prompts"
+            f" WHERE id IN ({placeholders}) AND COALESCE(kind, 'positive') != 'negative'",
+            tuple(ids),
+        ).fetchall()
+    return [
+        (str(row["id"]), float(row["updated_at"] or row["created_at"] or 0.0))
+        for row in rows
+    ]
+
+
+async def _theme_classify_ids(
+    ids: list[str],
+    context_text: str,
+    stamps: list[tuple[str, float]],
+) -> None:
+    context_text = re.sub(r"\s+", " ", str(context_text or "").strip())[:1600]
+    if not stamps or not context_text:
+        return
+    try:
+        mapping = await _ollama_theme_classify([("1", context_text)])
+    except Exception as exc:  # noqa: BLE001 - 后台识别失败不阻断提示词保存
+        LOGGER.info("workbench: prompt theme classify failed ids=%s: %s", len(stamps), exc)
+        return
+    themes = mapping.get("1")
+    if not themes:
+        return
+    now = time.time()
+    payload = json.dumps(themes, ensure_ascii=False)
+    with closing(_connect()) as conn:
+        conn.executemany(
+            "UPDATE prompts SET themes=?, themed_at=?"
+            " WHERE id=? AND COALESCE(updated_at, created_at)=?"
+            " AND COALESCE(kind, 'positive') != 'negative'",
+            [(payload, now, pid, stamp) for pid, stamp in stamps],
+        )
+        conn.commit()
+
+
+def _spawn_theme_classification(ids: list[str], context_text: str):
+    if not ids or not str(context_text or "").strip():
+        return None
+    stamps = _theme_stamps(list(ids))
+    if not stamps:
+        return None
+    try:
+        task = asyncio.create_task(
+            _theme_classify_ids([pid for pid, _stamp in stamps], context_text, stamps)
+        )
+    except RuntimeError:
+        return None
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return task
+
+
+async def _wait_theme_task(task: Any, timeout: float) -> None:
+    if task is None:
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+    except (asyncio.TimeoutError, Exception):  # noqa: BLE001 - 超时保留后台任务继续，不能拖住保存接口
+        return
+
+
+def _prompt_base_label(label: Any, kind: str) -> str:
+    if kind == "negative":
+        base = re.sub(r"\s*[·・]\s*反向$", "", str(label or "").strip()).strip()
+        return base or "反向提示词"
+    return _fragment_base_label(label)
+
+
+def _theme_groups(force: bool = False) -> list[dict]:
+    """把同一批保存/拆分的正向提示词片段聚成一组，用完整上下文做一次主题分类。"""
+    where = " WHERE COALESCE(kind, 'positive') != 'negative'"
+    if not force:
+        where += " AND themed_at <= 0"
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT id, text, label, kind, template, owner, shared, category,"
+            " created_at, updated_at, themed_at"
+            f" FROM prompts{where}"
+        ).fetchall()
+    category_order = {key: index for index, (key, _label) in enumerate(PROMPT_CATEGORIES)}
+    prepared: list[dict] = []
+    for row in rows:
+        kind = _prompt_kind(row["kind"])
+        at = float(row["updated_at"] or row["created_at"] or 0.0)
+        prepared.append({
+            "id": str(row["id"]),
+            "text": str(row["text"] or ""),
+            "category": str(row["category"] or ""),
+            "kind": kind,
+            "sig": (
+                kind,
+                _prompt_base_label(row["label"], kind),
+                str(row["template"] or ""),
+                str(row["owner"] or ""),
+                int(bool(row["shared"])),
+            ),
+            "at": at,
+        })
+    prepared.sort(key=lambda item: (item["sig"], item["at"], item["id"]))
+    clusters: list[list[dict]] = []
+    for item in prepared:
+        if clusters:
+            current = clusters[-1]
+            last = current[-1]
+            if last["sig"] == item["sig"] and abs(item["at"] - last["at"]) <= 0.08:
+                current.append(item)
+                continue
+        clusters.append([item])
+    groups: list[dict] = []
+    for cluster in clusters:
+        ordered = sorted(cluster, key=lambda item: (category_order.get(item["category"], 99), item["at"], item["id"]))
+        parts: list[str] = []
+        total = 0
+        for item in ordered:
+            text = re.sub(r"\s+", " ", item["text"]).strip()
+            if not text:
+                continue
+            label = _prompt_category_label(item["category"]) if item["kind"] == "positive" else ""
+            piece = f"{label}：{text}" if label else text
+            if total + len(piece) > 1500:
+                remain = max(0, 1500 - total)
+                if remain > 20:
+                    parts.append(piece[:remain])
+                break
+            parts.append(piece)
+            total += len(piece) + 1
+        context = "\n".join(parts).strip()
+        if not context:
+            continue
+        groups.append({
+            "ids": [item["id"] for item in ordered],
+            "stamps": [item["at"] for item in ordered],
+            "text": context,
+            "kind": ordered[0]["kind"],
+        })
+    return groups
+
+
+async def _run_theme_backfill(force: bool = False) -> bool:
+    with _THEME_JOB_LOCK:
+        if _THEME_JOB.get("running"):
+            return False
+        _THEME_JOB.update({
+            "running": True,
+            "scheduled": False,
+            "force": bool(force),
+            "total_groups": 0,
+            "done_groups": 0,
+            "failed_groups": 0,
+            "total_prompts": 0,
+            "done_prompts": 0,
+            "started_at": time.time(),
+            "updated_at": time.time(),
+            "error": "",
+        })
+    try:
+        # 反向提示词是“不要出现什么”，不承载画面主题；直接归为「通用」，不占用本地模型。
+        with closing(_connect()) as conn:
+            neg_where = "COALESCE(kind, 'positive') = 'negative'"
+            if not force:
+                neg_where += " AND themed_at <= 0"
+            conn.execute(
+                f"UPDATE prompts SET themes=?, themed_at=? WHERE {neg_where}",
+                ('["通用"]', time.time()),
+            )
+            conn.commit()
+        groups = _theme_groups(force=force)
+        total_prompts = sum(len(group["ids"]) for group in groups)
+        _theme_job_update(total_groups=len(groups), total_prompts=total_prompts)
+        if not groups:
+            _theme_job_update(running=False)
+            return True
+        LOGGER.info(
+            "workbench: 开始提示词主题分类 groups=%s prompts=%s force=%s",
+            len(groups), total_prompts, force,
+        )
+        index = 0
+        done_groups = 0
+        failed_groups = 0
+        done_prompts = 0
+        while index < len(groups):
+            batch: list[dict] = []
+            char_count = 0
+            while index < len(groups) and len(batch) < _THEME_BATCH_MAX_GROUPS:
+                group = groups[index]
+                if batch and char_count + len(group["text"]) > _THEME_BATCH_MAX_CHARS:
+                    break
+                batch.append(group)
+                char_count += len(group["text"]) + 20
+                index += 1
+            payload = [(str(i + 1), group["text"]) for i, group in enumerate(batch)]
+            mapping: dict[str, list[str]] | None = None
+            last_error = ""
+            for attempt in range(2):
+                try:
+                    mapping = await _ollama_theme_classify(payload)
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_error = str(exc)
+                    if attempt == 0:
+                        await asyncio.sleep(1.5)
+            if mapping is None:
+                failed_groups += len(batch)
+                done_groups += len(batch)
+                done_prompts += sum(len(group["ids"]) for group in batch)
+                _theme_job_update(
+                    done_groups=done_groups,
+                    failed_groups=failed_groups,
+                    done_prompts=done_prompts,
+                    error=last_error[:200],
+                )
+                LOGGER.warning("workbench: 主题分类批次失败：%s", last_error)
+                continue
+            now = time.time()
+            updates: list[tuple[str, float, str, float]] = []
+            batch_done_prompts = 0
+            for i, group in enumerate(batch):
+                themes = mapping.get(str(i + 1))
+                if not themes:
+                    # 模型已经正常返回但漏了该条：标成通用并落 themed_at，避免无限重试。
+                    themes = ["通用"]
+                    failed_groups += 1
+                payload = json.dumps(themes, ensure_ascii=False)
+                stamps = group.get("stamps") or []
+                for pid, stamp in zip(group["ids"], stamps):
+                    updates.append((payload, now, pid, stamp))
+                batch_done_prompts += len(group["ids"])
+            with closing(_connect()) as conn:
+                conn.executemany(
+                    "UPDATE prompts SET themes=?, themed_at=?"
+                    " WHERE id=? AND COALESCE(updated_at, created_at)=?"
+                    " AND COALESCE(kind, 'positive') != 'negative'",
+                    updates,
+                )
+                conn.commit()
+            done_groups += len(batch)
+            done_prompts += batch_done_prompts
+            _theme_job_update(
+                done_groups=done_groups,
+                failed_groups=failed_groups,
+                done_prompts=done_prompts,
+                error=last_error[:200],
+            )
+            if done_groups == len(batch) or done_groups % 12 == 0:
+                LOGGER.info(
+                    "workbench: 提示词主题分类进度 %s/%s 组，%s/%s 条",
+                    done_groups, len(groups), done_prompts, total_prompts,
+                )
+        _theme_job_update(
+            running=False,
+            done_groups=done_groups,
+            failed_groups=failed_groups,
+            done_prompts=done_prompts,
+            error="",
+        )
+        LOGGER.info(
+            "workbench: 提示词主题分类完成 groups=%s/%s failed=%s prompts=%s/%s",
+            done_groups, len(groups), failed_groups, done_prompts, total_prompts,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        _theme_job_update(running=False, error=str(exc)[:200])
+        LOGGER.warning("workbench: 提示词主题分类任务异常：%s", exc, exc_info=True)
+        return False
+
+
+def _pending_theme_count() -> int:
+    with closing(_connect()) as conn:
+        return int(
+            conn.execute("SELECT COUNT(*) AS n FROM prompts WHERE themed_at <= 0").fetchone()["n"]
+        )
+
+
+def _schedule_theme_backfill_startup() -> None:
+    try:
+        pending = _pending_theme_count()
+        if pending <= 0:
+            return
+        loop = getattr(PromptServer.instance, "loop", None)
+        if loop is None or loop.is_closed():
+            return
+
+        async def kick() -> None:
+            await asyncio.sleep(5.0)
+            # 如果已有任务在跑（比如恢复备份时后台正在分类），等它结束后再补新增的待分类项。
+            while True:
+                snapshot = _theme_job_snapshot()
+                if snapshot.get("running") or snapshot.get("scheduled"):
+                    await asyncio.sleep(2.0)
+                    continue
+                break
+            for _ in range(3):
+                try:
+                    if _pending_theme_count() <= 0:
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+                started = await _run_theme_backfill(force=False)
+                if not started:
+                    return
+                snapshot = _theme_job_snapshot()
+                if int(snapshot.get("failed_groups") or 0) > 0:
+                    return
+                try:
+                    if _pending_theme_count() <= 0:
+                        return
+                except Exception:  # noqa: BLE001
+                    return
+                await asyncio.sleep(1.0)
+
+        asyncio.run_coroutine_threadsafe(kick(), loop)
+        LOGGER.info("workbench: 已安排后台提示词主题分类 pending=%s", pending)
+    except Exception:  # noqa: BLE001 - 后台任务失败不影响主服务
+        LOGGER.debug("workbench: schedule theme backfill failed", exc_info=True)
+
+
+_PACK_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_PACK_MAX_ITEMS = 20
+_PACK_MAX_TEXT = 2000
+_PACK_MAX_SUPPLEMENTS = 10
+
+
+def _normalize_pack_slots(raw: Any) -> dict[str, list[dict]]:
+    slots: dict[str, list[dict]] = {}
+    if not isinstance(raw, dict):
+        return slots
+    for category, items in raw.items():
+        category_key = str(category or "").strip().lower()
+        if category_key not in PROMPT_CATEGORY_KEYS or not isinstance(items, list):
+            continue
+        cleaned: list[dict] = []
+        seen: set[str] = set()
+        for item in items[:_PACK_MAX_ITEMS]:
+            if isinstance(item, str):
+                text = item.strip()
+                source_id = ""
+            elif isinstance(item, dict):
+                text = str(item.get("text") or "").strip()
+                source_id = str(item.get("id") or "").strip()[:64]
+            else:
+                continue
+            text = re.sub(r"\s+", " ", text).strip()[:_PACK_MAX_TEXT]
+            if not text:
+                continue
+            key = _prompt_dedupe_key(text)
+            if key and key in seen:
+                continue
+            if key:
+                seen.add(key)
+            entry: dict[str, Any] = {"text": text}
+            if source_id and _PACK_ID_RE.fullmatch(source_id):
+                entry["id"] = source_id
+            cleaned.append(entry)
+        if cleaned:
+            slots[category_key] = cleaned
+    return slots
+
+
+def _normalize_pack_supplements(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in raw[:_PACK_MAX_SUPPLEMENTS]:
+        text = re.sub(r"\s+", " ", str(item or "").strip())[:_PACK_MAX_TEXT]
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def _pack_from_text(text: str) -> tuple[dict[str, list[dict]], list[str]]:
+    raw = str(text or "").strip()[:16000]
+    if not raw:
+        return {}, []
+    label_to_category = {label: key for key, label in PROMPT_CATEGORIES}
+    labels_pattern = "|".join(re.escape(label) for _key, label in PROMPT_CATEGORIES)
+    matches = list(re.finditer(r"【\s*(" + labels_pattern + r"|补充)\s*】", raw))
+    if matches:
+        slots: dict[str, list[dict]] = {}
+        supplements: list[str] = []
+
+        def add_supplement(line: str) -> None:
+            cleaned = line.strip()
+            if cleaned:
+                supplements.append(cleaned[:_PACK_MAX_TEXT])
+
+        prefix = raw[:matches[0].start()].strip()
+        if prefix:
+            prefix_parts = _split_positive_prompt(prefix[:8000])
+            if prefix_parts:
+                for category, fragment in prefix_parts:
+                    cleaned = fragment.strip()
+                    if cleaned:
+                        slots.setdefault(category, []).append({"text": cleaned[:_PACK_MAX_TEXT]})
+            else:
+                for line in prefix.splitlines():
+                    add_supplement(line)
+        for index, match in enumerate(matches):
+            end = matches[index + 1].start() if index + 1 < len(matches) else len(raw)
+            piece = raw[match.end():end].strip()
+            if not piece:
+                continue
+            label = match.group(1)
+            lines = [line.strip() for line in piece.splitlines() if line.strip()]
+            if not lines:
+                continue
+            if label == "补充":
+                for line in lines:
+                    add_supplement(line)
+                continue
+            category = label_to_category[label]
+            is_last = index == len(matches) - 1
+            if not is_last:
+                slots.setdefault(category, []).append({"text": " ".join(lines)[:_PACK_MAX_TEXT]})
+            else:
+                # 抽卡输出在最后一个分类块之后会追加固定补充词（无标记换行）。
+                slots.setdefault(category, []).append({"text": lines[0][:_PACK_MAX_TEXT]})
+                for extra in lines[1:]:
+                    add_supplement(extra)
+        if slots or supplements:
+            return _normalize_pack_slots(slots), _normalize_pack_supplements(supplements)
+    parts = _split_positive_prompt(raw[:8000])
+    if parts:
+        slots = {}
+        for category, fragment in parts:
+            text = fragment.strip()
+            if text:
+                slots.setdefault(category, []).append({"text": text[:_PACK_MAX_TEXT]})
+        return _normalize_pack_slots(slots), []
+    return {}, _normalize_pack_supplements([raw])
+
+
+def _pack_store_json(slots: dict[str, list[dict]], supplements: list[str]) -> str:
+    return json.dumps(
+        {"schema": 1, "slots": slots, "supplements": supplements},
+        ensure_ascii=False,
+    )
+
+
+def _pack_load(row: Any) -> tuple[dict[str, list[dict]], list[str]]:
+    raw = row["slots_json"] if isinstance(row, sqlite3.Row) else row
+    try:
+        data = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}, []
+    if not isinstance(data, dict):
+        return {}, []
+    slots = _normalize_pack_slots(data.get("slots"))
+    supplements = _normalize_pack_supplements(data.get("supplements"))
+    return slots, supplements
+
+
+def _pack_public(row: Any, viewer_owner: str | None = None) -> dict:
+    slots, supplements = _pack_load(row)
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "description": row["description"] or "",
+        "template": row["template"],
+        "owner": _public_prompt_owner(row["owner"]),
+        "shared": bool(row["shared"]),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "slots": [
+            {"category": key, "label": label, "items": slots[key]}
+            for key, label in PROMPT_CATEGORIES
+            if key in slots
+        ],
+        "supplements": supplements,
+        "can_manage": viewer_owner is None or str(row["owner"] or "") == viewer_owner,
+    }
+
+
+def _pack_visible(row: sqlite3.Row | None, viewer_owner: str | None) -> bool:
+    if row is None or bool(row["disabled"]):
+        return False
+    if viewer_owner is None:
+        return True
+    return bool(row["shared"]) or str(row["owner"] or "") == viewer_owner
+
+
+def _get_prompt_pack(pid: str) -> sqlite3.Row | None:
+    with closing(_connect()) as conn:
+        return conn.execute("SELECT * FROM prompt_packs WHERE id=?", (pid,)).fetchone()
+
+
+def _list_prompt_packs(viewer_owner: str | None = None, template: str | None = None) -> list[sqlite3.Row]:
+    where = ["disabled=0"]
+    params: list[Any] = []
+    if viewer_owner is not None:
+        where.append("(shared=1 OR owner=?)")
+        params.append(viewer_owner)
+    if template:
+        where.append("(template=? OR template IS NULL OR template='')")
+        params.append(template)
+    sql = "SELECT * FROM prompt_packs WHERE " + " AND ".join(where) + " ORDER BY updated_at DESC, created_at DESC"
+    with closing(_connect()) as conn:
+        return conn.execute(sql, tuple(params)).fetchall()
+
+
+def _check_pack_template(access: dict, template: str) -> bool:
+    if not template:
+        return True
+    if template in ("小黑盒", "图片反推"):
+        return True
+    if access["templates"] is not None:
+        allowed_names = {
+            item["name"] for item in _list_templates() if item["id"] in access["templates"]
+        }
+        return template in allowed_names
+    return True
 
 
 _PROMPT_DEDUPE_RE = re.compile(
@@ -2070,10 +2823,11 @@ def _save_prompt(
         "saved": len(inserted),
         "skipped": skipped,
         "duplicate": not inserted and skipped > 0,
+        "inserted_ids": inserted,
     }
 
 
-def _update_prompt(pid: str, fields: dict) -> dict | None:
+def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -> dict | None:
     """只改白名单里的字段；正向修改正文/类型时自动重新拆分分类片段。
 
     查重与写入在同一个 BEGIN IMMEDIATE 事务内完成，避免并发/查重后写入竞态。
@@ -2146,7 +2900,8 @@ def _update_prompt(pid: str, fields: dict) -> dict | None:
                 first_category, first_text = fragments[0]
                 conn.execute(
                     "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?,"
-                    " category=?, parent_id=NULL, dedupe_key=?, dedupe_scope=? WHERE id=?",
+                    " category=?, parent_id=NULL, dedupe_key=?, dedupe_scope=?,"
+                    " themes='[]', themed_at=0 WHERE id=?",
                     (
                         first_text[:8000],
                         _fragment_label(label, first_category),
@@ -2158,13 +2913,17 @@ def _update_prompt(pid: str, fields: dict) -> dict | None:
                         pid,
                     ),
                 )
+                if theme_ids is not None:
+                    theme_ids.append(pid)
                 for index, (category, fragment) in enumerate(fragments[1:], start=1):
+                    new_pid = uuid.uuid4().hex[:12]
                     conn.execute(
                         "INSERT INTO prompts(id, text, label, kind, template, owner, shared,"
-                        " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
-                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope,"
+                        " themes, themed_at)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
-                            uuid.uuid4().hex[:12],
+                            new_pid,
                             fragment[:8000],
                             _fragment_label(label, category),
                             "positive",
@@ -2177,8 +2936,12 @@ def _update_prompt(pid: str, fields: dict) -> dict | None:
                             None,
                             _prompt_dedupe_key(fragment) or None,
                             scope,
+                            "[]",
+                            0,
                         ),
                     )
+                    if theme_ids is not None:
+                        theme_ids.append(new_pid)
                 conn.commit()
             else:
                 sets: list[str] = []
@@ -2202,6 +2965,11 @@ def _update_prompt(pid: str, fields: dict) -> dict | None:
                     params.append(_prompt_dedupe_key(new_text) or None)
                     sets.append("dedupe_scope=?")
                     params.append(scope)
+                if text_or_kind_changed:
+                    sets.append("themes='[]'")
+                    sets.append("themed_at=0")
+                    if theme_ids is not None:
+                        theme_ids.append(pid)
                 if sets:
                     sets.append("updated_at=?")
                     params.append(now)
@@ -2251,13 +3019,16 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
         scope = _prompt_dedupe_scope(row["owner"], bool(row["shared"]))
         first_category, first_text = parts[0]
         first_label = _fragment_label(row["label"], first_category)
+        has_extra = len(parts) > 1
         if (
-            first_category != category
+            has_extra
+            or first_category != category
             or first_text != text
             or first_label != str(row["label"] or "")
         ):
             conn.execute(
-                "UPDATE prompts SET text=?, label=?, category=?, dedupe_key=?, dedupe_scope=? WHERE id=?",
+                "UPDATE prompts SET text=?, label=?, category=?, dedupe_key=?, dedupe_scope=?,"
+                " themes='[]', themed_at=0 WHERE id=?",
                 (
                     first_text[:8000],
                     first_label[:60],
@@ -3144,6 +3915,10 @@ async def api_prompts(request: web.Request) -> web.Response:
         "prompts": prompts,
         "admin": access["admin"],
         "categories": [{"key": key, "label": label} for key, label in PROMPT_CATEGORIES],
+        "themes": [
+            {"key": key, "label": label, "description": desc}
+            for key, label, desc in PROMPT_THEMES
+        ],
     })
 
 
@@ -3205,6 +3980,19 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         category_fragments=category_fragments if request_kind == "positive" and category_fragments else None,
     )
     pid = str(result.get("id") or "")
+    inserted_ids = list(result.get("inserted_ids") or [])
+    theme_task = None
+    if inserted_ids:
+        if request_kind == "negative":
+            _mark_prompts_generic(inserted_ids)
+        else:
+            if category_fragments:
+                context_text = "；".join(fragment for _category, fragment in category_fragments)
+            else:
+                context_text = text
+            theme_task = _spawn_theme_classification(inserted_ids, context_text)
+    if theme_task is not None:
+        await _wait_theme_task(theme_task, _THEME_SAVE_WAIT)
     return web.json_response({
         "ok": True,
         "id": pid,
@@ -3257,8 +4045,11 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         if shared and not access["admin"]:
             return _json_error("只有管理员能共享提示词", 403)
         fields["shared"] = 1 if shared else 0
+    theme_ids: list[str] = []
+    old_text = str(row["text"] or "")
+    old_kind = _prompt_kind(row["kind"])
     try:
-        updated = _update_prompt(pid, fields)
+        updated = _update_prompt(pid, fields, theme_ids=theme_ids)
     except PromptDuplicateError as exc:
         return web.json_response({
             "ok": False,
@@ -3270,6 +4061,19 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         if "text" in fields or "kind" in fields:
             return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
         return _json_error("提示词不存在", 404)
+    if theme_ids:
+        if _prompt_kind(fields.get("kind", old_kind)) == "negative":
+            _mark_prompts_generic(theme_ids)
+            updated = _get_prompt(pid) or updated
+        else:
+            updated_text = str(fields.get("text") or old_text)
+            updated_text = "；".join(
+                fragment for _category, fragment in _split_positive_prompt(updated_text)
+            ) or updated_text
+            theme_task = _spawn_theme_classification(theme_ids, updated_text)
+            if theme_task is not None:
+                await _wait_theme_task(theme_task, _THEME_SAVE_WAIT)
+            updated = _get_prompt(pid) or updated
     return web.json_response({"ok": True, "prompt": updated})
 
 @routes.delete("/workbench/api/prompts/{pid}")
@@ -3392,6 +4196,250 @@ async def api_prompt_bulk(request: web.Request) -> web.Response:
         "updated": updated,
         "skipped": skipped,
     })
+
+
+# --------------------------------------------------------------------------
+# 提示词主题搭配包（方案 C）与主题分类状态
+# --------------------------------------------------------------------------
+
+@routes.get("/workbench/api/prompt-packs")
+async def api_prompt_packs(request: web.Request) -> web.Response:
+    access = _request_access(request)
+    viewer_owner = None if access["admin"] else _request_owner(request)
+    template = str(request.rel_url.query.get("template") or "").strip()[:80] or None
+    rows = _list_prompt_packs(viewer_owner, template)
+    return web.json_response({
+        "ok": True,
+        "packs": [_pack_public(row, viewer_owner) for row in rows],
+        "themes": [label for _key, label, _desc in PROMPT_THEMES],
+    })
+
+
+@routes.post("/workbench/api/prompt-packs")
+async def api_prompt_pack_create(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    access = _request_access(request)
+    name = str(data.get("name") or "").strip()[:60]
+    if not name:
+        return _json_error("搭配包名称不能为空")
+    description = str(data.get("description") or "").strip()[:300]
+    template = str(data.get("template") or "").strip()[:80] or None
+    if not _check_pack_template(access, template or ""):
+        return _json_error("没有这个工作流的权限", 403)
+    shared = _as_flag(data.get("shared", False)) if access["admin"] else False
+    if "slots" in data or "supplements" in data:
+        slots = _normalize_pack_slots(data.get("slots"))
+        supplements = _normalize_pack_supplements(data.get("supplements"))
+    else:
+        raw_text = str(data.get("positive_text") or data.get("text") or "").strip()
+        if not raw_text:
+            return _json_error("缺少搭配包提示词内容")
+        slots, supplements = _pack_from_text(raw_text)
+    if not slots and not supplements:
+        return _json_error("搭配包至少需要一条正向提示词片段")
+    request_owner = _request_owner(request)
+    owner = request_owner or None
+    pack_id = uuid.uuid4().hex[:12]
+    now = time.time()
+    with closing(_connect()) as conn:
+        conn.execute(
+            "INSERT INTO prompt_packs(id,name,description,template,owner,shared,disabled,slots_json,created_at,updated_at)"
+            " VALUES(?,?,?,?,?,?,0,?,?,?)",
+            (
+                pack_id, name, description, template, owner, 1 if shared else 0,
+                _pack_store_json(slots, supplements), now, now,
+            ),
+        )
+        conn.commit()
+    row = _get_prompt_pack(pack_id)
+    viewer_owner = None if access["admin"] else _request_owner(request)
+    return web.json_response({"ok": True, "pack": _pack_public(row, viewer_owner)}, status=201)
+
+
+@routes.patch("/workbench/api/prompt-packs/{pack_id}")
+async def api_prompt_pack_update(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    access = _request_access(request)
+    pack_id = request.match_info["pack_id"]
+    row = _get_prompt_pack(pack_id)
+    viewer_owner = None if access["admin"] else _request_owner(request)
+    if row is None or not _pack_visible(row, viewer_owner):
+        return _json_error("搭配包不存在", 404)
+    if viewer_owner is not None and str(row["owner"] or "") != viewer_owner:
+        return _json_error("只能修改自己的搭配包", 403)
+    slots, supplements = _pack_load(row)
+    name = row["name"]
+    description = row["description"] or ""
+    template = row["template"]
+    shared = bool(row["shared"])
+    if "name" in data:
+        name = str(data.get("name") or "").strip()[:60]
+    if "description" in data:
+        description = str(data.get("description") or "").strip()[:300]
+    if "template" in data:
+        template = str(data.get("template") or "").strip()[:80] or None
+    if "shared" in data:
+        if not access["admin"]:
+            return _json_error("只有管理员能共享搭配包", 403)
+        shared = _as_flag(data.get("shared"))
+    if "positive_text" in data or "text" in data:
+        slots, supplements = _pack_from_text(str(data.get("positive_text") or data.get("text") or ""))
+    else:
+        if "slots" in data:
+            slots = _normalize_pack_slots(data.get("slots"))
+        if "supplements" in data:
+            supplements = _normalize_pack_supplements(data.get("supplements"))
+    if not name:
+        return _json_error("搭配包名称不能为空")
+    if not _check_pack_template(access, template or ""):
+        return _json_error("没有这个工作流的权限", 403)
+    if not slots and not supplements:
+        return _json_error("搭配包至少需要一条正向提示词片段")
+    with closing(_connect()) as conn:
+        conn.execute(
+            "UPDATE prompt_packs SET name=?, description=?, template=?, shared=?, slots_json=?, updated_at=? WHERE id=?",
+            (
+                name, description, template, 1 if shared else 0,
+                _pack_store_json(slots, supplements), time.time(), pack_id,
+            ),
+        )
+        conn.commit()
+    return web.json_response({"ok": True, "pack": _pack_public(_get_prompt_pack(pack_id), viewer_owner)})
+
+
+@routes.delete("/workbench/api/prompt-packs/{pack_id}")
+async def api_prompt_pack_delete(request: web.Request) -> web.Response:
+    access = _request_access(request)
+    pack_id = request.match_info["pack_id"]
+    row = _get_prompt_pack(pack_id)
+    viewer_owner = None if access["admin"] else _request_owner(request)
+    if row is None or not _pack_visible(row, viewer_owner):
+        return _json_error("搭配包不存在", 404)
+    if viewer_owner is not None and str(row["owner"] or "") != viewer_owner:
+        return _json_error("只能删除自己的搭配包", 403)
+    with closing(_connect()) as conn:
+        conn.execute("DELETE FROM prompt_packs WHERE id=?", (pack_id,))
+        conn.commit()
+    return web.json_response({"ok": True})
+
+
+@routes.post("/workbench/api/prompt-packs/draw")
+async def api_prompt_pack_draw(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        data = {}
+    access = _request_access(request)
+    viewer_owner = None if access["admin"] else _request_owner(request)
+    template_name = str(data.get("template") or "").strip()[:80]
+    template_id = str(data.get("template_id") or "").strip()
+    if not template_name and template_id:
+        trow = _get_template(template_id)
+        if trow is not None:
+            template_name = str(trow["name"] or "")
+    pack_id = str(data.get("pack_id") or "").strip()
+    if pack_id:
+        row = _get_prompt_pack(pack_id)
+        if row is None:
+            return _json_error("搭配包不存在", 404)
+        if not _pack_visible(row, viewer_owner):
+            return _json_error("没有访问这个搭配包的权限", 403)
+    else:
+        rows = _list_prompt_packs(viewer_owner, template_name or None)
+        if template_name:
+            exact = [row for row in rows if str(row["template"] or "") == template_name]
+            if exact:
+                rows = exact
+        if not rows:
+            return _json_error("还没有可用的搭配包，请先把当前提示词保存为搭配", 409, "no_prompt_packs")
+        row = random.choice(rows)
+    slots, supplements = _pack_load(row)
+    raw_exclude = data.get("exclude")
+    exclude = {
+        str(item).strip()[:2000]
+        for item in (raw_exclude if isinstance(raw_exclude, list) else [])[:20]
+        if str(item or "").strip()
+    }
+    picked_items: list[dict] = []
+    for key, label in PROMPT_CATEGORIES:
+        choices = slots.get(key) or []
+        if not choices:
+            continue
+        pool = [item for item in choices if item["text"] not in exclude] or choices
+        item = random.choice(pool)
+        picked = {"category": key, "label": label, "text": item["text"]}
+        if item.get("id"):
+            picked["id"] = item["id"]
+        picked_items.append(picked)
+    if not picked_items and not supplements:
+        return _json_error("这个搭配包还没有内容", 409)
+    lines = [f"【{item['label']}】{item['text']}" for item in picked_items]
+    lines.extend(supplements)
+    return web.json_response({
+        "ok": True,
+        "pack": _pack_public(row, viewer_owner),
+        "items": picked_items,
+        "supplements": supplements,
+        "positive": "\n".join(lines),
+    })
+
+
+@routes.get("/workbench/api/prompts/themes/status")
+async def api_prompt_themes_status(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    with closing(_connect()) as conn:
+        pending = int(
+            conn.execute("SELECT COUNT(*) AS n FROM prompts WHERE themed_at <= 0").fetchone()["n"]
+        )
+        total = int(conn.execute("SELECT COUNT(*) AS n FROM prompts").fetchone()["n"])
+    return web.json_response({
+        "ok": True,
+        "job": _theme_job_snapshot(),
+        "pending": pending,
+        "total": total,
+        "themes": [label for _key, label, _desc in PROMPT_THEMES],
+        "model": _ollama_model(),
+    })
+
+
+@routes.post("/workbench/api/prompts/themes/classify")
+async def api_prompt_themes_classify(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except (json.JSONDecodeError, ValueError, aiohttp.ContentTypeError):
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    force = _as_flag(data.get("force", False))
+    with _THEME_JOB_LOCK:
+        if _THEME_JOB.get("running") or _THEME_JOB.get("scheduled"):
+            return web.json_response({"ok": True, "started": False, "job": dict(_THEME_JOB)})
+        _THEME_JOB["scheduled"] = True
+    try:
+        task = asyncio.create_task(_run_theme_backfill(force=force))
+    except Exception:
+        _theme_job_update(scheduled=False)
+        raise
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return web.json_response({"ok": True, "started": True, "job": _theme_job_snapshot()})
 
 # --------------------------------------------------------------------------
 # 小黑盒帖子提示词导入
@@ -4579,10 +5627,13 @@ def _export_payload() -> dict:
         template_rows = conn.execute("SELECT * FROM templates ORDER BY created_at").fetchall()
         prompt_rows = conn.execute(
             "SELECT id, text, label, kind, template, owner, shared, disabled, created_at,"
-            " updated_at, category, parent_id FROM prompts ORDER BY created_at ASC, id ASC"
+            " updated_at, category, parent_id, themes, themed_at FROM prompts ORDER BY created_at ASC, id ASC"
         ).fetchall()
         favorite_rows = conn.execute(
             "SELECT key, owner, created_at FROM favorites ORDER BY created_at ASC, key ASC"
+        ).fetchall()
+        pack_rows = conn.execute(
+            "SELECT * FROM prompt_packs ORDER BY created_at ASC, id ASC"
         ).fetchall()
     templates = []
     for row in template_rows:
@@ -4618,18 +5669,39 @@ def _export_payload() -> dict:
             "updated_at": row["updated_at"] or row["created_at"],
             "category": str(row["category"] or ""),
             "parent_id": str(row["parent_id"] or ""),
+            "themes": _prompt_themes(row["themes"]),
+            "themed_at": float(row["themed_at"] or 0.0),
         })
     favorites = [
         {"key": str(row["key"] or ""), "owner": row["owner"] if row["owner"] is not None else "", "created_at": row["created_at"]}
         for row in favorite_rows
         if str(row["key"] or "").strip()
     ]
+    packs = []
+    for row in pack_rows:
+        slots, supplements = _pack_load(row)
+        if not slots and not supplements:
+            continue
+        packs.append({
+            "id": row["id"],
+            "name": row["name"],
+            "description": row["description"] or "",
+            "template": row["template"],
+            "owner": row["owner"] if row["owner"] is not None else None,
+            "shared": bool(row["shared"]),
+            "disabled": bool(row["disabled"]),
+            "slots": slots,
+            "supplements": supplements,
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        })
     return {
-        "version": 3,
+        "version": 4,
         "exported_at": time.time(),
         "templates": templates,
         "prompts": prompts,
         "favorites": favorites,
+        "packs": packs,
     }
 
 
@@ -4692,7 +5764,7 @@ async def api_backup_restore(request: web.Request) -> web.Response:
             payload_version = int(raw_version)
         except (TypeError, ValueError):
             return _json_error("备份版本号不合法")
-    for field in ("templates", "prompts", "favorites"):
+    for field in ("templates", "prompts", "favorites", "packs"):
         value = data.get(field)
         if value is not None and not isinstance(value, list):
             return _json_error(f"备份字段 {field} 必须是数组")
@@ -4768,11 +5840,17 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                 scope = _prompt_dedupe_scope(owner_value, shared)
                 prompt_created = _backup_timestamp(prompt.get("created_at"), now)
                 prompt_updated = _backup_timestamp(prompt.get("updated_at"), prompt_created)
+                prompt_themes = _prompt_themes(prompt.get("themes"))
+                prompt_themed_at = (
+                    _backup_timestamp(prompt.get("themed_at"), prompt_updated)
+                    if prompt_themes
+                    else 0.0
+                )
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO prompts"
                     "(id, text, label, kind, template, owner, shared, disabled, created_at,"
-                    " updated_at, category, parent_id, dedupe_key, dedupe_scope)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " updated_at, category, parent_id, dedupe_key, dedupe_scope, themes, themed_at)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         prompt_id_candidate
                         if _TEMPLATE_ID_RE.fullmatch(prompt_id_candidate)
@@ -4790,6 +5868,8 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                         str(prompt.get("parent_id") or "")[:32] or None,
                         dedupe_key,
                         scope,
+                        json.dumps(prompt_themes, ensure_ascii=False),
+                        prompt_themed_at,
                     ),
                 )
                 if cur.rowcount > 0:
@@ -4816,6 +5896,49 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                     "INSERT OR IGNORE INTO favorites(key, created_at, owner) VALUES(?,?,?)",
                     (key, created_at, owner_value),
                 )
+            for pack in data.get("packs") or []:
+                if not isinstance(pack, dict):
+                    skipped += 1
+                    continue
+                pack_name = str(pack.get("name") or "").strip()[:60]
+                pack_id_candidate = str(pack.get("id") or "")
+                pack_id = (
+                    pack_id_candidate
+                    if _PACK_ID_RE.fullmatch(pack_id_candidate)
+                    else uuid.uuid4().hex[:12]
+                )
+                slots = _normalize_pack_slots(pack.get("slots"))
+                supplements = _normalize_pack_supplements(pack.get("supplements"))
+                if not pack_name or (not slots and not supplements):
+                    skipped += 1
+                    continue
+                raw_owner = pack.get("owner")
+                if raw_owner is None or str(raw_owner).strip() in ("", "旧设备"):
+                    pack_owner = None
+                else:
+                    pack_owner = str(raw_owner).strip()[:80]
+                pack_created = _backup_timestamp(pack.get("created_at"), now)
+                pack_updated = _backup_timestamp(pack.get("updated_at"), pack_created)
+                cur = conn.execute(
+                    """INSERT OR IGNORE INTO prompt_packs(id,name,description,template,owner,shared,disabled,slots_json,created_at,updated_at)
+                       VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                    (
+                        pack_id,
+                        pack_name,
+                        str(pack.get("description") or "").strip()[:300],
+                        str(pack.get("template") or "").strip()[:80] or None,
+                        pack_owner,
+                        1 if _as_flag(pack.get("shared", False)) else 0,
+                        1 if _as_flag(pack.get("disabled", False)) else 0,
+                        _pack_store_json(slots, supplements),
+                        pack_created,
+                        pack_updated,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    restored += 1
+                else:
+                    skipped += 1
             conn.commit()
         except Exception:
             conn.rollback()
@@ -4825,6 +5948,7 @@ async def api_backup_restore(request: web.Request) -> web.Response:
     _migrate_prompt_dedupe_keys()
     _dedupe_prompts(None)
     _migrate_prompt_dedupe_keys()
+    _schedule_theme_backfill_startup()
 
     return web.json_response({"ok": True, "restored": restored, "skipped": skipped, "pre_restore": pre_restore})
 
@@ -8233,6 +9357,7 @@ _migrate_prompt_dedupe_keys()
 _blank_all_template_prompts()
 _restore_tailscale_state()
 _start_remote()
+_schedule_theme_backfill_startup()
 
 
 def _bootstrap_ollama_bg() -> None:

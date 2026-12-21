@@ -124,4 +124,28 @@ class AppLogicTest {
             .sortedWith(xhhFeedOrder)
         assertEquals(listOf("c", "d", "b", "a"), sorted.map { it.id })
     }
+
+    @Test
+    fun promptThemes_matchBackendTaxonomy() {
+        assertEquals(15, PromptThemes.labels.size)
+        assertEquals("人像写真", PromptThemes.labels.first())
+        assertEquals("通用", PromptThemes.labels.last())
+        assertEquals(PromptThemes.labels.size, PromptThemes.labels.distinct().size)
+    }
+
+    @Test
+    fun promptPack_slotTexts_mapsCategoryToCandidateTexts() {
+        val pack = PromptPack(
+            id = "p1",
+            name = "室内人像",
+            slots = listOf(
+                PromptPackSlot("scene", "场景环境", listOf(PromptPackItem(text = "室内卧室"), PromptPackItem(text = "窗边"))),
+                PromptPackSlot("pose", "姿势", listOf(PromptPackItem(text = "自然站立"))),
+            ),
+        )
+        assertEquals(
+            mapOf("scene" to listOf("室内卧室", "窗边"), "pose" to listOf("自然站立")),
+            pack.slotTexts(),
+        )
+    }
 }

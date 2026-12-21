@@ -2405,6 +2405,16 @@ function promptKindOf(param) {
   return /反向|negative|反相/.test(text) ? "negative" : "positive";
 }
 
+const PROMPT_THEME_LABELS = [
+  "人像写真", "夏日海边", "冬日雪景", "都市夜景", "街拍日常", "室内居家",
+  "校园青春", "古风国风", "二次元动漫", "赛博科幻", "自然旅拍", "职场商务",
+  "复古胶片", "美食静物", "通用",
+];
+
+function promptThemesOf(prompt) {
+  return Array.isArray(prompt?.themes) ? prompt.themes.filter(Boolean) : [];
+}
+
 async function fetchPrompts(kind) {
   try {
     const query = kind && kind !== "all" ? `?kind=${encodeURIComponent(kind)}` : "";
@@ -2420,6 +2430,7 @@ async function openPromptLibrary(param, textarea) {
 
   const fieldKind = promptKindOf(param);
   let kindFilter = fieldKind;
+  let themeFilter = "all";
 
   const modal = document.createElement("div");
   modal.id = "lib-modal";
@@ -2435,8 +2446,9 @@ async function openPromptLibrary(param, textarea) {
         <button class="lib-seg${fieldKind === "negative" ? " on" : ""}" type="button" data-lib-kind="negative">反向</button>
         <button class="lib-seg" type="button" data-lib-kind="all">全部</button>
       </div>
+      <div class="lib-theme-row" id="lib-theme-row"></div>
       <div class="lib-search-row">
-        <input id="lib-search" type="search" placeholder="搜索名字或内容…" autocomplete="off" />
+        <input id="lib-search" type="search" placeholder="搜索名字、内容或主题…" autocomplete="off" />
       </div>
       <div class="lib-list" id="lib-list"><div class="lib-empty">加载中…</div></div>
       <div class="lib-actions">
@@ -2452,15 +2464,29 @@ async function openPromptLibrary(param, textarea) {
 
   const list = modal.querySelector("#lib-list");
   const searchEl = modal.querySelector("#lib-search");
+  const themeRow = modal.querySelector("#lib-theme-row");
   let cache = [];
+
+  const renderThemeRow = () => {
+    themeRow.innerHTML = [
+      `<button class="lib-theme-chip${themeFilter === "all" ? " on" : ""}" type="button" data-lib-theme="all">全部主题</button>`,
+      ...PROMPT_THEME_LABELS.map((label) =>
+        `<button class="lib-theme-chip${themeFilter === label ? " on" : ""}" type="button" data-lib-theme="${escapeHtml(label)}">${escapeHtml(label)}</button>`,
+      ),
+    ].join("");
+  };
+  renderThemeRow();
 
   const render = () => {
     const query = (searchEl.value || "").trim().toLowerCase();
-    const prompts = query
-      ? cache.filter((item) =>
-          `${item.label || ""} ${item.text || ""}`.toLowerCase().includes(query),
-        )
-      : cache;
+    const prompts = cache.filter((item) => {
+      const themes = promptThemesOf(item);
+      if (themeFilter !== "all" && !themes.includes(themeFilter)) return false;
+      if (!query) return true;
+      return `${item.label || ""} ${item.text || ""} ${item.template || ""} ${themes.join(" ")}`
+        .toLowerCase()
+        .includes(query);
+    });
 
     if (!prompts.length) {
       const placeholder = cache.length
@@ -2485,6 +2511,12 @@ async function openPromptLibrary(param, textarea) {
       html += items.map((prompt) => {
         const kind = prompt.kind === "negative" ? "negative" : "positive";
         const deletable = prompt.can_manage !== false;
+        const themes = promptThemesOf(prompt);
+        const themeHtml = themes.length
+          ? `<div class="lib-themes">${themes.map((theme) => `<span class="lib-theme">${escapeHtml(theme)}</span>`).join("")}</div>`
+          : prompt.themed === false
+            ? '<div class="lib-themes"><span class="lib-theme pending">分类中</span></div>'
+            : "";
         return `
       <div class="lib-item" data-pick="${escapeHtml(prompt.id)}">
         ${deletable ? `<button class="lib-del" data-del="${escapeHtml(prompt.id)}" title="删除">✕</button>` : ""}
@@ -2494,6 +2526,7 @@ async function openPromptLibrary(param, textarea) {
           ${prompt.shared ? '<span class="lib-shared">共享</span>' : ""}
         </div>
         <div class="x">${escapeHtml(prompt.text)}</div>
+        ${themeHtml}
       </div>`;
       }).join("");
     }
@@ -2528,6 +2561,14 @@ async function openPromptLibrary(param, textarea) {
         });
         await reload();
       }
+      return;
+    }
+
+    const themeBtn = event.target.closest("[data-lib-theme]");
+    if (themeBtn) {
+      themeFilter = themeBtn.dataset.libTheme || "all";
+      renderThemeRow();
+      render();
       return;
     }
 
