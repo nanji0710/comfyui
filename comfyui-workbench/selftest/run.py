@@ -153,6 +153,8 @@ def _mock_theme_labels(text: str) -> list[str]:
         return ["人像写真", "室内居家"]
     if "静物" in text or "美食" in text:
         return ["美食静物"]
+    if "古风" in text:
+        return ["古风国风"]
     if "雪" in text:
         return ["冬日雪景"]
     return ["通用"]

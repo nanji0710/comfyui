@@ -286,6 +286,18 @@ data class PromptPack(
         slots.associate { slot -> slot.category to slot.items.map { it.text } }
 }
 
+/** 词库自动主题：直接按已分类的提示词主题抽卡，无需先手动保存搭配包。 */
+data class PromptThemeOption(
+    val label: String,
+    val count: Int = 0,
+    val categories: List<String> = emptyList(),
+)
+
+data class PromptPackCatalog(
+    val packs: List<PromptPack> = emptyList(),
+    val themes: List<PromptThemeOption> = emptyList(),
+)
+
 /** 一次主题抽卡实际抽中的分类片段。 */
 data class PromptDrawnItem(
     val category: String,
@@ -299,6 +311,7 @@ data class PromptDrawResult(
     val items: List<PromptDrawnItem> = emptyList(),
     val supplements: List<String> = emptyList(),
     val positive: String = "",
+    val theme: String = "",
 )
 
 /** Ollama 按九大分类扩写后返回的一条分类提示词。 */
@@ -828,12 +841,23 @@ class WorkbenchApi(private val settings: Settings) {
         Unit
     }
 
-    /** 当前账号可见的主题搭配包；传 template 时返回匹配该工作流 + 通用的包。 */
-    suspend fun promptPacks(template: String? = null): List<PromptPack> = withContext(Dispatchers.IO) {
+    /** 当前账号可见的主题搭配包 + 词库可用主题（传 template 时返回匹配工作流 + 通用的包）。 */
+    suspend fun promptPacks(template: String? = null): PromptPackCatalog = withContext(Dispatchers.IO) {
         val query = if (template.isNullOrBlank()) "" else "?template=${enc(template)}"
         val json = call("/workbench/api/prompt-packs$query")
         val list = json.optJSONArray("packs") ?: JSONArray()
-        (0 until list.length()).map { i -> parsePromptPack(list.getJSONObject(i)) }
+        val packs = (0 until list.length()).map { i -> parsePromptPack(list.getJSONObject(i)) }
+        val themeArr = json.optJSONArray("library_themes") ?: JSONArray()
+        val themes = (0 until themeArr.length()).mapNotNull { i ->
+            val o = themeArr.optJSONObject(i) ?: return@mapNotNull null
+            val label = o.text("label")
+            if (label.isBlank()) return@mapNotNull null
+            val cats = o.optJSONArray("categories")?.let { arr ->
+                (0 until arr.length()).mapNotNull { k -> arr.optString(k).takeIf { it.isNotBlank() } }
+            } ?: emptyList()
+            PromptThemeOption(label = label, count = o.optInt("count", 0), categories = cats)
+        }
+        PromptPackCatalog(packs = packs, themes = themes)
     }
 
     suspend fun createPromptPack(
@@ -889,15 +913,17 @@ class WorkbenchApi(private val settings: Settings) {
         Unit
     }
 
-    /** 从主题搭配包抽卡：不传 packId 时从当前工作流可用搭配包中随机抽一套。 */
+    /** 主题抽卡：传 packId 抽指定搭配包，传 theme 从词库该主题随机抽，都不传时随机选可用搭配/词库主题。 */
     suspend fun drawPromptPack(
         templateName: String? = null,
         templateId: String? = null,
         packId: String? = null,
+        theme: String? = null,
         exclude: List<String> = emptyList(),
     ): PromptDrawResult = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             if (!packId.isNullOrBlank()) put("pack_id", packId)
+            if (!theme.isNullOrBlank()) put("theme", theme)
             if (!templateName.isNullOrBlank()) put("template", templateName)
             if (!templateId.isNullOrBlank()) put("template_id", templateId)
             if (exclude.isNotEmpty()) put("exclude", JSONArray(exclude))
@@ -923,6 +949,7 @@ class WorkbenchApi(private val settings: Settings) {
             items = items,
             supplements = supplements,
             positive = json.text("positive"),
+            theme = json.text("theme"),
         )
     }
 

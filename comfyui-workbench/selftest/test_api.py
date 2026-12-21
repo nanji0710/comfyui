@@ -2065,6 +2065,26 @@ def main():
     status, data = jcall(
         f"{EXT}/workbench/api/prompts",
         "POST",
+        {"text": "古风 测试人物", "label": "共享古风主题", "kind": "positive", "shared": True,
+         "categories": [{"key": "character", "text": "古风 测试人物"}]},
+        headers=fresh_admin_h,
+    )
+    shared_theme_pid = (data.get("prompt") or {}).get("id") or ""
+    shared_theme_prompt = data.get("prompt") or {}
+    deadline = time.time() + 3
+    while time.time() < deadline and "古风国风" not in (shared_theme_prompt.get("themes") or []):
+        time.sleep(0.05)
+        _, listed = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=fresh_admin_h)
+        shared_theme_prompt = next((p for p in listed.get("prompts") or [] if p.get("id") == shared_theme_pid), {})
+    check(
+        "themes: 准备共享可抽主题提示词",
+        bool(shared_theme_pid) and shared_theme_prompt.get("themes") == ["古风国风"],
+        str(shared_theme_prompt)[:200],
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
         {"text": "25岁女性，人像写真，身穿白色衬衫，室内卧室，50mm镜头，柔和自然光，照片级摄影",
          "label": "主题自动分类", "kind": "positive", "shared": False},
         headers=theme_owner_h,
@@ -2229,19 +2249,47 @@ def main():
 
     status, data = jcall(f"{EXT}/workbench/api/prompt-packs", headers=theme_other_h)
     other_pack_ids = [item.get("id") for item in data.get("packs") or []]
+    other_theme_options = {item.get("label"): item for item in data.get("library_themes") or []}
     check(
         "packs: 非共享搭配包对其他账号不可见",
         status == 200 and pack_id not in other_pack_ids,
         f"{status} {other_pack_ids}",
     )
+    check(
+        "themes: 无需保存搭配包即可获取词库可用主题",
+        status == 200 and "古风国风" in other_theme_options
+        and other_theme_options["古风国风"].get("count", 0) >= 1
+        and bool(other_theme_options["古风国风"].get("categories")),
+        str(other_theme_options)[:240],
+    )
     status, data = jcall(
         f"{EXT}/workbench/api/prompt-packs/draw", "POST", {"template_id": "tpl1"}, headers=theme_other_h
     )
     check(
-        "packs: 没有可用搭配包时返回 409 + no_prompt_packs",
-        status == 409 and data.get("code") == "no_prompt_packs",
-        f"{status} {str(data)[:160]}",
+        "themes: 没有搭配包时随机主题可直接从词库主题抽卡",
+        status == 200 and data.get("pack") is None and bool(data.get("theme"))
+        and bool(data.get("positive")),
+        f"{status} {str(data)[:200]}",
     )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw",
+        "POST",
+        {"template_id": "tpl1", "theme": "古风国风"},
+        headers=theme_other_h,
+    )
+    check(
+        "themes: 指定词库主题抽卡只取该主题片段且无需搭配包",
+        status == 200 and data.get("pack") is None and data.get("theme") == "古风国风"
+        and data.get("positive") == "【人物】古风 测试人物",
+        f"{status} {str(data)[:220]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw",
+        "POST",
+        {"template_id": "tpl1", "theme": "不存在的主题"},
+        headers=theme_other_h,
+    )
+    check("themes: 不存在的抽卡主题返回 404", status == 404, f"{status} {str(data)[:120]}")
     status, data = jcall(
         f"{EXT}/workbench/api/prompt-packs/draw", "POST", {"pack_id": pack_id}, headers=theme_other_h
     )
@@ -2419,6 +2467,8 @@ def main():
         jcall(f"{EXT}/workbench/api/prompt-packs/{prefix_pack.get('id')}", "DELETE", headers=theme_owner_h)
     # 清理共享包与测试账户的提示词，后面备份回归会单独重建一份
     jcall(f"{EXT}/workbench/api/prompt-packs/{pack_id}", "DELETE", headers=fresh_admin_h)
+    if shared_theme_pid:
+        jcall(f"{EXT}/workbench/api/prompts/{shared_theme_pid}", "DELETE", headers=fresh_admin_h)
     for kind in ("positive", "negative"):
         _, listed = jcall(f"{EXT}/workbench/api/prompts?kind={kind}", headers=theme_owner_h)
         for row in listed.get("prompts") or []:

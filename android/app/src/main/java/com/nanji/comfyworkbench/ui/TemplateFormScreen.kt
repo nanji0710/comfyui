@@ -80,6 +80,7 @@ import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.ParamSpec
 import com.nanji.comfyworkbench.data.PromptPack
+import com.nanji.comfyworkbench.data.PromptThemeOption
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.RunMonitor
@@ -133,9 +134,10 @@ internal fun TemplateFormScreen(
     var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
-    // 正向抽卡的主题搭配：默认随机主题，选中某个搭配后立即用该主题抽一次。
+    // 正向抽卡：可用自动主题（词库划分）或自己保存的搭配主题；空字符串 = 随机。
     var packs by remember(template.id) { mutableStateOf<List<PromptPack>>(emptyList()) }
-    var selectedPackId by remember(template.id) { mutableStateOf("") }
+    var libraryThemes by remember(template.id) { mutableStateOf<List<PromptThemeOption>>(emptyList()) }
+    var selectedChoice by remember(template.id) { mutableStateOf("") }
     var themeSheetSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var savePackSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var noPacksSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
@@ -227,23 +229,27 @@ internal fun TemplateFormScreen(
     fun loadPacks() {
         scope.launch {
             try {
-                val list = api.promptPacks(template.name)
-                packs = list
-                if (selectedPackId.isNotBlank() && list.none { it.id == selectedPackId }) {
-                    selectedPackId = ""
+                val catalog = api.promptPacks(template.name)
+                packs = catalog.packs
+                libraryThemes = catalog.themes
+                if (selectedChoice.startsWith("pack:") && catalog.packs.none { "pack:${it.id}" == selectedChoice }) {
+                    selectedChoice = ""
+                }
+                if (selectedChoice.startsWith("theme:") && catalog.themes.none { "theme:${it.label}" == selectedChoice }) {
+                    selectedChoice = ""
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
-                // 保留已有搭配缓存；本地列表为空时抽卡会显示读取失败提示，不误报“没有搭配”。
+                // 保留已有缓存；本地列表为空时抽卡会显示读取失败提示，不误报“没有主题”。
             }
         }
     }
 
     LaunchedEffect(template.id) { loadPacks() }
 
-    /** 抽卡：反向随机抽一条反向；正向从选中主题搭配（默认随机主题）里每类抽一条。 */
-    fun drawRandomPrompt(spec: ParamSpec, negative: Boolean, packIdOverride: String? = null) {
+    /** 抽卡：反向随机抽一条反向；正向从选中的词库主题/搭配主题（默认随机）里每类抽一条。 */
+    fun drawRandomPrompt(spec: ParamSpec, negative: Boolean, choiceOverride: String? = null) {
         if (drawingField != null) return
         drawingField = spec.key
         scope.launch {
@@ -251,55 +257,67 @@ internal fun TemplateFormScreen(
                 val current = values[spec.key]?.toString().orEmpty().trim()
                 val last = lastDrawnPrompts[spec.key].orEmpty().trim()
                 if (!negative) {
-                    val fetchedPacks = try {
+                    val chosenChoice = choiceOverride ?: selectedChoice
+                    val fetchedCatalog = try {
                         api.promptPacks(template.name)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        if (packs.isEmpty()) {
+                        if (packs.isEmpty() && libraryThemes.isEmpty()) {
                             Toast.makeText(
                                 context,
-                                "读取搭配主题失败：${e.message ?: "网络错误"}",
+                                "读取抽卡主题失败：${e.message ?: "网络错误"}",
                                 Toast.LENGTH_SHORT,
                             ).show()
                             return@launch
                         }
                         null
                     }
-                    if (fetchedPacks != null) {
-                        packs = fetchedPacks
-                        if (selectedPackId.isNotBlank() && fetchedPacks.none { it.id == selectedPackId }) {
-                            selectedPackId = ""
+                    if (fetchedCatalog != null) {
+                        packs = fetchedCatalog.packs
+                        libraryThemes = fetchedCatalog.themes
+                        if (selectedChoice.startsWith("pack:") && fetchedCatalog.packs.none { "pack:${it.id}" == selectedChoice }) {
+                            selectedChoice = ""
+                        }
+                        if (selectedChoice.startsWith("theme:") && fetchedCatalog.themes.none { "theme:${it.label}" == selectedChoice }) {
+                            selectedChoice = ""
                         }
                     }
-                    val availablePacks = fetchedPacks ?: packs
-                    if (availablePacks.isEmpty()) {
+                    val availablePacks = fetchedCatalog?.packs ?: packs
+                    val availableThemes = fetchedCatalog?.themes ?: libraryThemes
+                    if (availablePacks.isEmpty() && availableThemes.isEmpty()) {
                         noPacksSpec = spec
                         return@launch
                     }
-                    val requestedPackId = (packIdOverride ?: selectedPackId)
-                        .takeIf { pid -> pid.isNotBlank() && availablePacks.any { it.id == pid } }
+                    val requestedPackId = chosenChoice.removePrefix("pack:").takeIf {
+                        chosenChoice.startsWith("pack:") && availablePacks.any { "pack:${it.id}" == chosenChoice }
+                    }
+                    val requestedTheme = chosenChoice.removePrefix("theme:").takeIf {
+                        chosenChoice.startsWith("theme:") && availableThemes.any { "theme:${it.label}" == chosenChoice }
+                    }
                     val exclude = lastDrawnPartTexts[spec.key].orEmpty()
                     val result = try {
                         api.drawPromptPack(
                             templateName = template.name,
                             packId = requestedPackId,
+                            theme = requestedTheme,
                             exclude = exclude,
                         )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: ApiException) {
-                        if (e.code == 404 && requestedPackId != null) {
-                            // 选中的搭配包已被删除：退回随机主题重试一次。
-                            selectedPackId = ""
+                        if (e.code == 404 && (requestedPackId != null || requestedTheme != null)) {
+                            // 选中的搭配包/主题已失效：清掉选择并退回随机主题重试一次。
+                            selectedChoice = ""
                             try {
                                 api.drawPromptPack(
                                     templateName = template.name,
                                     packId = null,
+                                    theme = null,
                                     exclude = exclude,
                                 )
                             } catch (retryError: ApiException) {
-                                if (retryError.errorCode == "no_prompt_packs") {
+                                if (retryError.errorCode == "no_prompt_packs" || retryError.errorCode == "theme_empty") {
                                     noPacksSpec = spec
                                     return@launch
                                 }
@@ -307,6 +325,9 @@ internal fun TemplateFormScreen(
                             }
                         } else if (e.errorCode == "no_prompt_packs") {
                             noPacksSpec = spec
+                            return@launch
+                        } else if (e.errorCode == "theme_empty") {
+                            Toast.makeText(context, "这个主题还没有可用的正向提示词", Toast.LENGTH_SHORT).show()
                             return@launch
                         } else {
                             throw e
@@ -372,15 +393,17 @@ internal fun TemplateFormScreen(
                     template = templateText.trim().ifBlank { null },
                     shared = if (isAdmin) shared else null,
                 )
-                val refreshed = try {
+                val refreshedCatalog = try {
                     api.promptPacks(template.name)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
-                    packs + created
+                    null
                 }
-                packs = refreshed
-                selectedPackId = if (refreshed.any { it.id == created.id }) created.id else ""
+                val refreshedPacks = refreshedCatalog?.packs ?: (packs + created)
+                packs = refreshedPacks
+                libraryThemes = refreshedCatalog?.themes ?: libraryThemes
+                selectedChoice = if (refreshedPacks.any { it.id == created.id }) "pack:${created.id}" else ""
                 savePackSpec = null
                 Toast.makeText(context, "已存为搭配主题「${created.name}」", Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
@@ -868,7 +891,13 @@ internal fun TemplateFormScreen(
                                                 onOpenPicker = { picker = spec },
                                                 onDraw = { drawRandomPrompt(spec, negative = false) },
                                                 drawing = drawingField == spec.key,
-                                                themeLabel = packs.firstOrNull { it.id == selectedPackId }?.name ?: "随机主题",
+                                                themeLabel = when {
+                                                    selectedChoice.startsWith("pack:") ->
+                                                        packs.firstOrNull { "pack:${it.id}" == selectedChoice }?.name ?: "随机主题"
+                                                    selectedChoice.startsWith("theme:") ->
+                                                        selectedChoice.removePrefix("theme:")
+                                                    else -> "随机主题"
+                                                },
                                                 onThemeClick = {
                                                     loadPacks()
                                                     themeSheetSpec = spec
@@ -1202,11 +1231,12 @@ internal fun TemplateFormScreen(
     themeSheetSpec?.let { spec ->
         PromptThemePackSheet(
             packs = packs,
-            selectedPackId = selectedPackId.takeIf { it.isNotBlank() },
-            onSelect = { packId ->
+            themes = libraryThemes,
+            selectedChoice = selectedChoice,
+            onSelect = { choice ->
                 themeSheetSpec = null
-                selectedPackId = packId.orEmpty()
-                drawRandomPrompt(spec, negative = false, packIdOverride = packId)
+                selectedChoice = choice
+                drawRandomPrompt(spec, negative = false, choiceOverride = choice)
             },
             onManage = {
                 themeSheetSpec = null
@@ -1237,9 +1267,9 @@ internal fun TemplateFormScreen(
 
     noPacksSpec?.let { spec ->
         GlassDialog(
-            title = "还没有可用的搭配主题",
-            message = "正向抽卡需要先保存一套搭配：把当前正向提示词存成搭配主题（同一套里每个分类可放多个候选），之后抽卡整套抽取，场景/服装/姿势就不会互相打架。",
-            confirmLabel = "去保存搭配",
+            title = "还没有可用的抽卡主题",
+            message = "词库还没有可抽的正向提示词；可以先往词库存入提示词，或把当前内容存为搭配主题。",
+            confirmLabel = "存为搭配",
             dismissLabel = "稍后",
             onConfirm = {
                 noPacksSpec = null

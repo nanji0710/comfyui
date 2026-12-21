@@ -49,6 +49,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.nanji.comfyworkbench.data.PromptCategories
 import com.nanji.comfyworkbench.data.PromptPack
+import com.nanji.comfyworkbench.data.PromptThemeOption
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -59,8 +60,9 @@ import kotlinx.coroutines.launch
 @Composable
 fun PromptThemePackSheet(
     packs: List<PromptPack>,
-    selectedPackId: String?,
-    onSelect: (String?) -> Unit,
+    themes: List<PromptThemeOption>,
+    selectedChoice: String,
+    onSelect: (String) -> Unit,
     onManage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -82,24 +84,16 @@ fun PromptThemePackSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 20.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        "抽卡主题",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.Ink,
-                    )
-                    Text(
-                        "同一套搭配里每个分类随机抽一条，补充词固定在末尾",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = GlassColors.InkFaint,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+                Text(
+                    "抽卡主题",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = GlassColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
                 NavTextButton(text = "管理搭配", onClick = onManage)
             }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(4.dp))
             LazyColumn(
                 Modifier.fillMaxWidth().heightIn(max = 430.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -108,49 +102,73 @@ fun PromptThemePackSheet(
                 item(key = "random-theme") {
                     ThemePackOptionCard(
                         title = "随机主题",
-                        subtitle = if (packs.isEmpty()) {
-                            "还没有搭配主题，先保存一套再用抽卡"
-                        } else {
-                            "从当前工作流可用的搭配里随机选一套"
-                        },
+                        subtitle = "",
                         summary = null,
                         shared = false,
-                        selected = selectedPackId.isNullOrBlank(),
-                        onClick = { onSelect(null) },
+                        selected = selectedChoice.isBlank(),
+                        onClick = { onSelect("") },
                     )
                 }
-                if (packs.isEmpty()) {
-                    item(key = "packs-empty") {
+                if (themes.isNotEmpty()) {
+                    item(key = "themes-title") {
                         Text(
-                            "还没有搭配主题。先在正向提示词框写好一套搭配，再点「＋存为搭配」；也可以点右上角「管理搭配」新建。",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+                            "词库主题",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.Bold,
                             color = GlassColors.InkFaint,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        )
+                    }
+                    items(themes, key = { "theme-${it.label}" }) { theme ->
+                        val summary = buildString {
+                            append(theme.count).append(" 条")
+                            if (theme.categories.isNotEmpty()) {
+                                append(" · ").append(theme.categories.size).append(" 个分类")
+                            }
+                        }
+                        ThemePackOptionCard(
+                            title = theme.label,
+                            subtitle = "",
+                            summary = summary,
+                            shared = false,
+                            selected = selectedChoice == "theme:${theme.label}",
+                            onClick = { onSelect("theme:${theme.label}") },
                         )
                     }
                 }
-                items(packs, key = { it.id }) { pack ->
-                    val summary = buildString {
-                        pack.slots.take(5).forEachIndexed { index, slot ->
-                            if (index > 0) append(" · ")
-                            append(slot.label).append(" ").append(slot.items.size)
-                        }
-                        if (pack.slots.size > 5) append(" · …")
-                        if (pack.supplements.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append("补充 ").append(pack.supplements.size)
-                        }
+                if (packs.isNotEmpty()) {
+                    item(key = "packs-title") {
+                        Text(
+                            "搭配主题",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = GlassColors.InkFaint,
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+                        )
                     }
-                    ThemePackOptionCard(
-                        title = pack.name,
-                        subtitle = pack.description.ifBlank {
-                            if (pack.slots.isEmpty()) "只有固定补充" else "含 ${pack.slots.size} 个分类 · ${pack.slots.sumOf { it.items.size }} 条候选"
-                        },
-                        summary = summary,
-                        shared = pack.shared,
-                        selected = selectedPackId == pack.id,
-                        onClick = { onSelect(pack.id) },
-                    )
+                    items(packs, key = { it.id }) { pack ->
+                        val summary = buildString {
+                            pack.slots.take(5).forEachIndexed { index, slot ->
+                                if (index > 0) append(" · ")
+                                append(slot.label).append(" ").append(slot.items.size)
+                            }
+                            if (pack.slots.size > 5) append(" · …")
+                            if (pack.supplements.isNotEmpty()) {
+                                if (isNotEmpty()) append(" · ")
+                                append("补充 ").append(pack.supplements.size)
+                            }
+                        }
+                        ThemePackOptionCard(
+                            title = pack.name,
+                            subtitle = pack.description.ifBlank {
+                                if (pack.slots.isEmpty()) "只有固定补充" else "含 ${pack.slots.size} 个分类 · ${pack.slots.sumOf { it.items.size }} 条候选"
+                            },
+                            summary = summary,
+                            shared = pack.shared,
+                            selected = selectedChoice == "pack:${pack.id}",
+                            onClick = { onSelect("pack:${pack.id}") },
+                        )
+                    }
                 }
                 item { Spacer(Modifier.height(16.dp)) }
             }
@@ -250,12 +268,6 @@ fun SavePromptPackDialog(
             fontWeight = FontWeight.SemiBold,
             color = GlassColors.Ink,
         )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "把当前正向提示词保存成一套搭配；同一分类可放多个候选，抽卡时整套随机组合。",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-            color = GlassColors.InkSoft,
-        )
         Spacer(Modifier.height(10.dp))
         GlassTextField(
             value = name,
@@ -275,7 +287,7 @@ fun SavePromptPackDialog(
             )
         } else {
             Text(
-                "将保存当前提示词内容（${text.length} 字，支持【分类】标记）",
+                "当前内容 ${text.length} 字",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 color = GlassColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -445,8 +457,7 @@ fun PromptPackManagerScreen(
     LaunchedEffect(reload) {
         loading = true
         try {
-            val fetched = api.promptPacks()
-            list = fetched
+            list = api.promptPacks().packs
             error = null
             onChanged()
         } catch (e: CancellationException) {
@@ -471,14 +482,6 @@ fun PromptPackManagerScreen(
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item(key = "pack-manager-hint") {
-                Text(
-                    "搭配主题保存一整套协调的候选片段；正向抽卡时每个分类随机抽一条，补充词固定在末尾。管理员可共享给所有账号复用。",
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = GlassColors.InkSoft,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
-            }
             if (loading) {
                 item(key = "pack-manager-loading") {
                     Row(
@@ -808,12 +811,6 @@ private fun PromptPackEditDialog(
             fontWeight = FontWeight.SemiBold,
             color = GlassColors.InkSoft,
             modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        Text(
-            "每个分类可放多条候选；抽卡时每个非空分类随机出一条。",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = GlassColors.InkFaint,
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
         )
         PromptCategories.positive.forEach { (key, label) ->
             val items = slots[key].orEmpty()
