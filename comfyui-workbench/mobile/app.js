@@ -26,6 +26,7 @@ const state = {
   admin: false,
   limit: null,
   values: {},
+  randomSeeds: {},
   pollTimer: null,
   tab: "templates",
   batch: 1,
@@ -34,6 +35,11 @@ const state = {
   activeRunId: null,
   queueRuns: [],
 };
+
+let passwordChangeRequired = false;
+let passwordGateBusy = false;
+let viewGeneration = 0;
+let pollSerial = 0;
 
 const PARAM_ORDER = { text: 0, image: 1 };
 
@@ -90,6 +96,33 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+function apiError(response, data) {
+  const error = new Error((data && data.error) || `HTTP ${response.status}`);
+  error.status = response ? response.status : 0;
+  error.code = (data && data.code) || "";
+  error.data = data || {};
+  return error;
+}
+
+function redirectToLoginOnce() {
+  if (!navigator.onLine || window.__wbKicked) return;
+  window.__wbKicked = true;
+  location.href = "/workbench/";
+}
+
+function notePasswordGate(response, data) {
+  if (
+    (data && data.password_change_required === true) ||
+    (data && data.code === "password_change_required") ||
+    (response && response.status === 403 && data && data.error === "请先设置新密码")
+  ) {
+    passwordChangeRequired = true;
+    showPasswordGate();
+    return true;
+  }
+  return false;
+}
+
 async function request(path, options) {
   const response = await fetch(path, options);
   let data = {};
@@ -98,13 +131,228 @@ async function request(path, options) {
   } catch {
     data = {};
   }
+  if (response.status === 401) redirectToLoginOnce();
+  notePasswordGate(response, data);
   if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${response.status}`);
+    throw apiError(response, data);
   }
   return data;
 }
 
+function stopLimitPoll() {
+  if (limitTimer) {
+    clearInterval(limitTimer);
+    limitTimer = null;
+  }
+}
+
+function stopPerfPoll() {
+  if (perfTimer) {
+    clearInterval(perfTimer);
+    perfTimer = null;
+  }
+}
+
+function stopAllAppPolling() {
+  clearPoll();
+  stopQueuePoll();
+  stopLimitPoll();
+  stopPerfPoll();
+}
+
+function ensurePasswordGate() {
+  let gate = document.getElementById("pw-gate");
+  if (gate) return gate;
+  gate = document.createElement("div");
+  gate.id = "pw-gate";
+  gate.className = "pw-gate";
+  gate.hidden = true;
+  gate.setAttribute("role", "dialog");
+  gate.setAttribute("aria-modal", "true");
+  gate.setAttribute("aria-labelledby", "pw-title");
+  gate.innerHTML = `
+    <div class="pw-card">
+      <h2 id="pw-title">设置新密码</h2>
+      <p class="pw-desc">首次登录需要先设置新密码，设置后才能继续使用工作台。</p>
+      <label class="pw-field">
+        <span>新密码（至少 4 位）</span>
+        <input id="pw-new" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 4 位" />
+      </label>
+      <label class="pw-field">
+        <span>确认新密码</span>
+        <input id="pw-confirm" type="password" maxlength="64" autocomplete="new-password" placeholder="再输入一次" />
+      </label>
+      <div class="pw-err" id="pw-err" hidden></div>
+      <button class="primary pw-submit" id="pw-submit" type="button">设置新密码</button>
+    </div>`;
+  document.body.appendChild(gate);
+  return gate;
+}
+
+function bindPasswordGate(gate) {
+  if (!gate || gate.dataset.bound === "1") return;
+  gate.dataset.bound = "1";
+  const submit = gate.querySelector("#pw-submit");
+  if (submit) submit.addEventListener("click", submitPasswordGate);
+  for (const id of ["pw-new", "pw-confirm"]) {
+    const input = gate.querySelector(`#${id}`);
+    if (!input) continue;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitPasswordGate();
+      }
+    });
+  }
+}
+
+function showPasswordGate() {
+  passwordChangeRequired = true;
+  stopAllAppPolling();
+  const gate = ensurePasswordGate();
+  if (!gate) return;
+  bindPasswordGate(gate);
+  if (!gate.hidden) return;
+  gate.hidden = false;
+  document.body.classList.add("pw-locked");
+  const err = gate.querySelector("#pw-err");
+  if (err) {
+    err.hidden = true;
+    err.textContent = "";
+  }
+  const newInput = gate.querySelector("#pw-new");
+  const confirmInput = gate.querySelector("#pw-confirm");
+  if (newInput) newInput.value = "";
+  if (confirmInput) confirmInput.value = "";
+  if (newInput) setTimeout(() => newInput.focus(), 0);
+}
+
+async function submitPasswordGate() {
+  if (passwordGateBusy) return;
+  const gate = ensurePasswordGate();
+  const newInput = gate.querySelector("#pw-new");
+  const confirmInput = gate.querySelector("#pw-confirm");
+  const errBox = gate.querySelector("#pw-err");
+  const button = gate.querySelector("#pw-submit");
+  const next = newInput ? newInput.value : "";
+  const again = confirmInput ? confirmInput.value : "";
+  const showError = (message) => {
+    if (!errBox) return;
+    errBox.textContent = message || "";
+    errBox.hidden = !message;
+  };
+  if (next.length < 4) {
+    showError("新密码至少 4 位");
+    if (newInput) newInput.focus();
+    return;
+  }
+  if (next !== again) {
+    showError("两次输入的新密码不一致");
+    if (confirmInput) confirmInput.focus();
+    return;
+  }
+
+  passwordGateBusy = true;
+  const originalText = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "保存中…";
+  }
+  showError("");
+  try {
+    await request("/workbench/api/me/password", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password: next }),
+    });
+    passwordChangeRequired = false;
+    gate.hidden = true;
+    document.body.classList.remove("pw-locked");
+    if (newInput) newInput.value = "";
+    if (confirmInput) confirmInput.value = "";
+    toast("新密码已设置");
+    await reinitializeAfterPasswordChange();
+  } catch (error) {
+    if (error && error.status === 401) {
+      showError("会话已失效，请重新登录");
+      return;
+    }
+    // 可能是另一个标签页已经完成改密：重新确认服务端状态，已完成就关闭弹层并重新初始化。
+    try {
+      const response = await fetch("/workbench/api/me");
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (data.password_change_required !== true) {
+          passwordChangeRequired = false;
+          gate.hidden = true;
+          document.body.classList.remove("pw-locked");
+          if (newInput) newInput.value = "";
+          if (confirmInput) confirmInput.value = "";
+          toast("密码已在其它页面设置");
+          await reinitializeAfterPasswordChange();
+          return;
+        }
+      } else if (response.status === 401) {
+        showError("会话已失效，请重新登录");
+        redirectToLoginOnce();
+        return;
+      }
+    } catch {
+      /* 网络异常按下面的普通错误提示 */
+    }
+    showError(`设置失败：${error.message}`);
+  } finally {
+    passwordGateBusy = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = originalText || "设置新密码";
+    }
+  }
+}
+
+async function reinitializeAfterPasswordChange() {
+  viewGeneration += 1;
+  stopAllAppPolling();
+  state.templates = [];
+  state.template = null;
+  state.admin = false;
+  state.limit = null;
+  state.values = {};
+  state.randomSeeds = {};
+  state.activeRunId = null;
+  state.resultItems = [];
+  state.galleryItems = [];
+  state.queueRuns = [];
+  state.batch = 1;
+  galleryState.runs = [];
+  galleryState.favorites = new Set();
+  galleryState.selected.clear();
+  galleryState.selecting = false;
+  galleryState.template = "";
+  galleryState.filter = "all";
+  favoritesPromise = null;
+  hideAdminFrame();
+  if (adminFrame) {
+    adminFrame.src = "about:blank";
+    adminFrameLoaded = false;
+  }
+  closeViewer();
+  closeCompare();
+  closePromptLibrary();
+  closeReferenceGallery();
+  if (limitBanner) {
+    limitBanner.remove();
+    limitBanner = null;
+  }
+  if (actionbar) actionbar.hidden = true;
+  if (tabbar) tabbar.hidden = false;
+  if (perfChip) perfChip.hidden = true;
+  if (perfPanel) perfPanel.hidden = true;
+  await boot();
+}
+
 function clearPoll() {
+  pollSerial += 1;
   if (state.pollTimer) {
     clearTimeout(state.pollTimer);
     state.pollTimer = null;
@@ -249,10 +497,10 @@ async function loadPerf() {
 }
 
 function startPerfPoll() {
-  if (perfTimer) return;
+  if (perfTimer || passwordChangeRequired) return;
   loadPerf();
   perfTimer = setInterval(() => {
-    if (!document.hidden) loadPerf();
+    if (!document.hidden && !passwordChangeRequired) loadPerf();
   }, 4000);
 }
 
@@ -323,7 +571,12 @@ async function uploadReferenceFile(param, fieldId, file) {
   form.append("type", "input");
   const response = await fetch("/workbench/api/upload", { method: "POST", body: form });
   const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.name) throw new Error(data.error || "上传失败");
+  notePasswordGate(response, data);
+  if (!response.ok || !data.name) {
+    const error = apiError(response, data);
+    if (!data.error) error.message = "上传失败";
+    throw error;
+  }
   state.values[param.key] = data.name;
   if (hint) hint.textContent = data.name;
   const thumb = document.getElementById(`${fieldId}-thumb`);
@@ -405,7 +658,18 @@ async function openReferenceGallery(param, fieldId) {
     pick.classList.add("busy");
     try {
       const response = await fetch(imageUrl(item.image));
-      if (!response.ok) throw new Error(`读取图片失败（HTTP ${response.status}）`);
+      if (!response.ok) {
+        let errorData = {};
+        try {
+          errorData = await response.json();
+        } catch {
+          errorData = {};
+        }
+        notePasswordGate(response, errorData);
+        const error = apiError(response, errorData);
+        if (!errorData.error) error.message = `读取图片失败（HTTP ${response.status}）`;
+        throw error;
+      }
       const blob = await response.blob();
       const filename = item.image.filename || `ref_${Date.now()}.png`;
       const file = new File([blob], filename, { type: blob.type || "image/png" });
@@ -853,6 +1117,8 @@ function updateAdminTab() {
 
 function showAdminTab() {
   if (!state.admin || !adminFrame) return;
+  viewGeneration += 1;
+  clearPoll();
   stopQueuePoll();
   document.body.classList.add("admin-open");
   view.hidden = true;
@@ -965,13 +1231,15 @@ function renderBatchButtons() {
 async function loadLimit() {
   try {
     const data = await request("/workbench/api/me");
+    if (passwordChangeRequired || data.password_change_required === true) return;
     state.limit = data.limit || null;
     if (typeof data.admin === "boolean") {
       state.admin = data.admin;
       updateAdminTab();
     }
-  } catch {
+  } catch (error) {
     /* 已经失效时接口会 403，保留上一次的提示 */
+    if (passwordChangeRequired || (error && error.code === "password_change_required")) return;
   }
   renderLimitBanner();
   renderBatchButtons();
@@ -984,9 +1252,9 @@ async function loadLimit() {
 }
 
 function startLimitPoll() {
-  if (limitTimer) return;
+  if (limitTimer || passwordChangeRequired) return;
   limitTimer = setInterval(() => {
-    if (!document.hidden) loadLimit();
+    if (!document.hidden && !passwordChangeRequired) loadLimit();
   }, 20000);
 }
 
@@ -1007,11 +1275,13 @@ function limitNoteMarkup(limit) {
 }
 
 async function showList() {
+  const generation = ++viewGeneration;
   clearPoll();
   stopQueuePoll();
   hideAdminFrame();
   state.template = null;
   state.values = {};
+  state.randomSeeds = {};
   setTab("templates");
   tabbar.hidden = false;
   document.body.classList.add("has-tabs");
@@ -1022,6 +1292,7 @@ async function showList() {
 
   try {
     const data = await request("/workbench/api/templates");
+    if (generation !== viewGeneration) return;
     state.templates = data.templates;
     state.admin = data.admin === true;
     updateAdminTab();
@@ -1030,9 +1301,9 @@ async function showList() {
         ? `
         <div class="empty">
           <span class="empty-icon">🔒</span>
-          这台设备还没有开通工作流<br />
-          在电脑上打开管理页 →「设备授权」→<br />
-          勾选这台设备能用的工作流
+          这个账号还没有开通工作流<br />
+          在电脑上打开管理页 →「账号」→<br />
+          勾选这个账号能用的工作流
         </div>`
         : `
         <div class="empty">
@@ -1054,6 +1325,7 @@ async function showList() {
         </div>
       </div>`).join("");
   } catch (error) {
+    if (generation !== viewGeneration) return;
     view.innerHTML = isLimited()
       ? `<div class="empty">
           <span class="empty-icon">🔒</span>
@@ -1088,7 +1360,9 @@ const galleryState = {
 };
 
 function imageKey(image) {
-  return `${image.type || "output"}/${image.subfolder || ""}/${image.filename || ""}`;
+  const kind = String(image.type || "output").trim().toLowerCase() || "output";
+  const subfolder = String(image.subfolder || "").replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  return `${kind}/${subfolder}/${image.filename || ""}`;
 }
 
 function galleryCells() {
@@ -1192,7 +1466,9 @@ function renderGallery() {
 async function toggleFavorite(index) {
   const item = state.galleryItems[index];
   if (!item) return;
+  const generation = viewGeneration;
   const on = await toggleFavoriteImage(item.image);
+  if (generation !== viewGeneration) return;
   // 在「收藏」筛选下取消收藏会让格子消失，选中集跟着清空免得错位
   galleryState.selected.clear();
   renderGallery();
@@ -1220,9 +1496,12 @@ async function toggleFavoriteImage(image) {
 let favoritesPromise = null;
 function ensureFavorites() {
   if (!favoritesPromise) {
+    const generation = viewGeneration;
     favoritesPromise = request("/workbench/api/favorites")
       .then((data) => {
-        galleryState.favorites = new Set(data.favorites || []);
+        if (generation === viewGeneration) {
+          galleryState.favorites = new Set(data.favorites || []);
+        }
       })
       .catch(() => {});
   }
@@ -1232,6 +1511,7 @@ function ensureFavorites() {
 async function applySelectionAction(action) {
   const picked = [...galleryState.selected].map((index) => state.galleryItems[index]).filter(Boolean);
   if (!picked.length) return;
+  const generation = viewGeneration;
 
   if (action === "compare") {
     if (picked.length === 2) openCompare(picked[0], picked[1]);
@@ -1246,10 +1526,12 @@ async function applySelectionAction(action) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ items: picked.map((item) => item.image) }),
       });
+      if (generation !== viewGeneration) return;
       galleryState.selected.clear();
       toast(`已删除 ${data.removed} 张`);
-      await reloadGallery();
+      await reloadGallery(generation);
     } catch (error) {
+      if (generation !== viewGeneration) return;
       toast(`删除失败：${error.message}`, true);
     }
     return;
@@ -1263,29 +1545,35 @@ async function applySelectionAction(action) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ ...item.image, on }),
       });
+      if (generation !== viewGeneration) return;
       const key = imageKey(item.image);
       if (on) galleryState.favorites.add(key);
       else galleryState.favorites.delete(key);
     }
+    if (generation !== viewGeneration) return;
     galleryState.selected.clear();
     renderGallery();
     toast(on ? "已收藏" : "已取消收藏");
   } catch (error) {
+    if (generation !== viewGeneration) return;
     toast(`操作失败：${error.message}`, true);
   }
 }
 
-async function reloadGallery() {
+async function reloadGallery(expectedGeneration = viewGeneration) {
+  const generation = expectedGeneration;
   const [data, favData] = await Promise.all([
     request("/workbench/api/gallery?limit=120"),
     request("/workbench/api/favorites").catch(() => ({ favorites: [] })),
   ]);
+  if (generation !== viewGeneration) return;
   galleryState.runs = data.runs || [];
   galleryState.favorites = new Set(favData.favorites || []);
   renderGallery();
 }
 
 async function showGallery() {
+  const generation = ++viewGeneration;
   clearPoll();
   stopQueuePoll();
   hideAdminFrame();
@@ -1300,8 +1588,9 @@ async function showGallery() {
   view.innerHTML = skeletonGridMarkup();
 
   try {
-    await reloadGallery();
+    await reloadGallery(generation);
   } catch (error) {
+    if (generation !== viewGeneration) return;
     view.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
   }
 }
@@ -1351,7 +1640,6 @@ function renderQueue() {
       const bits = [status, queueTimeText(run.created_at)];
       if (run.image_count) bits.push(`${run.image_count} 张`);
       if (run.addr) bits.push(run.addr);
-      if (run.token) bits.push(`令牌 ${run.token}`);
       const error = run.status === "error" && run.error ? `<div class="lock-note">${escapeHtml(run.error)}</div>` : "";
       return `
         <div class="card">
@@ -1368,13 +1656,16 @@ function renderQueue() {
     .join("");
 }
 
-async function reloadQueue() {
+async function reloadQueue(expectedGeneration = viewGeneration) {
+  const generation = expectedGeneration;
   const data = await request("/workbench/api/runs?limit=30");
+  if (generation !== viewGeneration) return;
   state.queueRuns = data.runs || [];
   renderQueue();
 }
 
 async function showQueue() {
+  const generation = ++viewGeneration;
   clearPoll();
   stopQueuePoll();
   hideAdminFrame();
@@ -1387,20 +1678,23 @@ async function showQueue() {
   view.innerHTML = skeletonListMarkup(3);
 
   try {
-    await reloadQueue();
+    await reloadQueue(generation);
   } catch (error) {
+    if (generation !== viewGeneration) return;
     view.innerHTML = `<div class="empty">加载失败：${escapeHtml(error.message)}</div>`;
   }
+  if (generation !== viewGeneration) return;
   // 停在队列页时 4 秒一刷；切走后回调自己退出，不会打空请求
   queueTimer = setInterval(() => {
-    if (document.hidden || state.tab !== "queue") return;
-    reloadQueue().catch(() => {});
+    if (document.hidden || passwordChangeRequired || state.tab !== "queue" || generation !== viewGeneration) return;
+    reloadQueue(generation).catch(() => {});
   }, 4000);
 }
 
 /* ------------------------------------------------------------------ 设置 */
 
 async function showSettings() {
+  const generation = ++viewGeneration;
   clearPoll();
   stopQueuePoll();
   hideAdminFrame();
@@ -1412,16 +1706,37 @@ async function showSettings() {
   titleEl.textContent = "设置";
   view.innerHTML = skeletonListMarkup(2);
 
-  let me = {};
+  let me = null;
+  let loadError = null;
   try {
     me = await request("/workbench/api/me");
   } catch (error) {
-    /* 会话失效（被别处登录顶掉 / 过期 / 被管理员踢）：回登录页，别让页面停在“已连接”的假象 */
-    if (navigator.onLine && !window.__wbKicked) {
-      window.__wbKicked = true
-      location.href = "/workbench"
-      return
+    loadError = error;
+    /* 只有明确 401 才当作会话失效回登录页；网络错误 / 500 等保留页面并提示 */
+    if (error && error.status === 401) {
+      redirectToLoginOnce();
+      return;
     }
+    if (error && error.code === "password_change_required") return;
+  }
+  if (generation !== viewGeneration) return;
+  if (passwordChangeRequired) return;
+  if (!me) {
+    view.innerHTML = `
+      <div class="card">
+        <div class="name">读取账号信息失败</div>
+        <div class="meta">${escapeHtml((loadError && loadError.message) || "请稍后重试")}</div>
+      </div>
+      <div class="card">
+        <div class="card-row">
+          <div class="grow">
+            <div class="name">退出登录</div>
+            <div class="meta">清掉这台设备的登录，服务端会话同时失效</div>
+          </div>
+          <button class="mini-btn" data-logout>退出</button>
+        </div>
+      </div>`;
+    return;
   }
   const account = me.account || null;
   const admin = me.admin === true;
@@ -1512,11 +1827,12 @@ function fieldMarkup(param, index) {
     );
     if (param.random) {
       // 种子锁定后仍然保留「每次随机」，否则每次都是同一张图
+      const randomChecked = state.randomSeeds?.[param.key] !== false;
       return `
         <div class="field${locked ? " locked" : ""}">
           <div class="field-head">
             <label for="${id}">${label}${tag}</label>
-            <label class="inline-check"><input id="${id}-random" type="checkbox" checked /> 每次随机</label>
+            <label class="inline-check"><input id="${id}-random" type="checkbox" ${randomChecked ? "checked" : ""} /> 每次随机</label>
           </div>
           <input id="${id}" type="number" data-key="${escapeHtml(param.key)}"
                  value="${escapeHtml(value)}" min="${min}" max="${max}" step="${step}" disabled />
@@ -1626,10 +1942,30 @@ function presetBarMarkup(templateId) {
 function applyPresetValues(values) {
   const params = orderParams(state.template?.manifest?.params || []);
   params.forEach((param, index) => {
-    if (!values || !(param.key in values)) return;
     if (!canEditParam(param)) return;
     const input = document.getElementById(`param-${index}`);
     if (!input) return;
+    if (param.random && param.type === "number") {
+      const toggle = document.getElementById(`param-${index}-random`);
+      if (!toggle) return;
+      const hasFixed = Boolean(
+        values
+        && Object.prototype.hasOwnProperty.call(values, param.key)
+        && values[param.key] !== null
+        && values[param.key] !== undefined
+        && values[param.key] !== "",
+      );
+      toggle.checked = !hasFixed;
+      state.randomSeeds[param.key] = !hasFixed;
+      if (hasFixed) input.value = values[param.key];
+      else {
+        input.value = param.default ?? "";
+        delete state.values[param.key];
+      }
+      toggle.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    if (!values || !(param.key in values)) return;
     if (param.type === "bool") input.checked = Boolean(values[param.key]);
     else input.value = values[param.key];
     const range = document.getElementById(`param-${index}-range`);
@@ -1644,6 +1980,7 @@ function bindPresetBar(templateId) {
 
   bar.addEventListener("change", (event) => {
     if (event.target.id !== "preset-select") return;
+    if (!event.target.value) return;
     const presets = loadPresets(templateId);
     const preset = presets[Number(event.target.value)];
     if (!preset) return;
@@ -1656,7 +1993,8 @@ function bindPresetBar(templateId) {
     if (!button) return;
     const presets = loadPresets(templateId);
     const select = document.getElementById("preset-select");
-    const index = Number(select?.value);
+    const selectedValue = select?.value ?? "";
+    const index = selectedValue === "" ? NaN : Number(selectedValue);
 
     if (button.dataset.preset === "save") {
       const suggested = Number.isInteger(index) && presets[index] ? presets[index].name : "";
@@ -1697,15 +2035,18 @@ function refreshPresetBar(templateId) {
 }
 
 async function openTemplate(id, preset = null) {
+  const generation = ++viewGeneration;
   clearPoll();
   view.innerHTML = skeletonListMarkup(5);
   try {
     const data = await request(`/workbench/api/templates/${id}`);
+    if (generation !== viewGeneration) return;
     state.template = data.template;
     state.admin = data.template.admin === true;
     state.values = {};
 
     const allParams = data.template.manifest?.params || [];
+    state.randomSeeds = {};
     if (preset && typeof preset === "object") {
       // 被锁住的参数不吃「用这张的参数再生成」，免得看起来能改其实改不了
       const validKeys = new Set(allParams.filter(canEditParam).map((item) => item.key));
@@ -1714,6 +2055,15 @@ async function openTemplate(id, preset = null) {
           state.values[key] = value;
         }
       }
+    }
+    // 显式跟踪每个随机参数的开关：preset/复用里带了具体种子值 = 固定种子，其余按随机。
+    for (const param of allParams) {
+      if (!param.random || param.type !== "number") continue;
+      const raw = state.values[param.key];
+      const hasFixed = Object.prototype.hasOwnProperty.call(state.values, param.key)
+        && raw !== null && raw !== undefined && raw !== "";
+      state.randomSeeds[param.key] = !hasFixed;
+      if (!hasFixed) delete state.values[param.key];
     }
 
     titleEl.textContent = data.template.name;
@@ -1761,6 +2111,7 @@ async function openTemplate(id, preset = null) {
       pollRun(savedRun.runId);
     }
   } catch (error) {
+    if (generation !== viewGeneration) return;
     if (isLimited()) {
       toast("试用已结束，现在只能查看和保存已生成的图片", true);
       await showGallery();
@@ -1779,9 +2130,12 @@ function bindFields(params) {
     const randomToggle = document.getElementById(`${id}-random`);
     if (randomToggle) {
       const locked = !canEditParam(param);
+      randomToggle.checked = state.randomSeeds?.[param.key] !== false;
       const apply = () => {
-        el.disabled = locked || randomToggle.checked;
-        if (randomToggle.checked) {
+        const isRandom = randomToggle.checked;
+        state.randomSeeds[param.key] = isRandom;
+        el.disabled = locked || isRandom;
+        if (isRandom) {
           delete state.values[param.key];
         } else {
           state.values[param.key] = el.value;
@@ -1921,10 +2275,14 @@ function renderRun(run) {
 
 function pollRun(runId) {
   clearPoll();
+  const serial = pollSerial;
+  const generation = viewGeneration;
   state.activeRunId = runId;
   const tick = async () => {
+    if (passwordChangeRequired || serial !== pollSerial || generation !== viewGeneration) return;
     try {
       const data = await request(`/workbench/api/runs/${runId}`);
+      if (serial !== pollSerial || generation !== viewGeneration) return;
       renderRun(data.run);
       if (["done", "error", "partial", "cancelled"].includes(data.run.status)) {
         state.activeRunId = null;
@@ -1934,6 +2292,11 @@ function pollRun(runId) {
         return;
       }
     } catch (error) {
+      if (serial !== pollSerial || generation !== viewGeneration) return;
+      if (error && (error.code === "password_change_required" || error.status === 401)) {
+        clearPoll();
+        return;
+      }
       state.activeRunId = null;
       const box = document.getElementById("result");
       if (box) box.innerHTML = `<div class="status error-text">${escapeHtml(friendlyError(error.message)).replace(/\n/g, "<br />")}</div>`;
@@ -1942,6 +2305,7 @@ function pollRun(runId) {
       setBusy(false);
       return;
     }
+    if (serial !== pollSerial || generation !== viewGeneration) return;
     state.pollTimer = setTimeout(tick, 1500);
   };
   tick();
@@ -1964,6 +2328,9 @@ async function onGenerate() {
   }
   setBusy(true, "提交中…");
   try {
+    const randomSeeds = Object.entries(state.randomSeeds || {})
+      .filter(([, enabled]) => enabled)
+      .map(([key]) => key);
     const data = await request("/workbench/api/generate", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -1971,6 +2338,7 @@ async function onGenerate() {
         template_id: state.template.id,
         params: state.values,
         batch: state.batch,
+        random_seeds: randomSeeds,
       }),
     });
     renderRun({ status: "queued", items: [] });
@@ -2008,16 +2376,19 @@ async function cancelActiveRun() {
 async function resumeActiveRun() {
   const saved = readActiveRun();
   if (!saved || !saved.runId || !saved.templateId) return;
+  const generation = viewGeneration;
   try {
     const data = await request(`/workbench/api/runs/${saved.runId}`);
+    if (generation !== viewGeneration) return;
     if (!["queued", "running"].includes(data.run?.status)) {
       forgetActiveRun();
       return;
     }
     toast("已恢复上次的生成任务");
+    if (generation !== viewGeneration) return;
     await openTemplate(saved.templateId);
   } catch {
-    forgetActiveRun();
+    if (generation === viewGeneration) forgetActiveRun();
   }
 }
 
@@ -2113,9 +2484,10 @@ async function openPromptLibrary(param, textarea) {
       html += `<div class="lib-group">${escapeHtml(group)}</div>`;
       html += items.map((prompt) => {
         const kind = prompt.kind === "negative" ? "negative" : "positive";
+        const deletable = prompt.can_manage !== false;
         return `
       <div class="lib-item" data-pick="${escapeHtml(prompt.id)}">
-        <button class="lib-del" data-del="${escapeHtml(prompt.id)}" title="删除">✕</button>
+        ${deletable ? `<button class="lib-del" data-del="${escapeHtml(prompt.id)}" title="删除">✕</button>` : ""}
         <div class="t">
           <span class="lib-kind ${kind}">${kind === "negative" ? "反向" : "正向"}</span>
           <span class="lib-label">${escapeHtml(prompt.label || "未命名")}</span>
@@ -2161,8 +2533,13 @@ async function openPromptLibrary(param, textarea) {
 
     const del = event.target.closest("[data-del]");
     if (del) {
-      await request(`/workbench/api/prompts/${del.dataset.del}`, { method: "DELETE" }).catch(() => {});
-      await reload();
+      try {
+        await request(`/workbench/api/prompts/${del.dataset.del}`, { method: "DELETE" });
+        await reload();
+        toast("已删除提示词");
+      } catch (error) {
+        toast(`删除失败：${error.message}`, true);
+      }
       return;
     }
 
@@ -2221,15 +2598,18 @@ async function openPromptLibrary(param, textarea) {
 view.addEventListener("click", async (event) => {
   const queueCancel = event.target.closest("[data-qcancel]");
   if (queueCancel) {
+    const generation = viewGeneration;
     try {
       await request(`/workbench/api/runs/${queueCancel.dataset.qcancel}/cancel`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: "{}",
       });
+      if (generation !== viewGeneration) return;
       toast("已取消");
-      await reloadQueue();
+      await reloadQueue(generation);
     } catch (error) {
+      if (generation !== viewGeneration) return;
       toast(`取消失败：${error.message}`, true);
     }
     return;
@@ -2247,7 +2627,7 @@ view.addEventListener("click", async (event) => {
     } catch {
       /* 服务端会话已经失效也不影响：本地照样回登录页 */
     }
-    location.href = "/workbench";
+    location.href = "/workbench/";
     return;
   }
 
@@ -2343,6 +2723,7 @@ batchGroup.addEventListener("click", (event) => {
 
 async function boot() {
   await loadLimit();
+  if (passwordChangeRequired) return;
   startLimitPoll();
   ensureFavorites();
   startPerfPoll();

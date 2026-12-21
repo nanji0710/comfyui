@@ -187,8 +187,9 @@ object TlsTrust {
 
         override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?, socket: Socket?) {
             val ssl = socket as? SSLSocket
-            val host = hostHint.get()
-                ?: ssl?.handshakeSession?.peerHost
+            // 优先使用本次 socket 的真实目标主机，避免线程复用时 ThreadLocal 残留旧 host。
+            val host = ssl?.handshakeSession?.peerHost?.takeIf { it.isNotBlank() }
+                ?: hostHint.get()
                 ?: ssl?.inetAddress?.hostAddress
                 ?: ""
             verify(settings, delegate, chain, authType, host)
@@ -268,10 +269,21 @@ object TlsTrust {
         }
     }
 
+    // SSLContext 可复用：信任逻辑每次读取共享 SharedPreferences，证书 pin 更新即时生效，
+    // 复用后同一条 HTTPS 连接才能继续走 keep-alive/TLS 会话恢复，而不是每个请求重握手。
+    @Volatile
+    private var sharedContext: SSLContext? = null
+    private val contextLock = Any()
+
     private fun sslContext(settings: Settings): SSLContext {
-        val context = SSLContext.getInstance("TLS")
-        context.init(null, arrayOf(PinnedTrustManager(settings)), SecureRandom())
-        return context
+        sharedContext?.let { return it }
+        return synchronized(contextLock) {
+            sharedContext?.let { return@synchronized it }
+            val context = SSLContext.getInstance("TLS")
+            context.init(null, arrayOf(PinnedTrustManager(settings)), SecureRandom())
+            sharedContext = context
+            context
+        }
     }
 
     fun configure(conn: HttpsURLConnection, settings: Settings) {

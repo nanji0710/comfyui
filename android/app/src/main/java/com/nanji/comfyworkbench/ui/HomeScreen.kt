@@ -61,6 +61,7 @@ import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
+import com.nanji.comfyworkbench.data.Me
 import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.TemplateInfo
@@ -91,7 +92,8 @@ internal fun HomeScreen(
     onOpenRoute: () -> Unit,
     onOpenProfile: () -> Unit,
     onOpenTemplate: (String) -> Unit,
-    onNeedPair: () -> Unit,
+    onMeLoaded: (Me) -> Unit,
+    onPasswordRequired: () -> Unit,
     onOpenPrompts: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenTasks: () -> Unit,
@@ -138,15 +140,17 @@ internal fun HomeScreen(
         }
         loading = true
         failed = null
-        val epoch = WorkbenchStore.epoch
+        val meTicket = WorkbenchStore.beginLoad("home", "me")
+        val templatesTicket = WorkbenchStore.beginLoad("home", "templates")
         try {
             coroutineScope {
                 val meDeferred = async { runCatching { api.me() } }
                 val templatesDeferred = async { runCatching { api.templates() } }
                 val me = meDeferred.await()
-                me.onSuccess {
-                    if (epoch == WorkbenchStore.epoch) {
-                        WorkbenchStore.saveMe(it)
+                val meFresh = WorkbenchStore.acceptLoad(meTicket)
+                if (meFresh) {
+                    me.onSuccess {
+                        onMeLoaded(it)
                         remainingNow = it.remaining
                     }
                 }
@@ -157,25 +161,31 @@ internal fun HomeScreen(
                 } else {
                     "✅ 通"
                 }
-                checks = listOf(
-                    "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
-                    "健康检查" to health,
-                    "身份" to me.fold(
-                        { if (it.admin || it.isAdminAccount) "✅ 管理员" else "✅ 普通账号" },
-                        { "❌ ${it.message}" },
-                    ),
-                    "模板" to templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" }),
-                )
-                templates.onSuccess { (list, admin) ->
-                    if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(templatesTicket)) {
+                    if (meFresh) {
+                        checks = listOf(
+                            "服务器" to serverLabel.removePrefix("http://").removePrefix("https://"),
+                            "健康检查" to health,
+                            "身份" to me.fold(
+                                { if (it.admin || it.isAdminAccount) "✅ 管理员" else "✅ 普通账号" },
+                                { "❌ ${it.message}" },
+                            ),
+                            "模板" to templates.fold({ "✅ ${it.first.size} 个" }, { "❌ ${it.message}" }),
+                        )
+                    }
+                    templates.onSuccess { (list, admin) ->
                         WorkbenchStore.saveTemplates(list, admin)
                         items = list
                         updatedAt = WorkbenchStore.templatesAt
+                    }.onFailure {
+                        val apiError = it as? ApiException
+                        if (apiError?.errorCode == "password_change_required") {
+                            onPasswordRequired()
+                        } else {
+                            failed = it.message
+                        }
+                        if (items == null) items = emptyList()
                     }
-                }.onFailure {
-                    failed = it.message
-                    if ((it as? ApiException)?.code == 403) onNeedPair()
-                    if (items == null) items = emptyList()
                 }
             }
         } finally {
@@ -187,14 +197,14 @@ internal fun HomeScreen(
     // 各区块并行刷新，尤其最近作品不再排在词库后面等；画廊始终重新拉取，避免旧缓存
     // 命中 TTL 后界面一直停在旧列表。
     LaunchedEffect(refreshKey, reload) {
-        val epoch = WorkbenchStore.epoch
         val force = reload != handledReload
         if (force) handledReload = reload
         coroutineScope {
             launch {
                 if (force || WorkbenchStore.prompts == null || WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
+                    val ticket = WorkbenchStore.beginLoad("home", "prompts")
                     runCatching { api.prompts() }.onSuccess {
-                        if (epoch == WorkbenchStore.epoch) {
+                        if (WorkbenchStore.acceptLoad(ticket)) {
                             WorkbenchStore.savePrompts(it)
                             prompts = it
                         }
@@ -206,10 +216,11 @@ internal fun HomeScreen(
             launch {
                 // 最近作品：先用内存缓存立即显示，再拉最新覆盖；收藏与作品并行，不因 TTL 跳过
                 coroutineScope {
+                    val ticket = WorkbenchStore.beginLoad("home", "gallery")
                     val favDeferred = async { runCatching { api.favorites() }.getOrNull() }
                     val galleryResult = runCatching { api.gallery(GALLERY_FETCH_LIMIT) }
                     val favsNow = favDeferred.await()
-                    if (epoch == WorkbenchStore.epoch) {
+                    if (WorkbenchStore.acceptLoad(ticket)) {
                         if (favsNow != null) favorites = favsNow
                         galleryResult.onSuccess {
                             WorkbenchStore.saveGallery(it, favsNow)
@@ -243,12 +254,12 @@ internal fun HomeScreen(
     }
     LaunchedEffect(galleryReload) {
         if (galleryReload == 0) return@LaunchedEffect
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("home", "gallery")
         coroutineScope {
             val favDeferred = async { runCatching { api.favorites() }.getOrNull() }
             val galleryResult = runCatching { api.gallery(GALLERY_FETCH_LIMIT) }
             val favsNow = favDeferred.await()
-            if (epoch == WorkbenchStore.epoch) {
+            if (WorkbenchStore.acceptLoad(ticket)) {
                 if (favsNow != null) favorites = favsNow
                 galleryResult.onSuccess {
                     WorkbenchStore.saveGallery(it, favsNow)
@@ -512,7 +523,7 @@ internal fun HomeScreen(
             favorites = favorites,
             onFavorites = { updated ->
                 favorites = updated
-                WorkbenchStore.saveGallery(gallery.orEmpty(), updated)
+                WorkbenchStore.updateFavorites(updated)
             },
             onClose = { viewerItem = null },
         )

@@ -63,6 +63,7 @@ import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
 import com.nanji.comfyworkbench.data.prepareImageForUpload
+import com.nanji.comfyworkbench.data.randomSeedKeysForSubmit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -299,7 +300,12 @@ fun ReverseTagSheet(
                     }
                 }
                 values[positive.key] = prompt
-                val runId = api.generate(detail.id, submitValues(detail, values, randomSeeds), 1)
+                val runId = api.generate(
+                    detail.id,
+                    submitValues(detail, values, randomSeeds),
+                    1,
+                    randomSeeds = randomSeedKeysForSubmit(detail, randomSeeds),
+                )
                 val startedAt = System.currentTimeMillis()
                 WorkbenchStore.saveActiveRun(runId, detail.id, startedAt, prompt)
                 GenerationIslandService.startForRun(context, runId, detail.name, startedAt, 1)

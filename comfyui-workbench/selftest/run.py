@@ -28,7 +28,7 @@ _config_dir = os.path.join(_stub_paths.USER, "workbench")
 os.makedirs(_config_dir, exist_ok=True)
 with open(os.path.join(_config_dir, "config.json"), "w", encoding="utf-8") as handle:
     json.dump(
-        {"lan": True, "lan_port": 8190, "token": TEST_TOKEN, "auto_sync": True, "pair": True},
+        {"lan": True, "lan_port": 8190, "auto_sync": True},
         handle,
         ensure_ascii=False,
         indent=2,

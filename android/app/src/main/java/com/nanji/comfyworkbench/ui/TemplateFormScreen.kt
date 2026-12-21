@@ -89,6 +89,7 @@ import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
 import com.nanji.comfyworkbench.data.prepareImageForUpload
+import com.nanji.comfyworkbench.data.randomSeedKeysForSubmit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -114,7 +115,6 @@ internal fun TemplateFormScreen(
     onBack: () -> Unit,
     onOpenTasks: () -> Unit,
     onOpenGallery: () -> Unit,
-    onOpenPrompts: () -> Unit,
     onOpenCreate: () -> Unit = {},
 ) {
     val values = remember(template.id) { mutableStateMapOf<String, Any?>() }
@@ -135,9 +135,11 @@ internal fun TemplateFormScreen(
     var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
     val lastDrawnPartIds = remember(template.id) { mutableStateMapOf<String, Map<String, String>>() }
-    var xhhImport by remember(template.id) { mutableStateOf(false) }
     var showPromotionPrompt by remember(template.id) { mutableStateOf(false) }
     var showCancelConfirm by remember(template.id) { mutableStateOf(false) }
+    // 草稿只在“尚未提交的表单编辑”阶段保存：生成提交后清空并暂停保存，
+    // 避免完成/取消/回填后再把旧提示词写回草稿，导致下次进入表单提示词一直留在框里。
+    var draftSuspended by remember(template.id) { mutableStateOf(restored != null) }
     var viewMode by remember(template.id) { mutableStateOf(FormView.Form) }
     // 只有从本页表单主动进入生成页时才把「返回」当回表单；从任务页直接查看进度时返回应回到任务页。
     var enteredGeneratingFromForm by remember(template.id) { mutableStateOf(false) }
@@ -205,13 +207,22 @@ internal fun TemplateFormScreen(
         viewMode = FormView.Generating
     }
 
+    /** 统一从生成页/终态回到 Form：复位返回标记并允许重新保存后续编辑的草稿。 */
+    fun returnToForm(clearResult: Boolean = true, clearError: Boolean = false) {
+        if (clearResult) run = null
+        if (clearError) error = null
+        enteredGeneratingFromForm = false
+        draftSuspended = false
+        viewMode = FormView.Form
+    }
+
     /** 抽卡：反向仍随机抽一条反向；正向从每个分类各抽一个片段拼成完整正向提示词。 */
     fun drawRandomPrompt(spec: ParamSpec, negative: Boolean) {
         if (drawingField != null) return
         drawingField = spec.key
         scope.launch {
             try {
-                val epoch = WorkbenchStore.epoch
+                val ticket = WorkbenchStore.beginLoad("form", "prompts")
                 val fetched = try {
                     api.prompts()
                 } catch (e: CancellationException) {
@@ -219,7 +230,7 @@ internal fun TemplateFormScreen(
                 } catch (_: Exception) {
                     null
                 }
-                if (fetched != null && epoch == WorkbenchStore.epoch) {
+                if (fetched != null && WorkbenchStore.acceptLoad(ticket)) {
                     WorkbenchStore.savePrompts(fetched)
                 }
                 val library = fetched ?: WorkbenchStore.prompts.orEmpty()
@@ -307,12 +318,15 @@ internal fun TemplateFormScreen(
             elapsedMs = System.currentTimeMillis() - started,
             error = "轮询超时（30 分钟）",
         )
+        returnToForm(clearResult = true)
     }
 
     fun finishTerminalRun(id: String, started: Long, info: RunInfo) {
         run = info
-        hydratePromptValues(info.params)
+        // 不再用服务端参数回填表单：用户生成中手动清空提示词时，完成后不应又冒出来。
         WorkbenchStore.clearActiveRun(template.id)
+        // 若用户已经返回 Form（取消/后台完成等），允许继续编辑并重新保存草稿。
+        if (viewMode == FormView.Form) draftSuspended = false
         if (info.status == "done" || info.status == "partial" || info.status == "error") {
             Notifications.notifyRunFinished(
                 context = context,
@@ -353,7 +367,8 @@ internal fun TemplateFormScreen(
                     val code = (e as? ApiException)?.code
                     if (code == 404 || code == 403) {
                         WorkbenchStore.clearActiveRun(template.id)
-                        run = null
+                        returnToForm(clearResult = true)
+                        error = if (code == 404) "任务不存在或已结束" else "没有访问该任务的权限"
                         return@poll
                     }
                     fallbackFailures += 1
@@ -377,7 +392,6 @@ internal fun TemplateFormScreen(
                 fallbackFailures = 0
                 if (probe.status == "queued" || probe.status == "running") {
                     run = probe
-                    hydratePromptValues(probe.params)
                     delay(1500L)
                     continue
                 }
@@ -405,7 +419,8 @@ internal fun TemplateFormScreen(
                     val code = (e as? ApiException)?.code
                     if (code == 404 || code == 403) {
                         WorkbenchStore.clearActiveRun(template.id)
-                        run = null
+                        returnToForm(clearResult = true)
+                        error = if (code == 404) "任务不存在或已结束" else "没有访问该任务的权限"
                         return@poll
                     }
                     detailFailures += 1
@@ -473,12 +488,15 @@ internal fun TemplateFormScreen(
     }
 
     // 表单变化自动存草稿：稍作防抖，避免输入每个字符都写盘。
+    // 仅在用户编辑表单且没有提交生成时保存；离开页面时由 AppRoot 清除草稿。
     LaunchedEffect(template.id) {
         snapshotFlow {
             Triple(values.toMap(), randomSeeds.toMap(), batch to pro)
         }.collectLatest { (valueMap, seedMap, batchPro) ->
             delay(350)
-            WorkbenchStore.saveDraft(template.id, valueMap, seedMap, batchPro.first, batchPro.second)
+            if (!draftSuspended && !busy && !checking && viewMode == FormView.Form) {
+                WorkbenchStore.saveDraft(template.id, valueMap, seedMap, batchPro.first, batchPro.second)
+            }
         }
     }
 
@@ -493,7 +511,7 @@ internal fun TemplateFormScreen(
             WorkbenchStore.clearActiveRun(template.id)
             checking = false
             busy = false
-            viewMode = FormView.Form
+            returnToForm(clearResult = true)
             error = "上次的生成任务已超过 30 分钟，已停止跟踪（可到「任务」查看结果）"
             return@LaunchedEffect
         }
@@ -512,14 +530,14 @@ internal fun TemplateFormScreen(
                     WorkbenchStore.clearActiveRun(template.id)
                     checking = false
                     busy = false
-                    run = null
                     currentRunId = null
-                    viewMode = FormView.Form
+                    returnToForm(clearResult = true)
                     return@LaunchedEffect
                 }
                 failures += 1
                 if (failures >= 2) {
                     checking = false
+                    returnToForm(clearResult = true)
                     error = "获取上次生成状态失败：${e.message ?: "网络错误"}"
                     return@LaunchedEffect
                 }
@@ -533,13 +551,13 @@ internal fun TemplateFormScreen(
             // 已经完成/取消/失败：只清掉 activeRun 留在表单页，不再进入生成页；也不要回填旧提示词
             WorkbenchStore.clearActiveRun(template.id)
             busy = false
-            run = null
             currentRunId = null
-            viewMode = FormView.Form
+            returnToForm(clearResult = true)
             return@LaunchedEffect
         }
         // 确认任务仍在进行：恢复生成页并继续轮询（只有进行中任务才把参数回填给后续调整/重试）
         hydratePromptValues(info.params)
+        draftSuspended = true
         run = info
         busy = true
         currentRunId = saved.runId
@@ -553,10 +571,10 @@ internal fun TemplateFormScreen(
             throw e
         } catch (e: Exception) {
             error = "恢复生成进度失败：${e.message ?: "未知错误"}"
-            viewMode = FormView.Form
+            returnToForm(clearResult = true)
         } finally {
             busy = false
-            if (run == null) viewMode = FormView.Form
+            if (run == null) returnToForm(clearResult = true)
         }
     }
 
@@ -584,7 +602,15 @@ internal fun TemplateFormScreen(
         scope.launch {
             val start = startedAt
             try {
-                val id = api.generate(template.id, submitValues(template, values, randomSeeds), batch)
+                val id = api.generate(
+                    template.id,
+                    submitValues(template, values, randomSeeds),
+                    batch,
+                    randomSeeds = randomSeedKeysForSubmit(template, randomSeeds),
+                )
+                // 已提交：清掉未提交草稿并暂停保存，完成/取消后重新进入表单恢复默认值。
+                WorkbenchStore.clearDraft(template.id)
+                draftSuspended = true
                 currentRunId = id
                 WorkbenchStore.saveActiveRun(id, template.id, start, promptTextNow())
                 GenerationIslandService.startForRun(context, id, template.name, start, batch)
@@ -599,10 +625,7 @@ internal fun TemplateFormScreen(
                 )
             } finally {
                 busy = false
-                if (run == null) {
-                    enteredGeneratingFromForm = false
-                    viewMode = FormView.Form
-                }
+                if (run == null) returnToForm(clearResult = true)
             }
         }
     }
@@ -621,14 +644,11 @@ internal fun TemplateFormScreen(
                     WorkbenchStore.clearActiveRun(template.id)
                     if (info != null) {
                         run = info
-                        hydratePromptValues(info.params)
                         if (info.status != "queued" && info.status != "running") busy = false
                     } else {
-                        run = null
                         busy = false
                         currentRunId = null
-                        enteredGeneratingFromForm = false
-                        viewMode = FormView.Form
+                        returnToForm(clearResult = true)
                     }
                     Toast.makeText(context, "任务已经结束", Toast.LENGTH_SHORT).show()
                 }
@@ -639,11 +659,8 @@ internal fun TemplateFormScreen(
                     // 残留的旧任务：清掉并回到表单页，而不是一直停在「生成任务」页报任务不存在
                     WorkbenchStore.clearActiveRun(template.id)
                     currentRunId = null
-                    run = null
                     busy = false
-                    error = null
-                    enteredGeneratingFromForm = false
-                    viewMode = FormView.Form
+                    returnToForm(clearResult = true, clearError = true)
                     Toast.makeText(context, "任务不存在或已结束", Toast.LENGTH_SHORT).show()
                 } else {
                     Toast.makeText(context, "取消失败：${e.message ?: "网络错误"}", Toast.LENGTH_SHORT).show()
@@ -656,9 +673,7 @@ internal fun TemplateFormScreen(
 
     val handleGeneratingBack: () -> Unit = {
         if (enteredGeneratingFromForm) {
-            enteredGeneratingFromForm = false
-            if (run != null && !busy) run = null
-            viewMode = FormView.Form
+            returnToForm(clearResult = run != null && !busy)
         } else {
             // 从任务页直接查看进度进入的：返回上一页（任务页），不要落到工作流表单
             onBack()
@@ -783,80 +798,6 @@ internal fun TemplateFormScreen(
                                                 onDraw = { drawRandomPrompt(spec, negative = true) },
                                                 drawing = drawingField == spec.key,
                                             )
-                                        }
-                                    }
-                                    Spacer(Modifier.height(10.dp))
-                                    Row(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    ) {
-                                        Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .background(GlassColors.Surface2, RoundedCornerShape(13.dp))
-                                                .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenPrompts)
-                                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                Modifier
-                                                    .size(30.dp)
-                                                    .background(GlassColors.PurpleSoft, RoundedCornerShape(10.dp)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                GlassIconView(GlassIcon.Book, Modifier.size(16.dp), tint = GlassColors.Purple)
-                                            }
-                                            Spacer(Modifier.width(8.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    "提示词库",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = GlassColors.Ink,
-                                                    maxLines = 1,
-                                                )
-                                                Text(
-                                                    "选择已有提示词",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = GlassColors.InkFaint,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        Row(
-                                            Modifier
-                                                .weight(1f)
-                                                .background(GlassColors.BlueSoft, RoundedCornerShape(13.dp))
-                                                .clickable(interactionSource = null, indication = null, role = Role.Button) { xhhImport = true }
-                                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                        ) {
-                                            Box(
-                                                Modifier
-                                                    .size(30.dp)
-                                                    .background(GlassColors.Surface.copy(alpha = 0.72f), RoundedCornerShape(10.dp)),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = GlassColors.BlueDeep)
-                                            }
-                                            Spacer(Modifier.width(8.dp))
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    "小黑盒导入",
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = GlassColors.BlueInk,
-                                                    maxLines = 1,
-                                                )
-                                                Text(
-                                                    "从帖子提取提示词",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = GlassColors.InkSoft,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
                                         }
                                     }
                                 }
@@ -1139,10 +1080,7 @@ internal fun TemplateFormScreen(
                 onCancel = { showCancelConfirm = true },
                 onRetry = { startGenerate() },
                 onAdjust = {
-                    run = null
-                    error = null
-                    enteredGeneratingFromForm = false
-                    viewMode = FormView.Form
+                    returnToForm(clearResult = true, clearError = true)
                 },
                 onGoCreate = onOpenCreate,
             )
@@ -1162,48 +1100,6 @@ internal fun TemplateFormScreen(
                 picker = null
             },
             onDismiss = { picker = null },
-        )
-    }
-
-    if (xhhImport) {
-        XhhImportSheet(
-            api = api,
-            isAdmin = isAdmin,
-            onDismiss = { xhhImport = false },
-            onFill = { positive, negative, mode ->
-                fun applyText(spec: ParamSpec?, text: String): Boolean {
-                    if (spec == null || text.isBlank()) return false
-                    val current = values[spec.key]?.toString().orEmpty()
-                    values[spec.key] = if (mode == "append" && current.isNotBlank()) {
-                        current.trimEnd() + "\n" + text
-                    } else {
-                        text
-                    }
-                    return true
-                }
-                val positiveSpec = prompts.firstOrNull()
-                val negativeSpec = negatives.firstOrNull()
-                val positiveApplied = applyText(positiveSpec, positive)
-                val negativeApplied = applyText(negativeSpec, negative)
-                xhhImport = false
-                val message = when {
-                    positive.isNotBlank() && positiveSpec == null && negativeApplied ->
-                        "已填入反向提示词（当前工作流没有正向提示词输入框）"
-                    negative.isNotBlank() && negativeSpec == null && positiveApplied ->
-                        "已填入正向提示词（当前工作流没有反向提示词输入框）"
-                    positiveApplied || negativeApplied -> "已填入提示词"
-                    else -> "当前工作流没有可填入的提示词输入框"
-                }
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            },
-            onSaved = {
-                scope.launch {
-                    val epoch = WorkbenchStore.epoch
-                    runCatching { api.prompts() }.onSuccess {
-                        if (epoch == WorkbenchStore.epoch) WorkbenchStore.savePrompts(it)
-                    }
-                }
-            },
         )
     }
 
@@ -2001,7 +1897,7 @@ private fun DoneBody(
             favorites = favorites,
             onFavorites = { updated ->
                 favorites = updated
-                WorkbenchStore.saveGallery(WorkbenchStore.gallery.orEmpty(), updated)
+                WorkbenchStore.updateFavorites(updated)
             },
             onClose = { viewerItem = null },
         )
@@ -2372,7 +2268,8 @@ private fun ReferenceImageField(
     value: Any?,
     onChange: (Any?) -> Unit,
 ) {
-    var name by remember(spec.key) { mutableStateOf((value as? String).orEmpty()) }
+    // 受控于表单值：草稿在首帧后才恢复、或切换模板时，参考图文件名都能同步显示。
+    val name = (value as? String).orEmpty()
     var uploading by remember { mutableStateOf(false) }
     var uploadError by remember { mutableStateOf<String?>(null) }
     var sourceSheet by remember { mutableStateOf(false) }
@@ -2394,7 +2291,6 @@ private fun ReferenceImageField(
                     "wb_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
-                name = uploaded
                 onChange(uploaded)
             } catch (e: Exception) {
                 uploadError = e.message ?: "上传失败：未知错误"
@@ -2420,7 +2316,6 @@ private fun ReferenceImageField(
                     "ref_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
-                name = uploaded
                 onChange(uploaded)
                 gallerySheet = false
             } catch (e: CancellationException) {
@@ -2555,7 +2450,6 @@ private fun ReferenceImageField(
                         .clip(CircleShape)
                         .background(GlassColors.Surface)
                         .clickable {
-                            name = ""
                             uploadError = null
                             galleryError = null
                             onChange("")
@@ -2622,11 +2516,11 @@ internal fun GalleryImagePickerSheet(
     var loadError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("form", "gallery")
         loading = true
         runCatching { api.gallery(120) }
             .onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     runs = it
                     WorkbenchStore.saveGallery(it, null)
                     loadError = null

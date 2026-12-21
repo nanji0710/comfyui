@@ -14,6 +14,7 @@ import atexit
 import hashlib
 import html
 import json
+import logging
 import os
 import re
 import shutil
@@ -24,6 +25,8 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
 from urllib.parse import parse_qs, quote, urlsplit
+
+LOGGER = logging.getLogger("comfyui-workbench.xhh")
 
 MAX_INPUT = 4000
 MAX_PROMPT = 8000
@@ -1248,6 +1251,7 @@ class XhhService:
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xhh")
         self._pw = None
         self._contexts: dict[str, Any] = {}
+        self._context_seen: dict[str, float] = {}
         self._login_pages: dict[str, Any] = {}
         self._qr_sessions: dict[str, dict[str, Any]] = {}
         self._feed_sessions: dict[str, dict[str, Any]] = {}
@@ -1423,6 +1427,7 @@ class XhhService:
             self._close_feed_page(owner_key)
         except Exception:
             pass
+        self._context_seen.pop(owner_key, None)
         ctx = self._contexts.pop(owner_key, None)
         if ctx is not None:
             try:
@@ -1442,8 +1447,12 @@ class XhhService:
         try:
             future = self._pool.submit(self._forget_worker, owner)
             future.result(timeout=8.0)
-        except Exception:  # noqa: BLE001 - 清理失败也尽量把磁盘目录删掉
-            self._remove_profile_dir(owner)
+        except FutureTimeout:
+            # 单 worker 正在忙长任务：_forget_worker 已排队，会在当前任务结束后自行关闭浏览器并删档案。
+            # 绝不能从调用线程直接删目录，否则正在使用的 Playwright profile 会被撕掉。
+            LOGGER.warning("workbench: xhh forget queued behind active worker owner=%s", owner)
+        except Exception:  # noqa: BLE001 - 清理失败不阻断权限撤销
+            LOGGER.warning("workbench: xhh forget failed owner=%s", owner, exc_info=True)
 
     def _ensure_pw(self):
         if self._pw is not None:
@@ -1472,9 +1481,11 @@ class XhhService:
 
     def _evict_contexts_for(self, owner_key: str) -> None:
         while len(self._contexts) >= self.MAX_CONTEXTS:
-            oldest = next((key for key in self._contexts if key != owner_key), None)
-            if oldest is None:
+            candidates = [key for key in self._contexts if key != owner_key]
+            if not candidates:
                 break
+            oldest = min(candidates, key=lambda key: self._context_seen.get(key, 0.0))
+            self._context_seen.pop(oldest, None)
             ctx = self._contexts.pop(oldest, None)
             try:
                 self._close_login_page(oldest)
@@ -1514,6 +1525,7 @@ class XhhService:
             pass
 
     def _register_context(self, owner_key: str, ctx: Any) -> Any:
+        self._context_seen[owner_key] = time.time()
         try:
             _install_xhh_request_guard(ctx)
         except Exception:
@@ -1532,11 +1544,23 @@ class XhhService:
         if ctx is not None:
             try:
                 ctx.cookies()
+                self._context_seen[owner_key] = time.time()
                 return ctx
             except Exception:
-                self._contexts.pop(owner_key, None)
+                stale = self._contexts.pop(owner_key, None)
+                self._context_seen.pop(owner_key, None)
+                for close in (self._close_login_page, self._close_feed_page):
+                    try:
+                        close(owner_key)
+                    except Exception:
+                        pass
                 self._login_pages.pop(owner_key, None)
                 self._feed_sessions.pop(owner_key, None)
+                if stale is not None:
+                    try:
+                        stale.close()
+                    except Exception:
+                        pass
         pw = self._ensure_pw()
         profile_dir = self._profile_dir(owner_key)
         os.makedirs(profile_dir, exist_ok=True)
@@ -1850,7 +1874,9 @@ class XhhService:
                 self._feed_open_query(owner_key, ctx, session, next_index)
                 session["no_progress"] = 0
         out.sort(key=feed_post_sort_key)
-        return {"posts": out, "cursor": session["token"], "has_more": True}
+        # 一轮轮询没拿到任何帖子时返回 has_more=False，让客户端停下并允许用户手动刷新，
+        # 避免客户端在空页上反复自动请求形成忙循环。
+        return {"posts": out, "cursor": session["token"], "has_more": bool(out)}
 
     def _open_login_modal(self, owner_key: str, ctx: Any):
         page = self._login_pages.get(owner_key)

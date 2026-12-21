@@ -148,8 +148,8 @@ def seed():
     conn = sqlite3.connect(DB)
     conn.execute("DELETE FROM runs")
     conn.execute(
-        "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr,token_id)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             "run-test",
             "tpl1",
@@ -159,9 +159,8 @@ def seed():
             json.dumps([{"images": [{"filename": "a.png", "subfolder": "image/2026-12-08", "type": "output"}]}]),
             now - 10,
             now,
-            "dev-phone",
+            "acct:localadmin001",
             "100.64.0.11",
-            None,
         ),
     )
     # 批量生成的回归模板：种子参数（random=true）+ 一个普通数字
@@ -179,10 +178,6 @@ def seed():
         "INSERT OR REPLACE INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)"
         " VALUES('tpl1','zimage',?,?,?,?,?,?)",
         (json.dumps(prompt), json.dumps(manifest), now - 100, now, "file:selftest", "x"),
-    )
-    conn.execute(
-        "INSERT OR REPLACE INTO devices(id,name,ua,status,created_at,is_admin) VALUES('dev-phone','TEST-DEVICE','','approved',?,1)",
-        (now,),
     )
     conn.execute("DELETE FROM favorites")
     # 本机直连测试专用的管理员账号：本机 8188 也必须先登录账号，不再有免登录超管
@@ -274,8 +269,8 @@ def main():
         "runs: owner/owner_name/template_id",
         status == 200
         and runs
-        and runs[0].get("owner") == "dev-phone"
-        and runs[0].get("owner_name") == "TEST-DEVICE"
+        and runs[0].get("owner") == "acct:localadmin001"
+        and runs[0].get("owner_name") == LOCAL_ADMIN_USER
         and runs[0].get("template_id") == "tpl1",
         str(runs[:1]),
     )
@@ -302,12 +297,12 @@ def main():
         ("run-finished-test", "partial", active_items, now + 1),
     ):
         conn.execute(
-            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr,token_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
                 rid, "tpl1", "zimage", "{}", status, json.dumps(items),
                 created, None if status in ("queued", "running") else created + 1,
-                None, None, None,
+                None, None,
             ),
         )
     conn.commit()
@@ -351,19 +346,19 @@ def main():
     conn.commit()
     conn.close()
 
-    # ---- 批量 4 张的真实进度：采样结束切到 VAE 解码等占位节点时不能把进度打回本轮起点 ----
+    # ---- 批量 4 张阶段进度：多节点按权重累计，不靠全局单调钳制掩盖节点切换 ----
     progress_items = [
-        {"index": i, "status": "running" if i < 4 else "queued", "prompt_id": f"pg{i}", "images": [], "error": None}
+        {"index": i, "status": "running", "prompt_id": f"pg{i}", "images": [], "error": None}
         for i in range(4)
     ]
     progress_now = time.time()
     conn = sqlite3.connect(DB)
     conn.execute(
-        "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr,token_id)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
             "run-progress-test", "tpl1", "zimage", "{}", "running",
-            json.dumps(progress_items), progress_now, None, None, None, None,
+            json.dumps(progress_items), progress_now, None, None, None,
         ),
     )
     conn.commit()
@@ -379,7 +374,6 @@ def main():
 
     def push_progress(event: str, data: dict) -> None:
         jcall(f"{BASE}/__progress", "POST", {"type": event, "data": data})
-        # 插件在独立线程里消费 WebSocket 消息，留一点时间让它处理完再查接口
         time.sleep(0.15)
 
     def run_progress_now() -> int | None:
@@ -390,19 +384,21 @@ def main():
     progress_trace = []
     for image_index in range(4):
         prompt_id = f"pg{image_index}"
-        # KSampler 开始：ComfyUI start_progress 先推一个 value=0 max=1 的占位状态
-        push_progress("progress_state", {"prompt_id": prompt_id, "nodes": {"2": {"state": "running", "value": 0, "max": 1}}})
-        progress_trace.append(run_progress_now())
-        for step in range(1, 9):
-            push_progress(
-                "progress_state",
-                {"prompt_id": prompt_id, "nodes": {"2": {"state": "running", "value": step, "max": 8}}},
-            )
-        progress_trace.append(run_progress_now())
-        # 采样结束切到 VAEDecode：又一个 value=0 max=1 的占位状态
+        base_nodes = {"3": {"state": "running", "value": 0, "max": 8}, "1": {"state": "pending"}}
+        # 节点刚进入时 value=0 占位：不应报 0%（首张返回 None，仍显示不确定进度）
+        push_progress("progress_state", {"prompt_id": prompt_id, "nodes": base_nodes})
+        placeholder = run_progress_now()
+        progress_trace.append(placeholder)
+        # 第一阶段节点（采样 4/8）：按两节点权重累计为 12.5%
         push_progress(
             "progress_state",
-            {"prompt_id": prompt_id, "nodes": {"2": {"state": "finished", "value": 8, "max": 8}, "1": {"state": "running", "value": 0, "max": 1}}},
+            {"prompt_id": prompt_id, "nodes": {"3": {"state": "running", "value": 4, "max": 8}, "1": {"state": "pending"}}},
+        )
+        progress_trace.append(run_progress_now())
+        # 切到第二阶段节点（VAE 1/2）：进度继续向前，不回退也不卡在上一阶段 100%
+        push_progress(
+            "progress_state",
+            {"prompt_id": prompt_id, "nodes": {"3": {"state": "finished", "value": 8, "max": 8}, "1": {"state": "running", "value": 1, "max": 2}}},
         )
         progress_trace.append(run_progress_now())
         push_progress("execution_success", {"prompt_id": prompt_id})
@@ -417,20 +413,59 @@ def main():
             )
             conn.commit()
         progress_trace.append(run_progress_now())
+    expected_trace = [None, 6, 19, 25, 25, 25, 31, 44, 50, 50, 50, 56, 69, 75, 75, 75, 81, 94, 100, 100]
+    check("progress: 多阶段节点权重累计（4 张 25/50/75/100）", progress_trace == expected_trace, str(progress_trace))
+    check("progress: 起始占位状态不报 0%", progress_trace[0] is None, str(progress_trace[:2]))
+    numeric_trace = [value for value in progress_trace if value is not None]
     check(
-        "progress: 4 张批量进度单调不回退（25→50→75→100）",
-        progress_trace == [None, 25, 25, 25, 25, 25, 50, 50, 50, 50, 50, 75, 75, 75, 75, 75, 100, 100, 100, 100],
+        "progress: 全流程无回退且最后一张为 100",
+        all(a <= b for a, b in zip(numeric_trace, numeric_trace[1:])) and progress_trace[-1] == 100,
         str(progress_trace),
     )
-    check(
-        "progress: 起始占位状态不报 0%，避免 0%→25% 闪跳",
-        progress_trace[0] is None,
-        str(progress_trace[:2]),
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM runs WHERE id='run-progress-test'")
+        conn.commit()
+
+    # ---- progress_state 只带非 pending 节点：退回 pending 的节点不能保留旧进度 ----
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                "run-progress-test", "tpl1", "zimage", "{}", "running",
+                json.dumps([{"index": 0, "status": "running", "prompt_id": "pg-pending",
+                             "images": [], "error": None}]),
+                time.time(), None, None, None,
+            ),
+        )
+        conn.commit()
+    push_progress(
+        "progress_state",
+        {"prompt_id": "pg-pending", "nodes": {
+            "3": {"state": "running", "value": 6, "max": 8},
+            "1": {"state": "pending"},
+        }},
     )
+    pending_before = run_progress_now()
+    push_progress(
+        "progress_state",
+        {"prompt_id": "pg-pending", "nodes": {
+            "1": {"state": "running", "value": 1, "max": 4},
+        }},
+    )
+    pending_after = run_progress_now()
+    push_progress(
+        "progress_state",
+        {"prompt_id": "pg-pending", "nodes": {
+            "1": {"state": "running", "value": 2, "max": 4},
+            "3": {"state": "pending"},
+        }},
+    )
+    pending_reset = run_progress_now()
     check(
-        "progress: 最后一张结束后进度为 100",
-        progress_trace[-1] == 100,
-        str(progress_trace[-3:]),
+        "progress: 节点退回 pending 后不再按旧进度累计（隐式缺失/显式 pending 都生效）",
+        pending_before == 38 and pending_after == 12 and pending_reset == 25,
+        f"{pending_before} -> {pending_after} -> {pending_reset}",
     )
     with sqlite3.connect(DB) as conn:
         conn.execute("DELETE FROM runs WHERE id='run-progress-test'")
@@ -481,8 +516,8 @@ def main():
 
     status, raw = call(f"{BASE}/workbench/api/backup")
     payload = json.loads(raw)
-    check("backup: version 2", payload.get("version") == 2)
-    check("backup: 含 devices/tokens/favorites", all(key in payload for key in ("devices", "tokens", "favorites")))
+    check("backup: version 3", payload.get("version") == 3)
+    check("backup: 含 templates/prompts/favorites 且不含明文令牌", all(key in payload for key in ("templates", "prompts", "favorites")) and "tokens" not in payload and "devices" not in payload)
     status, data = jcall(f"{BASE}/workbench/api/backup", "POST", payload)
     pre = data.get("pre_restore") or ""
     check("backup: 导入成功", status == 200 and data.get("ok"))
@@ -580,6 +615,38 @@ def main():
     seeds = [(prompt.get("3") or {}).get("inputs", {}).get("seed") for prompt in prompts]
     check("fixed: 显式种子保持不变", seeds == [777], str(seeds))
 
+    # ---- 新协议 random_seeds：显式固定种子等于模板默认值也必须保留；只有列出的才随机 ----
+    before = len(jcall(f"{BASE}/__submitted")[1].get("prompts") or [])
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 12345, "3.steps": 8}, "batch": 2, "random_seeds": []},
+    )
+    run_id = data.get("run_id") or ""
+    for _ in range(40):
+        _, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    seeds = [((p.get("3") or {}).get("inputs") or {}).get("seed") for p in (jcall(f"{BASE}/__submitted")[1].get("prompts") or [])[before:]]
+    check("seed: random_seeds=[] 时显式等于默认值的种子保持固定", seeds == [12345, 12345], str(seeds))
+
+    # random_seeds 标出的种子必须每张随机且不重复
+    before = len(jcall(f"{BASE}/__submitted")[1].get("prompts") or [])
+    status, data = jcall(
+        f"{BASE}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 12345, "3.steps": 8}, "batch": 2, "random_seeds": ["3.seed"]},
+    )
+    run_id = data.get("run_id") or ""
+    for _ in range(40):
+        _, detail = jcall(f"{BASE}/workbench/api/runs/{run_id}")
+        if (detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    seeds = [((p.get("3") or {}).get("inputs") or {}).get("seed") for p in (jcall(f"{BASE}/__submitted")[1].get("prompts") or [])[before:]]
+    check("seed: random_seeds 指定项自动换且不重复", len(seeds) == 2 and len(set(seeds)) == 2 and 12345 not in seeds, str(seeds))
+
     # ---- 账户体系（走 8190 门口，才会真正过闸门） ----
     initial_admin_password = ADMIN_PASSWORD
     status, raw, headers = call_full(
@@ -591,16 +658,18 @@ def main():
 
     status, data = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
     check(
-        "account: me 返回账户",
+        "account: me 返回账户并要求设置新密码",
         status == 200
         and (data.get("account") or {}).get("username") == "admin"
-        and data.get("admin") is True,
+        and data.get("admin") is True
+        and data.get("password_change_required") is True,
+        str(data)[:160],
     )
-
     status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
-    check("account: 管理员能列账户", status == 200 and len(data.get("accounts") or []) >= 1)
-    admin_id = next(
-        (item.get("id") for item in data.get("accounts") or [] if item.get("username") == "admin"), ""
+    check(
+        "account: 未改初始密码前其它管理接口被拒",
+        status == 403 and data.get("code") == "password_change_required",
+        f"{status} {str(data)[:120]}",
     )
 
     # 初始密码是一次性凭据：首次登录后立即失效，明文文件必须被清理。
@@ -613,10 +682,21 @@ def main():
         not os.path.exists(os.path.join(HOME, "user", "workbench", "admin-initial-password.txt")),
     )
     new_admin_password = "selftest-admin-new-9876"
-    status, _ = jcall(
-        f"{EXT}/workbench/api/accounts/{admin_id}", "PATCH", {"password": new_admin_password}, headers=admin_h
+    status, data = jcall(
+        f"{EXT}/workbench/api/me/password", "POST", {"password": new_admin_password}, headers=admin_h
     )
-    check("account: 管理员设置新密码", status == 200, str(status))
+    check("account: 首次登录后自行设置新密码", status == 200 and data.get("ok"), f"{status} {data}")
+    status, data = jcall(f"{EXT}/workbench/api/me", headers=admin_h)
+    check(
+        "account: 设置新密码后标记清除",
+        status == 200 and data.get("password_change_required") is False,
+        str(data)[:120],
+    )
+    status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
+    check("account: 管理员能列账户", status == 200 and len(data.get("accounts") or []) >= 1)
+    admin_id = next(
+        (item.get("id") for item in data.get("accounts") or [] if item.get("username") == "admin"), ""
+    )
     status, raw, headers = call_full(
         f"{EXT}/workbench/api/login", "POST", {"username": "admin", "password": new_admin_password}
     )
@@ -633,6 +713,17 @@ def main():
     )
     alice_id = (data.get("account") or {}).get("id") or ""
     check("account: 新建普通账户", status == 200 and bool(alice_id), str(data)[:100])
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "bad_tpl_user", "password": "bad12345", "role": "user", "templates": "tpl1"},
+        headers=admin_h,
+    )
+    check(
+        "account: templates 非数组时拒绝而不是静默授予全部模板",
+        status == 400 and data.get("ok") is False,
+        f"{status} {str(data)[:120]}",
+    )
 
     status, raw, headers = call_full(
         f"{EXT}/workbench/api/login", "POST", {"username": "alice", "password": "alice123"}
@@ -717,6 +808,29 @@ def main():
         f"{status} {data.get('templates')}",
     )
     jcall(f"{EXT}/workbench/api/accounts/{demote_id}", "DELETE", headers=admin_h)
+
+    # 损坏的 templates 字段必须按空集处理（fail closed），不能因为解析失败变成全部模板
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "corrupt_tpl", "password": "corrupt123", "role": "user", "templates": []},
+        headers=admin_h,
+    )
+    corrupt_id = (data.get("account") or {}).get("id") or ""
+    with sqlite3.connect(DB) as conn:
+        conn.execute("UPDATE accounts SET templates='{bad' WHERE id=?", (corrupt_id,))
+        conn.commit()
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "corrupt_tpl", "password": "corrupt123"}
+    )
+    corrupt_h = {"Cookie": f"wb_session={session_of(headers)}"}
+    status_tpl, data_tpl = jcall(f"{EXT}/workbench/api/templates", headers=corrupt_h)
+    check(
+        "account: 损坏的 templates 记录按空权限处理",
+        bool(corrupt_id) and status_tpl == 200 and (data_tpl.get("templates") or []) == [],
+        f"{status_tpl} {data_tpl.get('templates')}",
+    )
+    jcall(f"{EXT}/workbench/api/accounts/{corrupt_id}", "DELETE", headers=admin_h)
 
     # ---- 提示词库：正/反向、共享、按 owner 的改删权限 ----
     with sqlite3.connect(DB) as conn:
@@ -1192,16 +1306,56 @@ def main():
         {"text": private_probe, "label": "私有查重范围", "kind": "negative", "shared": False},
         headers=admin_h,
     )
+    admin_private_id = (data.get("prompt") or {}).get("id") or ""
     status2, data2 = jcall(
         f"{EXT}/workbench/api/prompts", "POST",
         {"text": private_probe, "label": "bob 同名私有", "kind": "negative"},
         headers=bob_h,
     )
+    bob_private_id = (data2.get("prompt") or {}).get("id") or ""
     check(
         "prompts: 查重只比较当前账号可见范围",
         status == 201 and status2 == 201 and data2.get("saved") == 1
         and data2.get("duplicate") is False,
         f"{status} {status2} {str(data2)[:120]}",
+    )
+    status3, data3 = jcall(
+        f"{EXT}/workbench/api/prompts/dedupe", "POST", {}, headers=admin_h
+    )
+    status4, data4 = jcall(
+        f"{EXT}/workbench/api/prompts?kind=all", "GET", headers=admin_h
+    )
+    remaining_ids = {item.get("id") for item in data4.get("prompts") or []}
+    check(
+        "prompts: 管理员全局去重不能删掉不同 owner 作用域的私有同文词",
+        status3 == 200 and status4 == 200
+        and admin_private_id in remaining_ids and bob_private_id in remaining_ids,
+        f"{status3} {admin_private_id} {bob_private_id} remaining={admin_private_id in remaining_ids}/{bob_private_id in remaining_ids}",
+    )
+    status5, data5 = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": private_probe, "label": "共享同文", "kind": "negative", "shared": True},
+        headers=admin_h,
+    )
+    shared_probe_id = (data5.get("prompt") or {}).get("id") or ""
+    check(
+        "prompts: 共享与私有作用域同文可共存（不被其他账号私有词挡住）",
+        status5 == 201 and bool(shared_probe_id) and data5.get("saved") == 1
+        and data5.get("duplicate") is False,
+        f"{status5} {str(data5)[:140]}",
+    )
+    status6, data6 = jcall(
+        f"{EXT}/workbench/api/prompts?kind=negative", headers=alice_h
+    )
+    shared_public = next(
+        (row for row in data6.get("prompts") or [] if row.get("id") == shared_probe_id), None
+    )
+    own_public_can = data5.get("prompt", {}).get("can_manage")
+    check(
+        "prompts: 共享词对普通账号返回不可管理，管理员返回可管理",
+        shared_public is not None and shared_public.get("can_manage") is False
+        and own_public_can is True,
+        f"{shared_public} {own_public_can}",
     )
 
     # ---- 移除「其他」分类：无法归类片段不入库、不全部分类时报错 ----
@@ -1232,54 +1386,6 @@ def main():
 
     status, _ = jcall(f"{EXT}/workbench/api/accounts/{alice_id}", "DELETE", headers=admin_h)
     check("account: 管理员能删账户", status == 200, str(status))
-
-    # ---- HTML 表单登录也必须把旧设备绑定到账号，账号撤销时才不会遗留 legacy 权限 ----
-    status, data = jcall(
-        f"{EXT}/workbench/api/accounts",
-        "POST",
-        {"username": "formuser", "password": "formpass1", "role": "user", "templates": []},
-        headers=admin_h,
-    )
-    form_account_id = (data.get("account") or {}).get("id") or ""
-    form_secret = "ab" * 16
-    with sqlite3.connect(DB) as conn:
-        conn.execute("DELETE FROM devices WHERE id='formdev000000001'")
-        conn.execute(
-            "INSERT INTO devices(id,name,ua,status,created_at,approved_at,templates,secret,account_id)"
-            " VALUES('formdev000000001','form-device','', 'approved',?,?,'[]',?,NULL)",
-            (time.time(), time.time(), form_secret),
-        )
-        conn.commit()
-    form_body = urllib.parse.urlencode({"username": "formuser", "password": "formpass1"}).encode()
-    form_req = urllib.request.Request(
-        f"{EXT}/workbench/_auth",
-        data=form_body,
-        headers={
-            "Content-Type": "application/x-www-form-urlencoded",
-            "Cookie": f"wb_device={form_secret}",
-        },
-        method="POST",
-    )
-    form_status = 0
-    try:
-        with _urlopen(form_req, 15) as form_resp:
-            form_status = form_resp.status
-            form_resp.read()
-    except urllib.error.HTTPError as exc:
-        form_status = exc.code
-    with sqlite3.connect(DB) as conn:
-        linked = conn.execute(
-            "SELECT account_id FROM devices WHERE id='formdev000000001'"
-        ).fetchone()
-    check(
-        "form-login: HTML 表单登录绑定当前旧设备",
-        bool(form_account_id) and linked is not None and linked[0] == form_account_id,
-        f"{form_status} {linked}",
-    )
-    jcall(f"{EXT}/workbench/api/accounts/{form_account_id}", "DELETE", headers=admin_h)
-    with sqlite3.connect(DB) as conn:
-        conn.execute("DELETE FROM devices WHERE id='formdev000000001'")
-        conn.commit()
 
     # ---- 会话管理：管理员踢下线 / 全部下线（App 每次冷启动都会新建会话，需要有地方清） ----
     status, data = jcall(f"{EXT}/workbench/api/accounts", headers=admin_h)
@@ -1910,8 +2016,219 @@ def main():
         f"{status} {ghost_elapsed:.2f}s",
     )
 
-    # ---- 私有图片响应必须是 private/no-store，不能被共享缓存标成 public ----
     fresh_admin_h = {"Cookie": f"wb_session={fresh_admin_session}"}
+
+    # ---- manifest/图标登录前可访问（PWA 安装与离线壳需要） ----
+    status, raw, _ = call_full(f"{BASE}/workbench/manifest.webmanifest", local_auth=False)
+    check("gate: 登录前 manifest 可访问", status == 200 and b"ComfyUI" in raw, str(status))
+
+    # ---- 备份往返保留提示词 disabled / owner / shared 与收藏，且不再导出明文令牌 ----
+    backup_dir = os.path.join(HOME, "user", "workbench", "backups")
+    backups_before = set(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else set()
+    status, data = jcall(
+        f"{EXT}/workbench/api/backup", "POST",
+        {"version": "not-a-number", "templates": [], "prompts": [], "favorites": []},
+        headers=fresh_admin_h,
+    )
+    backups_after = set(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else set()
+    check(
+        "backup: 非法版本号返回 400 且不会先生成预恢复备份",
+        status == 400 and data.get("ok") is False and backups_before == backups_after,
+        f"{status} {str(data)[:120]} before={len(backups_before)} after={len(backups_after)}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/backup", "POST",
+        {"version": 3, "templates": {"bad": True}, "prompts": [], "favorites": []},
+        headers=fresh_admin_h,
+    )
+    check(
+        "backup: 字段类型不对返回 400",
+        status == 400 and data.get("ok") is False,
+        f"{status} {str(data)[:120]}",
+    )
+
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)"
+            " VALUES('tpl-broken-json','broken','{','{\"params\":[]}',?,?,?,?)",
+            (time.time(), time.time(), "test", "broken"),
+        )
+        conn.commit()
+    status, data = jcall(
+        f"{EXT}/workbench/api/generate", "POST",
+        {"template_id": "tpl-broken-json", "params": {}, "batch": 1},
+        headers=fresh_admin_h,
+    )
+    with sqlite3.connect(DB) as conn:
+        dangling = conn.execute("SELECT COUNT(*) FROM runs WHERE template_id='tpl-broken-json'").fetchone()[0]
+        conn.execute("DELETE FROM templates WHERE id='tpl-broken-json'")
+        conn.commit()
+    check(
+        "generate: 模板 JSON 损坏时直接报错且不产生悬挂任务",
+        status == 500 and data.get("ok") is False and dangling == 0,
+        f"{status} dangling={dangling} {str(data)[:120]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "backup-preserve-probe lowres blurry", "label": "备份保留", "kind": "negative", "shared": True},
+        headers=fresh_admin_h,
+    )
+    keep_pid = (data.get("prompt") or {}).get("id") or ""
+    status, _ = jcall(
+        f"{EXT}/workbench/api/prompts/{keep_pid}", "PATCH", {"shared": False}, headers=fresh_admin_h
+    )
+    status, _ = jcall(
+        f"{EXT}/workbench/api/prompts/bulk", "POST", {"action": "disable", "ids": [keep_pid]}, headers=fresh_admin_h
+    )
+    fav_key_probe = "output/image/2026-12-09/b.png"
+    status, data = jcall(
+        f"{EXT}/workbench/api/favorites", "POST",
+        {"filename": "b.png", "subfolder": "image/2026-12-09", "type": "output", "on": True},
+        headers=fresh_admin_h,
+    )
+    check("backup: 准备测试提示词与收藏", bool(keep_pid) and status == 200, f"{keep_pid} {status}")
+    status, raw = call(f"{EXT}/workbench/api/backup", headers=fresh_admin_h)
+    payload = json.loads(raw)
+    check(
+        "backup: v3 不导出 devices/tokens 等凭据",
+        payload.get("version") == 3 and "devices" not in payload and "tokens" not in payload and "prompts" in payload,
+        str(sorted(payload.keys())),
+    )
+    stored_prompt = next((item for item in payload.get("prompts") or [] if item.get("id") == keep_pid), None)
+    check(
+        "backup: 导出保留 disabled / owner",
+        bool(stored_prompt) and stored_prompt.get("disabled") is True
+        and stored_prompt.get("owner") == f"acct:{admin_id}",
+        str(stored_prompt)[:160],
+    )
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM prompts WHERE id=?", (keep_pid,))
+        conn.execute("DELETE FROM favorites WHERE key=?", (fav_key_probe,))
+        conn.commit()
+    status, data = jcall(f"{EXT}/workbench/api/backup", "POST", payload, headers=fresh_admin_h)
+    check("backup: 再次导入成功", status == 200 and data.get("ok"), f"{status} {str(data)[:120]}")
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute(
+            "SELECT disabled, owner, shared FROM prompts WHERE id=?", (keep_pid,)
+        ).fetchone()
+        fav = conn.execute("SELECT owner FROM favorites WHERE key=?", (fav_key_probe,)).fetchone()
+        conn.execute("DELETE FROM prompts WHERE id=?", (keep_pid,))
+        conn.execute("DELETE FROM favorites WHERE key=?", (fav_key_probe,))
+        conn.commit()
+    check(
+        "backup: 恢复保留 disabled / owner / shared 与收藏归属",
+        row is not None and row[0] == 1 and row[1] == f"acct:{admin_id}" and row[2] == 0
+        and fav is not None and fav[0] == f"acct:{admin_id}",
+        f"row={row} fav={fav}",
+    )
+
+    # ---- 管理员删除图片接口只能删 output 图片，不能删任意文本文件 ----
+    junk_path = os.path.join(OUT, "not-an-image.txt")
+    with open(junk_path, "w", encoding="utf-8") as handle:
+        handle.write("keep me")
+    status, data = jcall(
+        f"{EXT}/workbench/api/images/delete", "POST",
+        {"items": [{"filename": "not-an-image.txt", "subfolder": "", "type": "output"}]},
+        headers=fresh_admin_h,
+    )
+    check(
+        "images: 管理员删除接口拒绝非图片文件且文件仍在",
+        status == 400 and os.path.isfile(junk_path),
+        f"{status} exists={os.path.isfile(junk_path)}",
+    )
+    try:
+        os.remove(junk_path)
+    except OSError:
+        pass
+
+    # ---- 删图不能把仍在执行/排队的 run 行删掉，否则后续出图记录会丢失 ----
+    active_png = os.path.join(OUT, "image", "2026-12-09", "active-delete.png")
+    with open(active_png, "wb") as handle:
+        handle.write(b"\x89PNG\r\n\x1a\n" + b"0" * 128)
+    active_items = [
+        {"index": 0, "status": "done", "prompt_id": "p1", "images": [
+            {"filename": "active-delete.png", "subfolder": "image/2026-12-09", "type": "output"}
+        ], "error": None},
+        {"index": 1, "status": "running", "prompt_id": "p2", "images": [], "error": None},
+    ]
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("active-delete-run", "tpl1", "zimage", "{}", "running", json.dumps(active_items),
+             time.time(), None, f"acct:{admin_id}", ""),
+        )
+        conn.commit()
+    status, data = jcall(
+        f"{EXT}/workbench/api/images/delete", "POST",
+        {"items": [{"filename": "active-delete.png", "subfolder": "image/2026-12-09", "type": "output"}]},
+        headers=fresh_admin_h,
+    )
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT status, items_json FROM runs WHERE id='active-delete-run'").fetchone()
+        conn.execute("DELETE FROM runs WHERE id='active-delete-run'")
+        conn.commit()
+    active_remaining = json.loads(row[1]) if row else []
+    check(
+        "images: 删除活跃批次的已出图不会删掉 run 行",
+        status == 200 and data.get("removed") == 1 and row is not None and row[0] == "running"
+        and len(active_remaining) == 2 and active_remaining[0].get("images") == [],
+        f"{status} row={row and row[0]} items={active_remaining}",
+    )
+    try:
+        if os.path.exists(active_png):
+            os.remove(active_png)
+    except OSError:
+        pass
+
+    # ---- 重启残留的幽灵任务：取消必须直接落库终态，不再永远运行 ----
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("broken-items-run", "tpl1", "zimage", "{}", "error", "{not-json", time.time(), time.time(), "", ""),
+        )
+        conn.commit()
+    status, listed_broken = jcall(f"{BASE}/workbench/api/runs?limit=10", headers=fresh_admin_h)
+    broken_row = next((item for item in listed_broken.get("runs") or [] if item.get("id") == "broken-items-run"), None)
+    status2, detail_broken = jcall(f"{BASE}/workbench/api/runs/broken-items-run", headers=fresh_admin_h)
+    check(
+        "runs: 损坏的 items_json 不会让列表/详情接口 500",
+        status == 200 and broken_row is not None and broken_row.get("batch") == 0
+        and status2 == 200 and (detail_broken.get("run") or {}).get("items") == [],
+        f"{status} {status2} {str(detail_broken)[:160]}",
+    )
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM runs WHERE id='broken-items-run'")
+        conn.commit()
+
+    stale_items = [
+        {"index": 0, "status": "running", "prompt_id": "ghost1", "images": [], "error": None},
+        {"index": 1, "status": "queued", "prompt_id": None, "images": [], "error": None},
+    ]
+    with sqlite3.connect(DB) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            ("ghost-run", "tpl1", "zimage", "{}", "running", json.dumps(stale_items), time.time(), None, "", ""),
+        )
+        conn.commit()
+    status, data = jcall(f"{BASE}/workbench/api/runs/ghost-run/cancel", "POST", {}, headers=fresh_admin_h)
+    check("runs: 取消无活跃协程的残留任务直接落库", status == 200 and data.get("cancelled") is True and data.get("stale") is True, str(data))
+    status, data = jcall(f"{BASE}/workbench/api/runs/ghost-run", headers=fresh_admin_h)
+    ghost = data.get("run") or {}
+    ghost_statuses = [item.get("status") for item in ghost.get("items") or []]
+    check(
+        "runs: 残留任务取消后状态为 cancelled 且所有项终态",
+        status == 200 and ghost.get("status") == "cancelled" and ghost_statuses == ["cancelled", "cancelled"],
+        str(ghost)[:160],
+    )
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM runs WHERE id='ghost-run'")
+        conn.commit()
+
+    # ---- 私有图片响应必须是 private/no-store，不能被共享缓存标成 public ----
     query = "filename=b.png&subfolder=image/2026-12-09&type=output"
     status, raw, headers = call_full(f"{EXT}/workbench/api/image?{query}&w=128", headers=fresh_admin_h)
     cc = {key.lower(): value for key, value in headers.items()}.get("cache-control", "")
@@ -1926,6 +2243,53 @@ def main():
         "download: 私有下载响应 no-store 且不是 public",
         "private" in cc and "no-store" in cc and "public" not in cc,
         f"{status} {cc}",
+    )
+
+    # ---- HTML 表单登录：账号会话不再依赖任何旧设备 Cookie ----
+    class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            return None
+    form_body = urllib.parse.urlencode(
+        {"username": LOCAL_ADMIN_USER, "password": LOCAL_ADMIN_PASSWORD}
+    ).encode()
+    form_req = urllib.request.Request(
+        f"{BASE}/workbench/_auth",
+        data=form_body,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        method="POST",
+    )
+    form_status = 0
+    form_cookie = ""
+    form_loc = ""
+    try:
+        with urllib.request.build_opener(_NoRedirectHandler()).open(form_req, timeout=15) as form_resp:
+            form_status = form_resp.status
+    except urllib.error.HTTPError as exc:
+        form_status = exc.code
+        form_headers = {key.lower(): value for key, value in exc.headers.items()}
+        form_loc = form_headers.get("location", "")
+        form_cookie = session_of(exc.headers)
+    check(
+        "gate: HTML 表单登录成功并下发会话 Cookie",
+        form_status == 302 and bool(form_cookie) and form_loc == "/workbench/",
+        f"{form_status} {form_loc} {form_cookie[:8]}",
+    )
+    page_req = urllib.request.Request(
+        f"{BASE}/workbench",
+        headers={"Cookie": f"wb_session={form_cookie}"},
+    )
+    page_status = 0
+    page_loc = ""
+    try:
+        with urllib.request.build_opener(_NoRedirectHandler()).open(page_req, timeout=15) as page_resp:
+            page_status = page_resp.status
+    except urllib.error.HTTPError as exc:
+        page_status = exc.code
+        page_loc = {key.lower(): value for key, value in exc.headers.items()}.get("location", "")
+    check(
+        "gate: 本页面统一重定向到 /workbench/（Service Worker scope 覆盖首页）",
+        page_status == 302 and page_loc == "/workbench/",
+        f"{page_status} {page_loc}",
     )
 
     print()

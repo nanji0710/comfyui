@@ -65,7 +65,7 @@ internal fun AuthedImage(
 ) {
     val context = LocalContext.current
     val identity = api.requestIdentity()
-    val request = remember(identity, image.filename, image.subfolder, image.type, width) {
+    val request = remember(identity, image.filename, image.subfolder, image.type, image.mtime, width) {
         ImageRequest.Builder(context)
             .data(api.imageUrl(image, width))
             .apply {
@@ -85,7 +85,7 @@ internal fun AuthedImage(
 }
 
 /**
- * 看图器用的大图：带明确的「加载中 / 失败可重试」状态；失败自动换回主线路重试一次。
+ * 看图器用的大图：带明确的「加载中 / 失败可重试」状态；失败只重试当前请求，不切换/清空当前线路。
  */
 @Composable
 internal fun ViewerImage(
@@ -117,7 +117,6 @@ internal fun ViewerImage(
             LaunchedEffect(state.result.throwable, attempt) {
                 if (attempt == 0) {
                     delay(1200)
-                    Endpoints.fallback()
                     attempt = 1
                 }
             }
@@ -134,7 +133,6 @@ internal fun ViewerImage(
                     )
                     Spacer(Modifier.height(8.dp))
                     GlassButton(onClick = {
-                        Endpoints.fallback()
                         attempt += 1
                     }) {
                         Text(
@@ -151,7 +149,6 @@ internal fun ViewerImage(
 
 /** 局域网没走成时给一句能操作的话（没有就返回 null）。 */
 internal fun lanHintNow(context: android.content.Context? = null): String? = when {
-    Endpoints.lanPairPending -> "局域网待批准 · 请在电脑端允许"
     Endpoints.lanAuthRequired -> "局域网认证失败 · 请重新登录"
     context != null && !Endpoints.lastLanProbeOk && Endpoints.lanPermissionDenied &&
         LocalNetworkPermission.isRequired(context) && !LocalNetworkPermission.isGranted(context) ->

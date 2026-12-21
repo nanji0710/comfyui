@@ -39,7 +39,6 @@ class Settings(context: Context) {
             !prefs.getString("known_accounts", "").isNullOrBlank()
         if (hasOldCredential && prefs.getString("server_id", "").isNullOrBlank()) {
             edits.remove("session_token")
-            edits.remove("device_cookie")
             edits.remove("known_accounts")
             edits.remove("cert_pins")
             edits.remove("lan_url")
@@ -135,12 +134,6 @@ class Settings(context: Context) {
             edit.apply()
         }
 
-    /** 配对后服务端下发的设备 secret cookie */
-    var deviceCookie: String
-        get() = prefs.getString("device_cookie", "").orEmpty()
-        set(value) {
-            prefs.edit().putString("device_cookie", value).apply()
-        }
 
     /**
      * 备用线路：主地址（Tailscale）连不上时自动切过去，通常是 Tailscale Funnel 的固定公网地址。
@@ -295,7 +288,6 @@ class Settings(context: Context) {
         prefs.edit()
             .remove("session_token")
             .remove("session_saved_at")
-            .remove("device_cookie")
             .remove("known_accounts")
             .remove("access_token")
             .remove("saved_password")

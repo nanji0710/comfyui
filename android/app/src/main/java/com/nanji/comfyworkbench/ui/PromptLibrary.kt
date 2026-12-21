@@ -208,10 +208,10 @@ fun PromptPickerSheet(
 
     LaunchedEffect(reload) {
         loading = true
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("prompts", "prompts")
         runCatching { api.prompts() }
             .onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     library = it
                     WorkbenchStore.savePrompts(it)
                     error = null
@@ -543,18 +543,23 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
+    LaunchedEffect(filter, categoryFilter) {
+        selectedIds = emptySet()
+        bulkDeleting = false
+    }
+
     LaunchedEffect(reload) {
         loading = true
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("prompts", "prompts")
         runCatching { api.prompts() }
             .onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     library = it
                     WorkbenchStore.savePrompts(it)
                     error = null
                 }
             }
-            .onFailure { if (epoch == WorkbenchStore.epoch) error = "读取词库失败：${it.message ?: "网络错误"}" }
+            .onFailure { if (WorkbenchStore.acceptLoad(ticket)) error = "读取词库失败：${it.message ?: "网络错误"}" }
         loading = false
     }
 
@@ -574,12 +579,17 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     val keyword = query.trim()
     val filtered = remember(library, filter, categoryFilter, keyword) {
         library.filter { item ->
-            val kindOk = when (filter) {
+            val categoryOk = when (filter) {
                 "negative" -> item.isNegative
-                else -> !item.isNegative && !PromptCategories.isHidden(item.category) &&
+                "positive" -> !item.isNegative && !PromptCategories.isHidden(item.category) &&
                     matchesPromptCategory(item, categoryFilter)
+                else -> when {
+                    item.isNegative -> categoryFilter == "all"
+                    else -> !PromptCategories.isHidden(item.category) &&
+                        matchesPromptCategory(item, categoryFilter)
+                }
             }
-            kindOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
+            categoryOk && (keyword.isBlank() || listOf(item.text, item.label, item.template)
                 .any { it.contains(keyword, ignoreCase = true) })
         }
     }
@@ -591,7 +601,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
     val categorizedIds = partsByCategory.flatMap { it.third }.map { it.id }.toSet()
     val uncategorizedPositives = positives.filter { it.id !in categorizedIds }
-    val canManage: (PromptItem) -> Boolean = { item -> isAdmin || !item.shared }
+    val canManage: (PromptItem) -> Boolean = { item -> item.canManage ?: (isAdmin || !item.shared) }
 
     fun exitSelecting() {
         selecting = false
@@ -600,7 +610,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     fun doBulk(action: String) {
-        val targetIds = filtered.filter { it.id in selectedIds && canManage(it) }.map { it.id }
+        val targetIds = library.filter { it.id in selectedIds && canManage(it) }.map { it.id }
         if (targetIds.isEmpty() || bulkBusy) return
         bulkBusy = true
         scope.launch {
@@ -638,26 +648,11 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
 
     Column(Modifier.fillMaxSize()) {
         IosNavBar(
-            title = "提示词库",
+            title = if (selecting) "已选 ${selectedIds.size} 项" else "提示词库",
             backLabel = "返回",
-            onBack = onBack,
+            onBack = { if (selecting) exitSelecting() else onBack() },
             trailing = {
-                if (selecting) {
-                    val selectable = filtered.filter { canManage(it) }
-                    val allSelected = selectable.isNotEmpty() && selectable.all { it.id in selectedIds }
-                    NavTextButton(
-                        text = if (allSelected) "取消全选" else "全选",
-                        enabled = selectable.isNotEmpty() && !bulkBusy,
-                        onClick = {
-                            selectedIds = if (allSelected) emptySet() else selectable.map { it.id }.toSet()
-                        },
-                    )
-                    NavTextButton(
-                        text = "完成",
-                        enabled = !bulkBusy,
-                        onClick = { exitSelecting() },
-                    )
-                } else {
+                if (!selecting) {
                     NavTextButton(text = "导入", onClick = { importing = true })
                     NavTextButton(
                         text = "全部复制",
@@ -669,14 +664,15 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                 }
             },
         )
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth().then(
-                if (selecting) Modifier else Modifier.navigationBarsPadding()
-            ),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
-        ) {
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().then(
+                    if (selecting) Modifier else Modifier.navigationBarsPadding()
+                ),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = if (selecting) 100.dp else 28.dp),
+                verticalArrangement = Arrangement.spacedBy(9.dp),
+            ) {
             item(key = "prompt-hero") {
                 PromptHero(
                     positives = library.count { !it.isNegative && !it.disabled && !PromptCategories.isHidden(it.category) },
@@ -820,78 +816,62 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             }
         }
         if (selecting) {
+            val selectable = filtered.filter { canManage(it) }
+            val allSelected = selectable.isNotEmpty() && selectable.all { it.id in selectedIds }
             val chosen = library.filter { it.id in selectedIds && canManage(it) }
             val allDisabled = chosen.isNotEmpty() && chosen.all { it.disabled }
             val allShared = chosen.isNotEmpty() && chosen.all { it.shared }
-            Box(
+            Row(
                 Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .background(GlassColors.Surface2)
                     .navigationBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+                    .liquidGlass(RoundedCornerShape(22.dp), GlassTone.Frost, elevation = 18.dp)
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                GlassCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 11.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            Modifier
-                                .clip(RoundedCornerShape(50))
-                                .background(GlassColors.BlueSoft)
-                                .padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            GlassIconView(GlassIcon.Check, Modifier.size(12.dp), tint = GlassColors.BlueDeep)
-                            Text(
-                                "已选 ${chosen.size} 项",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                fontWeight = FontWeight.SemiBold,
-                                color = GlassColors.BlueDeep,
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(9.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        BulkActionPill(
-                            modifier = Modifier.weight(1f),
-                            icon = if (allDisabled) GlassIcon.Check else GlassIcon.Lock,
-                            label = if (allDisabled) "启用" else "禁用",
-                            tint = if (allDisabled) GlassColors.BlueDeep else GlassColors.WarnInk,
-                            background = if (allDisabled) GlassColors.BlueSoft else GlassColors.OrangeSoft,
-                            enabled = chosen.isNotEmpty() && !bulkBusy,
-                            onClick = { doBulk(if (allDisabled) "enable" else "disable") },
-                        )
-                        if (isAdmin) {
-                            BulkActionPill(
-                                modifier = Modifier.weight(1f),
-                                icon = if (allShared) GlassIcon.Close else GlassIcon.Globe,
-                                label = if (allShared) "取消共享" else "开启共享",
-                                tint = if (allShared) GlassColors.InkSoft else GlassColors.BlueDeep,
-                                background = if (allShared) GlassColors.Fill else GlassColors.BlueSoft,
-                                enabled = chosen.isNotEmpty() && !bulkBusy,
-                                onClick = { doBulk(if (allShared) "unshare" else "share") },
-                            )
-                        }
-                        BulkActionPill(
-                            modifier = Modifier.weight(1f),
-                            icon = GlassIcon.Trash,
-                            label = "删除",
-                            tint = GlassColors.DangerInk,
-                            background = GlassColors.RedSoft,
-                            enabled = chosen.isNotEmpty() && !bulkBusy,
-                            onClick = { bulkDeleting = true },
-                        )
-                    }
+                SelectAction(
+                    icon = GlassIcon.Check,
+                    label = if (allSelected) "取消全选" else "全选",
+                    modifier = Modifier.weight(1f),
+                    enabled = selectable.isNotEmpty() && !bulkBusy,
+                    onClick = {
+                        selectedIds = if (allSelected) emptySet() else selectable.map { it.id }.toSet()
+                    },
+                )
+                SelectAction(
+                    icon = if (allDisabled) GlassIcon.Check else GlassIcon.Lock,
+                    label = if (allDisabled) "启用" else "禁用",
+                    modifier = Modifier.weight(1f),
+                    enabled = chosen.isNotEmpty() && !bulkBusy,
+                    onClick = { doBulk(if (allDisabled) "enable" else "disable") },
+                )
+                if (isAdmin) {
+                    SelectAction(
+                        icon = if (allShared) GlassIcon.Close else GlassIcon.Globe,
+                        label = if (allShared) "取消共享" else "共享",
+                        modifier = Modifier.weight(1f),
+                        enabled = chosen.isNotEmpty() && !bulkBusy,
+                        onClick = { doBulk(if (allShared) "unshare" else "share") },
+                    )
                 }
+                SelectAction(
+                    icon = GlassIcon.Trash,
+                    label = "删除",
+                    modifier = Modifier.weight(1f),
+                    danger = true,
+                    enabled = chosen.isNotEmpty() && !bulkBusy,
+                    onClick = { bulkDeleting = true },
+                )
+                SelectAction(
+                    icon = GlassIcon.Close,
+                    label = "完成",
+                    modifier = Modifier.weight(1f),
+                    onClick = { exitSelecting() },
+                )
             }
+        }
         }
     }
 
@@ -972,44 +952,6 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             }
             else -> exitSelecting()
         }
-    }
-}
-
-@Composable
-private fun BulkActionPill(
-    modifier: Modifier = Modifier,
-    icon: GlassIcon,
-    label: String,
-    tint: Color,
-    background: Color,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .background(background)
-            .clickable(
-                enabled = enabled,
-                interactionSource = null,
-                indication = null,
-                onClick = onClick,
-            )
-            .alpha(if (enabled) 1f else 0.45f)
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        GlassIconView(icon, Modifier.size(14.dp), tint = tint)
-        Spacer(Modifier.width(5.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-            fontWeight = FontWeight.SemiBold,
-            color = tint,
-            maxLines = 1,
-        )
     }
 }
 

@@ -121,18 +121,19 @@ internal fun ProfileScreen(
     }
 
     LaunchedEffect(isAdmin, refreshKey, permissionRevision) {
-        val epoch = WorkbenchStore.epoch
         if (isAdmin) {
+            val ticket = WorkbenchStore.beginLoad("profile", "status")
             runCatching { api.status() }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     WorkbenchStore.status = it
                     statusJson = it
                 }
             }
         }
         if (WorkbenchStore.prompts == null || WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
+            val ticket = WorkbenchStore.beginLoad("profile", "prompts")
             runCatching { api.prompts() }.onSuccess { list ->
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     WorkbenchStore.savePrompts(list)
                     promptCount = list.size
                 }
@@ -141,8 +142,9 @@ internal fun ProfileScreen(
             promptCount = WorkbenchStore.prompts?.size ?: 0
         }
         if (WorkbenchStore.gallery == null || WorkbenchStore.isStale(WorkbenchStore.galleryAt, WorkbenchStore.TTL_GALLERY)) {
+            val ticket = WorkbenchStore.beginLoad("profile", "gallery")
             runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     WorkbenchStore.saveGallery(it, WorkbenchStore.favorites)
                     galleryCount = it.flatMap { run -> run.images }.distinctBy { favKey(it) }.size
                 }
@@ -763,7 +765,6 @@ internal fun ConnectionScreen(
         Endpoints.lastLanProbeOk -> "局域网探测：${settings.lanUrl} 可用"
         LocalNetworkPermission.isRequired(context) && !LocalNetworkPermission.isGranted(context) ->
             "未授予「本地网络」权限：Android 17 会拦截 192.168.x.x 访问"
-        Endpoints.lanPairPending -> "局域网探测：等待电脑端批准这台设备"
         Endpoints.lanAuthRequired -> "局域网探测：会话或口令未通过（401），请重新登录/检查"
         else -> "局域网探测：${settings.lanUrl} 不可达（检查同一 Wi-Fi / Windows 防火墙）"
     }

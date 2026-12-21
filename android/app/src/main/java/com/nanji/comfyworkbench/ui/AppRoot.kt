@@ -78,6 +78,7 @@ import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.InstallOutcome
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
+import com.nanji.comfyworkbench.data.LoginResult
 import com.nanji.comfyworkbench.data.Me
 import com.nanji.comfyworkbench.data.NotificationNav
 import com.nanji.comfyworkbench.data.RunMonitor
@@ -131,6 +132,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var error by remember { mutableStateOf<String?>(null) }
     // 冷启动时本地已有会话就直接进主页，再由后台校验；只有服务端明确返回 401 才回登录页。
     var pairGate by remember { mutableStateOf(!settings.hasStoredSession()) }
+    // 首次管理员初始密码：服务端要求先设置新密码，令牌仍有效，成功后才能进入正常页面。
+    var passwordChangeRequired by remember { mutableStateOf(WorkbenchStore.me?.passwordChangeRequired == true) }
     var routeResolved by remember { mutableStateOf(false) }
     var booting by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -259,7 +262,12 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         if (nextRole.isNotBlank()) accountRole = nextRole
         // 剩余额度也要跟着刷新：首页服务卡和模板表单页都读 WorkbenchStore.me?.remaining
         val quotaChanged = WorkbenchStore.me?.remaining != me.remaining || WorkbenchStore.me?.expired != me.expired
-        if (persist && (changed || quotaChanged || WorkbenchStore.me == null)) WorkbenchStore.saveMe(me)
+        val cacheGate = WorkbenchStore.me?.passwordChangeRequired == true
+        val passwordGateChanged = passwordChangeRequired != me.passwordChangeRequired || cacheGate != me.passwordChangeRequired
+        passwordChangeRequired = me.passwordChangeRequired
+        if (persist && (changed || quotaChanged || passwordGateChanged || WorkbenchStore.me == null)) {
+            WorkbenchStore.saveMe(me)
+        }
     }
 
     fun refreshAccountRole() {
@@ -316,20 +324,35 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             return
         }
         scope.launch {
-            val epoch = WorkbenchStore.epoch
+            val ticket = WorkbenchStore.beginLoad("root", "templates")
             runCatching { api.templates() }
                 .onSuccess { (list, admin) ->
-                    if (epoch != WorkbenchStore.epoch) return@onSuccess
+                    if (!WorkbenchStore.acceptLoad(ticket)) return@onSuccess
                     WorkbenchStore.saveTemplates(list, admin)
                     val id = list.firstOrNull { it.name == name }?.id
                     if (id != null) openTemplate(id) else error = "找不到工作流「$name」，可能已下线"
                 }
-                .onFailure { if (epoch == WorkbenchStore.epoch) error = it.message }
+                .onFailure { if (WorkbenchStore.acceptLoad(ticket)) error = it.message }
         }
     }
 
-    fun resetNavigation() {
+    /** 按模板 id 打开；旧任务没有 template_id 时回退按名字查找。 */
+    fun openTemplateRef(id: String, name: String) {
+        when {
+            id.isNotBlank() -> openTemplate(id)
+            name.isNotBlank() -> openTemplateByName(name)
+            else -> error = "找不到该工作流，可能已下线"
+        }
+    }
+
+    /** 离开模板表单：顺手清掉未提交草稿，避免下次进入时旧提示词仍留在输入框。 */
+    fun closeDetail() {
+        detail?.let { WorkbenchStore.clearDraft(it.id) }
         detail = null
+    }
+
+    fun resetNavigation() {
+        closeDetail()
         subStack = emptyList()
         gallerySelecting = false
         tab = Tab.Create
@@ -341,6 +364,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         settings.sessionToken = ""
         WorkbenchStore.clear()
         accountRole = ""
+        passwordChangeRequired = false
         booting = message
         resetNavigation()
         pairGate = true
@@ -364,17 +388,25 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
             val epoch = WorkbenchStore.epoch
             val started = System.currentTimeMillis()
+            val meTicket = WorkbenchStore.beginLoad("root", "me")
             val meResult = runCatching { api.me() }
             val ok = meResult.isSuccess
             if (epoch == WorkbenchStore.epoch) {
                 liveLatency = if (ok) System.currentTimeMillis() - started else -1
-                meResult.getOrNull()?.let { me -> applyMe(me) }
+                if (WorkbenchStore.acceptLoad(meTicket)) {
+                    meResult.getOrNull()?.let { me -> applyMe(me) }
+                }
             }
             if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
                 if (epoch == WorkbenchStore.epoch) {
                     dropSession("登录已过期，或已在其他设备登录/被停用，请重新登录")
                 }
                 return@LaunchedEffect
+            }
+            // 当前线路请求失败（非 401）：由 15s 轮询重新选路，而不是在 Api.call 里静默切公网。
+            if (!ok && System.currentTimeMillis() - Endpoints.lastResolvedAt > 10_000) {
+                runCatching { Endpoints.resolve(context, settings) }
+                refreshRouteState()
             }
             routeFallback = Endpoints.activeIsFallback
             routeLabel = Endpoints.activeLabel(settings)
@@ -401,30 +433,31 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         // 注意：登录前不要在启动阶段自动拉起 Tailscale。
         // 同 Wi-Fi 下应该走局域网；只有登录后仍确定不在 Wi-Fi 且主线路是 Tailscale 时才提示/拉起。
         scope.launch {
-            val epoch = WorkbenchStore.epoch
+            val ticket = WorkbenchStore.beginLoad("root", "templates")
             runCatching { api.templates() }.onSuccess { (list, admin) ->
-                if (epoch == WorkbenchStore.epoch) WorkbenchStore.saveTemplates(list, admin)
+                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.saveTemplates(list, admin)
             }
         }
         scope.launch {
-            val epoch = WorkbenchStore.epoch
+            val ticket = WorkbenchStore.beginLoad("root", "gallery")
             runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) WorkbenchStore.saveGallery(it, null)
+                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.saveGallery(it, null)
             }
         }
         scope.launch { runCatching { RunMonitor.refreshNow(minIntervalMs = 800L) } }
         scope.launch {
-            val epoch = WorkbenchStore.epoch
+            val ticket = WorkbenchStore.beginLoad("root", "prompts")
             runCatching { api.prompts() }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) WorkbenchStore.savePrompts(it)
+                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.savePrompts(it)
             }
         }
-        if (!pairGate && WorkbenchStore.isStale(WorkbenchStore.meAt, WorkbenchStore.TTL_ME)) {
-            val epoch = WorkbenchStore.epoch
+        // 冷启动已有会话时立即确认 /api/me：即使缓存未过期也要感知 password_change_required。
+        if (!pairGate) {
+            val ticket = WorkbenchStore.beginLoad("root", "me")
             runCatching { api.me() }
-                .onSuccess { if (epoch == WorkbenchStore.epoch) applyMe(it) }
+                .onSuccess { if (WorkbenchStore.acceptLoad(ticket)) applyMe(it) }
                 .onFailure { error ->
-                    if (epoch == WorkbenchStore.epoch && (error as? ApiException)?.code == 401) {
+                    if (WorkbenchStore.acceptLoad(ticket) && (error as? ApiException)?.code == 401) {
                         dropSession("登录已过期，请重新登录")
                     }
                 }
@@ -472,8 +505,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
 
     val navRunId by NotificationNav.runId.collectAsState()
-    LaunchedEffect(navRunId, pairGate, routeResolved) {
-        if (pairGate || !routeResolved || navRunId.isNullOrBlank()) return@LaunchedEffect
+    LaunchedEffect(navRunId, pairGate, routeResolved, passwordChangeRequired) {
+        if (pairGate || passwordChangeRequired || !routeResolved || navRunId.isNullOrBlank()) return@LaunchedEffect
         val target = navRunId.orEmpty()
         NotificationNav.consume()
         val info = runCatching { api.run(target) }.getOrNull()
@@ -500,9 +533,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         }
     }
 
-    if (pairGate) {
+    if (pairGate && !passwordChangeRequired) {
         LoginScreen(api, settings, booting) { loginRole ->
             pairGate = false
+            passwordChangeRequired = false
             booting = null
             baseUrl = settings.baseUrl
             resetNavigation()
@@ -518,9 +552,39 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             // 这里直接按当前 active 线路刷新状态，避免再次清空线路重复探测。
             refreshRouteState()
             scope.launch {
-                runCatching { api.me() }.onSuccess { me -> applyMe(me) }
+                val epoch = WorkbenchStore.epoch
+                runCatching { api.me() }.onSuccess { me ->
+                    if (epoch == WorkbenchStore.epoch) applyMe(me)
+                }
             }
         }
+        return
+    }
+
+    if (passwordChangeRequired) {
+        ChangePasswordScreen(
+            api = api,
+            title = "请设置新密码",
+            description = "首次登录需要先修改初始密码（至少 4 位），保存后继续使用当前会话。",
+            onChanged = {
+                val epoch = WorkbenchStore.epoch
+                // 改密接口已经成功：先清掉本地缓存的强制改密标记，避免下次启动又误弹。
+                WorkbenchStore.me?.let { cached ->
+                    if (cached.passwordChangeRequired) {
+                        WorkbenchStore.saveMe(cached.copy(passwordChangeRequired = false))
+                    }
+                }
+                passwordChangeRequired = false
+                runCatching { api.me() }
+                    .onSuccess { me -> if (epoch == WorkbenchStore.epoch) applyMe(me) }
+                    .onFailure { err ->
+                        // 改密已经成功：仅本次刷新失败也先放行，后台 15s 轮询会继续刷新账号信息
+                        if (epoch == WorkbenchStore.epoch) {
+                            error = "刷新账号信息失败：${err.message ?: "网络错误"}"
+                        }
+                    }
+            },
+        )
         return
     }
 
@@ -560,7 +624,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
 
     BackHandler(enabled = subStack.isNotEmpty()) { pop() }
-    BackHandler(enabled = subStack.isEmpty() && detail != null) { detail = null }
+    BackHandler(enabled = subStack.isEmpty() && detail != null) { closeDetail() }
 
     val tabs = listOf(Tab.Create, Tab.Gallery, Tab.Tasks, Tab.Profile)
     val imeInsets = WindowInsets.ime
@@ -575,20 +639,19 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 api = api,
                 template = detail!!,
                 isAdmin = isAdmin,
-                onBack = { detail = null },
+                onBack = { closeDetail() },
                 onOpenTasks = {
-                    detail = null
+                    closeDetail()
                     subStack = emptyList()
                     tab = Tab.Tasks
                 },
                 onOpenGallery = {
-                    detail = null
+                    closeDetail()
                     subStack = emptyList()
                     tab = Tab.Gallery
                 },
-                onOpenPrompts = { push(SubPage.Prompts) },
                 onOpenCreate = {
-                    detail = null
+                    closeDetail()
                     subStack = emptyList()
                     tab = Tab.Create
                 },
@@ -611,7 +674,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         tab = Tab.Profile
                     },
                     onOpenTemplate = { openTemplate(it) },
-                    onNeedPair = { pairGate = true },
+                    onMeLoaded = { me -> applyMe(me) },
+                    onPasswordRequired = { passwordChangeRequired = true },
                     onOpenPrompts = { push(SubPage.Prompts) },
                     onOpenGallery = {
                         subStack = emptyList()
@@ -633,7 +697,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     api = api,
                     onGoGenerate = { tab = Tab.Create },
                     onOpenGallery = { tab = Tab.Gallery },
-                    onOpenTemplate = { openTemplateByName(it) },
+                    onOpenTemplate = { id, name -> openTemplateRef(id, name) },
                 )
                 Tab.Profile -> ProfileScreen(
                     api = api,
@@ -664,23 +728,32 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             settings.sessionToken = ""
                             WorkbenchStore.clear()
                             accountRole = ""
+                            passwordChangeRequired = false
                             pairGate = true
                         } else {
                             settings.sessionToken = token
                             settings.savedUsername = name
                             WorkbenchStore.clear()
                             WorkbenchStore.setServer(settings.cacheKey())
+                            passwordChangeRequired = false
                             resetNavigation()
                             val epoch = WorkbenchStore.epoch
                             scope.launch {
-                                val ok = runCatching { api.me() }
-                                    .onSuccess { me -> if (epoch == WorkbenchStore.epoch) applyMe(me) }
-                                    .isSuccess
-                                if (!ok) {
-                                    settings.forgetAccount(name)
-                                    settings.sessionToken = ""
-                                    accountRole = ""
-                                    pairGate = true
+                                val result = runCatching { api.me() }
+                                result.onSuccess { me -> if (epoch == WorkbenchStore.epoch) applyMe(me) }
+                                val err = result.exceptionOrNull()
+                                if (epoch == WorkbenchStore.epoch) {
+                                    if (err is ApiException && err.code == 401) {
+                                        // 仅明确 401 才认为会话失效并移除保存的账号
+                                        settings.forgetAccount(name)
+                                        settings.sessionToken = ""
+                                        accountRole = ""
+                                        passwordChangeRequired = false
+                                        pairGate = true
+                                    } else if (err != null) {
+                                        // 网络/线路错误：保留账号和会话，只提示，不误删
+                                        error = "切换账号失败：${err.message ?: "网络错误"}"
+                                    }
                                 }
                                 refreshRouteState()
                             }
@@ -702,6 +775,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         WorkbenchStore.clear()
                         WorkbenchStore.setServer(settings.cacheKey())
                         accountRole = ""
+                        passwordChangeRequired = false
                         resetNavigation()
                         pairGate = true
                     },
@@ -800,7 +874,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     selectedIndex = tabs.indexOf(tab),
                     onSelect = { i ->
                         tab = tabs[i]
-                        detail = null
+                        closeDetail()
                         subStack = emptyList()
                         gallerySelecting = false
                     },
@@ -863,6 +937,8 @@ private fun LoginScreen(
     var password by remember { mutableStateOf("") }
     var status by remember { mutableStateOf(initialStatus) }
     var busy by remember { mutableStateOf(false) }
+    var mustChangePassword by remember { mutableStateOf(false) }
+    var pendingLoginRole by remember { mutableStateOf("user") }
     var vpnOn by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
@@ -961,11 +1037,11 @@ private fun LoginScreen(
                 }
 
                 var lastError: Exception? = null
-                var account: JSONObject? = null
+                var loginResult: LoginResult? = null
                 for (base in verifiedCandidates) {
                     try {
                         if (!Endpoints.forceBase(base, settings)) continue
-                        account = api.login(username.trim(), password, connectTimeoutMs = 4000, readTimeoutMs = 10000)
+                        loginResult = api.login(username.trim(), password, connectTimeoutMs = 4000, readTimeoutMs = 10000)
                         break
                     } catch (e: com.nanji.comfyworkbench.data.ApiException) {
                         lastError = e
@@ -975,19 +1051,26 @@ private fun LoginScreen(
                         lastError = e
                     }
                 }
-                if (account == null) {
+                if (loginResult == null) {
                     Endpoints.fallback()
                     status = (lastError?.message ?: "登录失败") +
                         "\n试过：" + verifiedCandidates.joinToString("、") { it.removePrefix("http://").removePrefix("https://") }
                     return@launch
                 }
-                val loginRole = account.optString("role").trim().ifBlank { "user" }
+                val loginRole = loginResult.account?.optString("role").orEmpty().trim().ifBlank { "user" }
                 settings.savedUsername = username.trim()
                 settings.rememberAccount(
                     username.trim(),
                     settings.sessionToken,
                     loginRole,
                 )
+                if (loginResult.passwordChangeRequired) {
+                    // 首次初始密码：先展示设置新密码界面，成功后继续登录完成流程
+                    pendingLoginRole = loginRole
+                    status = null
+                    mustChangePassword = true
+                    return@launch
+                }
                 WorkbenchStore.clear()
                 // 保留刚登录成功的线路作为 /api/info 的入口，解析完再按规则决定最终线路。
                 // 不再先 fallback() 清空，否则会丢掉登录成功的公网/局域网线路并重复超时。
@@ -1000,6 +1083,24 @@ private fun LoginScreen(
                 busy = false
             }
         }
+    }
+
+    if (mustChangePassword) {
+        ChangePasswordScreen(
+            api = api,
+            title = "设置新密码",
+            description = "首次登录需要为账号设置新密码（至少 4 位），保存后进入工作台。",
+            initialError = status,
+            onChanged = {
+                val role = pendingLoginRole.ifBlank { "user" }
+                WorkbenchStore.clear()
+                // 保留刚登录成功的线路作为 /api/info 的入口，解析完再按规则决定最终线路。
+                Endpoints.resolve(context, settings)
+                status = null
+                onDone(role)
+            },
+        )
+        return
     }
 
     Box(
@@ -1251,6 +1352,162 @@ private fun LoginScreen(
                 )
             }
 
+            Spacer(Modifier.height(18.dp))
+        }
+    }
+}
+
+/** 首次强制改密界面：两次输入至少 4 位，调用当前会话的 /api/me/password。 */
+@Composable
+private fun ChangePasswordScreen(
+    api: WorkbenchApi,
+    title: String,
+    description: String,
+    initialError: String? = null,
+    onChanged: suspend () -> Unit,
+) {
+    var password by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var showPassword by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var status by remember { mutableStateOf(initialError) }
+    val scope = rememberCoroutineScope()
+
+    fun submit() {
+        if (busy) return
+        if (password.length < 4) {
+            status = "新密码至少 4 位"
+            return
+        }
+        if (password != confirm) {
+            status = "两次输入的新密码不一致"
+            return
+        }
+        busy = true
+        status = "正在保存…"
+        scope.launch {
+            try {
+                api.changeOwnPassword(password)
+                status = null
+                onChanged()
+            } catch (e: Exception) {
+                status = e.message ?: "修改密码失败"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    Box(
+        Modifier
+            .fillMaxSize()
+            .background(Brush.linearGradient(listOf(GlassColors.PageTop, GlassColors.Bg))),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(46.dp))
+            Box(
+                Modifier
+                    .size(64.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(Brush.linearGradient(listOf(Color(0xFF65BEFF), GlassColors.Blue, Color(0xFF5559EA)))),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassIconView(GlassIcon.Lock, Modifier.size(30.dp), tint = Color.White)
+            }
+            Spacer(Modifier.height(18.dp))
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineLarge.copy(fontSize = 27.sp, lineHeight = 31.sp),
+                fontWeight = FontWeight.Bold,
+                color = GlassColors.Ink,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                description,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                color = GlassColors.InkSoft,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 6.dp),
+            )
+            Spacer(Modifier.height(20.dp))
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .liquidGlass(RoundedCornerShape(23.dp), GlassTone.Frost, elevation = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+            ) {
+                LoginField(
+                    label = "新密码（至少 4 位）",
+                    icon = GlassIcon.Lock,
+                    value = password,
+                    onValueChange = { password = it },
+                    placeholder = "新密码",
+                    keyboardType = KeyboardType.Password,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailing = {
+                        Box(
+                            Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                    showPassword = !showPassword
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            GlassIconView(
+                                if (showPassword) GlassIcon.EyeOff else GlassIcon.Eye,
+                                Modifier.size(18.dp),
+                                tint = GlassColors.InkFaint,
+                            )
+                        }
+                    },
+                )
+                LoginDivider()
+                LoginField(
+                    label = "确认新密码",
+                    icon = GlassIcon.Lock,
+                    value = confirm,
+                    onValueChange = { confirm = it },
+                    placeholder = "再输入一次",
+                    keyboardType = KeyboardType.Password,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                )
+                Spacer(Modifier.height(14.dp))
+                GlassButton(
+                    onClick = { submit() },
+                    enabled = !busy,
+                    filled = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 14.dp),
+                ) {
+                    if (busy) {
+                        CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = Color.White)
+                        Spacer(Modifier.width(8.dp))
+                        Text("保存中…", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    } else {
+                        Text("保存并继续", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.5.sp)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            status?.let {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    it,
+                    color = GlassColors.Warn,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                    modifier = Modifier.padding(horizontal = 4.dp),
+                )
+            }
             Spacer(Modifier.height(18.dp))
         }
     }

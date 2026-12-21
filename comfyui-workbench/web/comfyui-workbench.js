@@ -1062,61 +1062,24 @@ function createDock() {
   applyDockTheme();
 }
 
-/* ------------------------------------------------------------------ 设备提醒 */
-
-const knownPendingDevices = new Set();
-let deviceBaselineReady = false;
-
-async function pollDevices() {
-  try {
-    const response = await api.fetchApi("/workbench/api/devices");
-    const data = await response.json();
-    if (!data.ok) return;
-    const pending = (data.devices || []).filter((item) => item.status === "pending");
-
-    /* 首次只记录基线：历史 pending 不弹，避免每次刷新页面都刷屏 */
-    if (!deviceBaselineReady) {
-      deviceBaselineReady = true;
-      for (const device of pending) knownPendingDevices.add(device.id);
-      return;
-    }
-
-    for (const device of pending) {
-      if (knownPendingDevices.has(device.id)) continue;
-      knownPendingDevices.add(device.id);
-      const addr = device.addr ? `，地址 ${device.addr}` : "，地址未记录";
-      toast(`新设备请求连接：${device.name || "未命名设备"}${addr}\n打开「📋 管理」→ 设备授权 点「允许」`);
-    }
-    for (const id of [...knownPendingDevices]) {
-      if (!pending.some((device) => device.id === id)) knownPendingDevices.delete(id);
-    }
-  } catch {
-    /* ignore */
-  }
-}
-
-function startDeviceWatch() {
-  pollDevices();
-  setInterval(pollDevices, 8000);
-}
-
 /* ------------------------------------------------------------------ 启动 */
 
-/* /api/me 区分三类：admin 管理员、anonymous 未登录、user 已登录普通账号。
-   未登录仍显示「管理」入口（点开就是登录页），已登录的非管理员才隐藏；
-   401/403/断网都当作管理员，避免误伤本机。 */
+/* /api/me 区分三类：admin 管理员、user 已登录普通账号、anonymous 未知/未登录。
+   只有 200 且 admin=true 才显示发布与自动同步；其余（401/403、网络错误、未登录）一律保守当作 anonymous，
+   只保留安全的管理入口，绝不向普通账号或未知状态暴露发布能力。 */
 async function detectAdminRole() {
   try {
     const response = await api.fetchApi("/workbench/api/me");
-    if (!response.ok) return "admin";
-    const data = await response.json();
-    if (data && data.ok === true) {
-      if (data.admin === true) return "admin";
-      return data.account ? "user" : "anonymous";
-    }
-    return "admin";
+    if (response.status !== 200) return "anonymous";
+    const data = await response.json().catch(() => null);
+    if (!data || data.ok === false) return "anonymous";
+    // 首次管理员初始密码登录后服务端只开放改密接口：此时不能展示发布/自动同步，否则每个请求都会 403。
+    if (data.password_change_required === true) return "anonymous";
+    if (data.admin === true) return "admin";
+    if (data.account) return "user";
+    return "anonymous";
   } catch {
-    return "admin";
+    return "anonymous";
   }
 }
 
@@ -1148,12 +1111,12 @@ async function boot() {
 
   const role = await detectAdminRole();
   if (role === "user") {
-    console.info("[workbench] 当前设备不是管理员，隐藏画布发布入口");
+    console.info("[workbench] 当前账号不是管理员，隐藏画布发布入口");
     return;
   }
 
   injectStyles();
-  if (role === "anonymous") {
+  if (role !== "admin") {
     createAdminEntryDock();
     watchTheme();
     watchResize();
@@ -1165,7 +1128,6 @@ async function boot() {
   watchResize();
   scheduleDockLayout();
   startAutoSync();
-  startDeviceWatch();
 }
 
 app.registerExtension({

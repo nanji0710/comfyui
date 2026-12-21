@@ -1,77 +1,94 @@
 package com.nanji.comfyworkbench.data
 
+import com.nanji.comfyworkbench.ui.submitValues
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AppLogicTest {
 
-    private fun run(
-        id: String,
-        status: String = "running",
-        progress: Int = -1,
-        batch: Int = 4,
-        remaining: Int = 4,
-        executing: Boolean = true,
-    ) = QueueRun(
-        id = id,
-        templateName = "zimage",
-        status = status,
-        createdAt = 1.0,
-        duration = null,
-        imageCount = 0,
-        batch = batch,
-        error = null,
-        remaining = remaining,
-        executing = executing,
-        progress = progress,
+    private fun spec(
+        key: String,
+        type: String = "text",
+        default: Any? = null,
+        integer: Boolean = false,
+        random: Boolean = false,
+    ) = ParamSpec(
+        key = key,
+        label = key,
+        type = type,
+        default = default,
+        min = null,
+        max = null,
+        step = null,
+        options = emptyList(),
+        multiline = false,
+        integer = integer,
+        random = random,
     )
 
+    private fun template(vararg params: ParamSpec) =
+        TemplateDetail(id = "tpl", name = "T", params = params.toList(), source = null)
+
     @Test
-    fun mergeQueueProgress_keepsMonotonicForActiveRuns() {
-        val first = listOf(run("r1", progress = 25))
-        val stale = listOf(run("r1", progress = 0))
-        val merged = mergeQueueProgress(first, stale)
-        assertEquals(25, merged.single().progress)
+    fun randomSeedKeysForSubmit_onlyIncludesEnabledRandomParams() {
+        val tpl = template(
+            spec("seed_a", "number", 1, integer = true, random = true),
+            spec("seed_b", "number", 2, integer = true, random = true),
+            spec("seed_c", "number", 3, integer = true, random = true),
+            spec("steps", "number", 8, integer = true, random = false),
+        )
+        val keys = randomSeedKeysForSubmit(
+            tpl,
+            mapOf("seed_a" to false, "seed_b" to true),
+        )
+        // seed_c 缺省按开启处理；seed_a 固定不随机；steps 不是 random 参数
+        assertEquals(setOf("seed_b", "seed_c"), keys)
     }
 
     @Test
-    fun mergeQueueProgress_acceptsHigherOrEqualProgress() {
-        val first = listOf(run("r1", progress = 25))
-        val higher = listOf(run("r1", progress = 50))
-        assertEquals(50, mergeQueueProgress(first, higher).single().progress)
-        assertEquals(25, mergeQueueProgress(first, listOf(run("r1", progress = 25))).single().progress)
+    fun submitValues_omitsRandomSeedsAndKeepsFixedSeedExplicitly() {
+        val tpl = template(
+            spec("seed_a", "number", 42, integer = true, random = true),
+            spec("seed_b", "number", 7, integer = true, random = true),
+            spec("steps", "number", 8, integer = true),
+            spec("prompt", "text", ""),
+        )
+        val values = mapOf(
+            "seed_a" to 123,
+            "seed_b" to 7,
+            "steps" to 12,
+            "prompt" to "cat",
+        )
+        val submitted = submitValues(
+            tpl,
+            values,
+            mapOf("seed_a" to false, "seed_b" to true),
+        )
+        // 固定种子显式保留（即使值和默认值一致）；随机种子省略；普通参数照常提交
+        assertEquals(
+            mapOf("seed_a" to 123, "steps" to 12, "prompt" to "cat"),
+            submitted,
+        )
+        assertEquals(
+            setOf("seed_b"),
+            randomSeedKeysForSubmit(tpl, mapOf("seed_a" to false, "seed_b" to true)),
+        )
     }
 
     @Test
-    fun mergeQueueProgress_ignoresUnknownPlaceholderFromServer() {
-        val first = listOf(run("r1", progress = 50))
-        val unknown = listOf(run("r1", progress = -1))
-        assertEquals(50, mergeQueueProgress(first, unknown).single().progress)
-    }
-
-    @Test
-    fun mergeQueueProgress_doesNotFreezeFinishedRuns() {
-        val first = listOf(run("r1", progress = 50))
-        val done = listOf(run("r1", status = "done", progress = 100))
-        assertEquals(100, mergeQueueProgress(first, done).single().progress)
-    }
-
-    @Test
-    fun mergeQueueProgress_newRunStartsFromItsOwnValue() {
-        val merged = mergeQueueProgress(emptyList(), listOf(run("r2", progress = 10)))
-        assertEquals(10, merged.single().progress)
-    }
-
-    @Test
-    fun mergeQueueProgress_keepsOtherFieldsAndOrder() {
-        val first = listOf(run("r1", progress = 40, remaining = 3), run("r2", progress = 10))
-        val incoming = listOf(run("r2", progress = 5), run("r1", progress = 20, remaining = 2))
-        val merged = mergeQueueProgress(first, incoming)
-        assertEquals(listOf("r2", "r1"), merged.map { it.id })
-        assertEquals(10, merged[0].progress)
-        assertEquals(40, merged[1].progress)
-        assertEquals(2, merged[1].remaining)
+    fun submitValues_missingSeedToggleDefaultsToRandom() {
+        val tpl = template(
+            spec("seed", "number", 5, integer = true, random = true),
+            spec("prompt", "text", ""),
+        )
+        val submitted = submitValues(
+            tpl,
+            mapOf("seed" to 99, "prompt" to "dog"),
+            emptyMap(),
+        )
+        assertEquals(mapOf("prompt" to "dog"), submitted)
+        assertEquals(setOf("seed"), randomSeedKeysForSubmit(tpl, emptyMap()))
     }
 
     @Test

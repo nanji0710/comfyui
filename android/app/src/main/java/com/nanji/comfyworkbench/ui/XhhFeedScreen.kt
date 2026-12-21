@@ -62,6 +62,8 @@ internal fun XhhFeedScreen(
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedPost by remember { mutableStateOf<XhhPost?>(null) }
+    var statusCheck by remember { mutableStateOf(0) }
+    var requestGeneration by remember { mutableStateOf(0) }
     val seenIds = remember { mutableSetOf<String>() }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
@@ -72,8 +74,11 @@ internal fun XhhFeedScreen(
         } else {
             if (loading || loadingMore || !hasMore || cursor.isBlank()) return
         }
+        val generation = requestGeneration + 1
+        requestGeneration = generation
         if (reset) {
             loading = true
+            loadingMore = false
         } else {
             loadingMore = true
         }
@@ -81,19 +86,29 @@ internal fun XhhFeedScreen(
         scope.launch {
             try {
                 val page = api.xhhFeed(cursor = if (reset) null else cursor, limit = 12)
+                if (generation != requestGeneration) return@launch
                 if (reset) {
                     seenIds.clear()
                     page.posts.forEach { seenIds.add(it.id) }
                     posts = page.posts.sortedWith(xhhFeedOrder)
+                    cursor = page.cursor
+                    // 空首页或空游标视为没有更多，避免自动加载空转
+                    hasMore = page.hasMore && page.posts.isNotEmpty() && page.cursor.isNotBlank()
                 } else {
                     val fresh = page.posts.filter { seenIds.add(it.id) }
-                    posts = (posts + fresh).sortedWith(xhhFeedOrder)
+                    if (fresh.isEmpty()) {
+                        // 空页或全是重复旧帖：立即停止自动加载，等待用户刷新
+                        hasMore = false
+                    } else {
+                        posts = (posts + fresh).sortedWith(xhhFeedOrder)
+                        cursor = page.cursor
+                        hasMore = page.hasMore && page.cursor.isNotBlank()
+                    }
                 }
-                cursor = page.cursor
-                hasMore = page.hasMore
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (generation != requestGeneration) return@launch
                 val apiError = e as? ApiException
                 if (apiError?.code == 401 || apiError?.errorCode == "need_login") {
                     posts = emptyList()
@@ -105,12 +120,18 @@ internal fun XhhFeedScreen(
                     error = e.message ?: "读取小黑盒推荐失败"
                 }
             } finally {
-                if (reset) loading = false else loadingMore = false
+                if (generation == requestGeneration) {
+                    if (reset) loading = false else loadingMore = false
+                }
             }
         }
     }
 
-    LaunchedEffect(Unit) {
+    // 登录状态检查可重试：statusCheck 变化时重新执行，而不是只改 loggedIn 导致永久“正在检查…”。
+    LaunchedEffect(statusCheck) {
+        loggedIn = null
+        showLogin = false
+        error = null
         val status = runCatching { api.xhhStatus() }
         status.onSuccess { ok ->
             loggedIn = ok
@@ -125,7 +146,8 @@ internal fun XhhFeedScreen(
         }
     }
 
-    LaunchedEffect(loggedIn, posts.size, loading, loadingMore, hasMore) {
+    // 只跟随 loggedIn 启动/停止滚动监听，避免 loadingMore/hasMore 变化导致 effect 重启并立刻再次触发加载。
+    LaunchedEffect(loggedIn) {
         if (loggedIn != true) return@LaunchedEffect
         snapshotFlow { listState.layoutInfo }.collect { info ->
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
@@ -167,9 +189,7 @@ internal fun XhhFeedScreen(
                             message = error.orEmpty(),
                             actionLabel = "重试",
                             onAction = {
-                                error = null
-                                loggedIn = null
-                                showLogin = false
+                                statusCheck += 1
                             },
                         )
                     } else {

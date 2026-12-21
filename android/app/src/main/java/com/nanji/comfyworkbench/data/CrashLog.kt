@@ -18,8 +18,13 @@ object CrashLog {
 
     private val fileStamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault())
     private var appContext: Context? = null
+    @Volatile
+    private var installed = false
 
+    @Synchronized
     fun install(context: Context) {
+        if (installed) return
+        installed = true
         appContext = context.applicationContext
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
