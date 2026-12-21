@@ -1,7 +1,7 @@
 {
-  "versionName": "1.1.1",
-  "versionCode": 107,
+  "versionName": "1.1.2",
+  "versionCode": 108,
   "updateDate": "2026-12-21",
-  "updateLog": "v1.1.1 更新\n- 账号体系成为唯一身份：移除旧设备配对与邀请令牌，管理员初始密码登录后强制改密且一次性失效\n- 修复运行生命周期：启动清理残留任务、取消原子落库、实时进度按节点权重展示并支持部分完成\n- 提示词库按 owner/共享作用域查重与去重，修复同文误删与作用域冲突，接口返回可管理标记\n- 备份升级 v3：保留禁用/归属/共享/收藏，恢复校验版本与字段，预恢复备份改为原子写入\n- 修复活跃批次删图、定时清理、缩略图并发、Tailscale 子进程阻塞事件循环、小黑盒档案清理与输入校验\n- App 修复强制改密入口、账号切换缓存与收藏竞态、提示词筛选、小黑盒刷新、断网/401 处理与草稿恢复等多处问题\n- 网页修复随机种子协议、Service Worker 缓存更新与 scope、401 重定向、跨标签页改密与异步串页\n- 移除所有工作流表单页的提示词库/小黑盒导入快捷按钮，保留输入框逐字段选择与抽卡",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.1/ComfyWorkbench-1.1.1.apk"
+  "updateLog": "v1.1.2 更新\n- 提示词保存/编辑/小黑盒导入自动调用本地 Ollama 划分固定主题，反向提示词归为通用；后台补全与强制重分类接口\n- 新增主题搭配包 CRUD/权限/抽卡 API，正向抽卡整套抽取避免分类拼凑不协调，补充词固定末尾\n- Android 表单新增主题 chip/存为搭配/搭配管理，提示词库与 PWA/管理页新增主题徽章与筛选\n- 备份升级 v4 保存主题与搭配包，并兼容 v3 恢复；补齐后端与 Android 回归测试",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.2/ComfyWorkbench-1.1.2.apk"
 }
