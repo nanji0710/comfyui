@@ -1,7 +1,7 @@
 {
-  "versionName": "1.1.2",
-  "versionCode": 108,
+  "versionName": "1.1.3",
+  "versionCode": 109,
   "updateDate": "2026-12-21",
-  "updateLog": "v1.1.2 更新\n- 提示词保存/编辑/小黑盒导入自动调用本地 Ollama 划分固定主题，反向提示词归为通用；后台补全与强制重分类接口\n- 新增主题搭配包 CRUD/权限/抽卡 API，正向抽卡整套抽取避免分类拼凑不协调，补充词固定末尾\n- Android 表单新增主题 chip/存为搭配/搭配管理，提示词库与 PWA/管理页新增主题徽章与筛选\n- 备份升级 v4 保存主题与搭配包，并兼容 v3 恢复；补齐后端与 Android 回归测试",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.2/ComfyWorkbench-1.1.2.apk"
+  "updateLog": "v1.1.3 更新\n- 没有保存搭配包时，抽卡主题弹层直接展示词库自动划分的主题（含数量和分类），随机主题也可直接抽卡\n- 保留已保存的搭配主题作为更协调的整套候选，随机时优先使用搭配包\n- 删除抽卡主题弹层、保存搭配、管理页中的冗长提示文案\n- 补充词库主题目录与主题抽卡回归用例",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.3/ComfyWorkbench-1.1.3.apk"
 }
