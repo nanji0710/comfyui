@@ -1,7 +1,7 @@
 {
-  "versionName": "1.1.3",
-  "versionCode": 109,
+  "versionName": "1.1.4",
+  "versionCode": 110,
   "updateDate": "2026-12-21",
-  "updateLog": "v1.1.3 更新\n- 没有保存搭配包时，抽卡主题弹层直接展示词库自动划分的主题（含数量和分类），随机主题也可直接抽卡\n- 保留已保存的搭配主题作为更协调的整套候选，随机时优先使用搭配包\n- 删除抽卡主题弹层、保存搭配、管理页中的冗长提示文案\n- 补充词库主题目录与主题抽卡回归用例",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.3/ComfyWorkbench-1.1.3.apk"
+  "updateLog": "v1.1.4 更新\n- 抽卡主题管理页不再在未保存搭配包时显示整页空状态，改为展示词库自动主题列表（数量与分类）\n- 已保存的搭配主题作为独立分组继续支持新建/编辑/删除/共享\n- 管理入口文案统一为管理主题",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.4/ComfyWorkbench-1.1.4.apk"
 }
