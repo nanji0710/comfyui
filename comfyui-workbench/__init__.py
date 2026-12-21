@@ -7389,6 +7389,7 @@ async def _ollama_chat(
     json_format: bool = False,
 ) -> str:
     """单次 Ollama 对话请求，限制生成长度，避免长时间占用本机显存与算力。"""
+    global _OLLAMA_LOADED_UNTIL
     payload = {
         "model": _ollama_model(),
         "messages": messages,
@@ -7404,7 +7405,7 @@ async def _ollama_chat(
     }
     if json_format:
         payload["format"] = "json"
-    timeout = aiohttp.ClientTimeout(total=150, connect=5)
+    timeout = aiohttp.ClientTimeout(total=210, connect=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(f"{_ollama_base()}/api/chat", json=payload) as resp:
             text = await resp.text()
@@ -7416,6 +7417,9 @@ async def _ollama_chat(
                 raise RuntimeError("Ollama 返回格式异常") from exc
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else data.get("response")
+    # 所有经过 _ollama_chat 的调用（扩写 / 标题 / 主题分类）都会让模型驻留 5 分钟，
+    # 统一记录加载状态，提交生成前 _ollama_unload 才能可靠释放显存。
+    _OLLAMA_LOADED_UNTIL = time.time() + 300
     return str(content or "").strip()
 
 
@@ -7552,8 +7556,6 @@ async def api_expand(request: web.Request) -> web.Response:
     categories = result.get("categories") or []
     if not prompt or not categories:
         return _json_error("扩写结果为空，请重试", 502)
-    global _OLLAMA_LOADED_UNTIL
-    _OLLAMA_LOADED_UNTIL = time.time() + 300
     return web.json_response({
         "ok": True,
         "prompt": prompt,
@@ -7567,24 +7569,42 @@ _TITLE_SYSTEM_PROMPT = (
     "你是提示词库命名助手。根据用户给的提示词内容，生成一个简洁、具体的中文标题，"
     "6~16 个字，概括画面主体、风格或用途；不要引号、书名号、序号、解释、换行或句号，只输出标题本身。"
 )
+_TITLE_SYSTEM_PROMPT_NEGATIVE = (
+    "你是提示词库命名助手。用户给的是反向提示词（画面要避免的缺陷），只输出一个 6~16 字的中文名词短语标题，"
+    "概括规避的问题或适用场景，格式参考：\n"
+    "高分辨率，模糊，噪点，水印 -> 通用画质反向词\n"
+    "多余手指，肢体畸形，塑料皮肤，过度磨皮 -> 人像手部防崩坏\n"
+    "霓虹溢出，过曝死白，肤色发紫 -> 夜景光影反向词\n"
+    "水印，文字，Logo，界面UI -> 文字水印反向词\n"
+    "lowres, blurry, extra fingers, watermark, text -> 英文人像反向词\n"
+    "不要写正面画面描述，不要用「无/避免」造句，不要复述词条，不要引号、书名号、标点或解释。"
+)
+
+
+def _title_system_prompt(kind: str) -> str:
+    return _TITLE_SYSTEM_PROMPT_NEGATIVE if str(kind).strip().lower() == "negative" else _TITLE_SYSTEM_PROMPT
 
 
 def _sanitize_generated_title(raw: Any) -> str:
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", str(raw or "").strip()).strip()
     text = text.splitlines()[0].strip() if text else ""
     text = re.sub(r"^(?:标题|名称)\s*[:：]\s*", "", text).strip()
-    text = text.strip(" \t\r\n\"'“”‘’《》【】[]()（）")
+    text = text.strip(" \t\r\n\"'“”‘’《》「」『』【】[]()（）")
     text = re.sub(r"[。.!！?？，,；;]+$", "", text).strip()
     return text[:28].rstrip()
 
 
 async def _ollama_title(text: str, kind: str = "positive") -> str:
-    kind_label = "反向提示词" if str(kind).strip().lower() == "negative" else "正向提示词"
+    normalized_kind = "negative" if str(kind).strip().lower() == "negative" else "positive"
+    kind_label = "反向提示词" if normalized_kind == "negative" else "正向提示词"
     messages = [
-        {"role": "system", "content": _TITLE_SYSTEM_PROMPT},
+        {"role": "system", "content": _title_system_prompt(normalized_kind)},
         {"role": "user", "content": f"类型：{kind_label}\n内容：\n{text[:1800]}\n\n请生成标题。"},
     ]
-    raw = await _ollama_chat(messages, num_predict=48, temperature=0.35)
+    raw = await asyncio.wait_for(
+        _ollama_chat(messages, num_predict=48, temperature=0.35),
+        timeout=60.0,
+    )
     title = _sanitize_generated_title(raw)
     if not title:
         raise RuntimeError("标题生成结果为空")
@@ -7621,8 +7641,6 @@ async def api_title(request: web.Request) -> web.Response:
                 return _json_error(f"本地模型未安装：{_ollama_model()}", 502)
             LOGGER.warning("workbench: ollama title failed: %s", detail)
             return _json_error("本地标题生成失败", 502)
-    global _OLLAMA_LOADED_UNTIL
-    _OLLAMA_LOADED_UNTIL = time.time() + 300
     return web.json_response({
         "ok": True,
         "title": title,

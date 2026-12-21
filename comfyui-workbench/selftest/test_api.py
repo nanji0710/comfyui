@@ -2104,6 +2104,31 @@ def main():
         f"{status} {theme_prompt}",
     )
 
+    # 主题分类也走 _ollama_chat：提交生成前必须触发 keep_alive=0 卸载，不能只记录扩写/标题
+    _, ollama_before = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
+    status, data = jcall(
+        f"{EXT}/workbench/api/generate", "POST",
+        {"template_id": "tpl1", "params": {"3.steps": 8}, "batch": 1},
+        headers=theme_owner_h,
+    )
+    unload_run_id = data.get("run_id") or ""
+    unload_detail = {}
+    for _ in range(40):
+        _, unload_detail = jcall(f"{EXT}/workbench/api/runs/{unload_run_id}", headers=theme_owner_h)
+        if (unload_detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    _, ollama_after = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM runs WHERE id=?", (unload_run_id,))
+        conn.commit()
+    check(
+        "ollama: 主题分类后提交生成会触发卸载模型",
+        status == 200 and (unload_detail.get("run") or {}).get("status") == "done"
+        and int(ollama_after.get("generate", 0)) > int(ollama_before.get("generate", 0)),
+        f"{status} run={unload_detail.get('run', {}).get('status')} gen={ollama_before.get('generate')}->{ollama_after.get('generate')}",
+    )
+
     status, data = jcall(
         f"{EXT}/workbench/api/prompts/{theme_pid}",
         "PATCH",
@@ -2201,6 +2226,40 @@ def main():
         "themes: 批量补全把未分类提示词补齐",
         status_data.get("pending") == 0 and not (status_data.get("job") or {}).get("running"),
         str(status_data)[:240],
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/title", "POST",
+        {"text": "雨夜霓虹下的银发少女，黑色皮衣，透明雨伞", "kind": "positive"},
+        headers=theme_owner_h,
+    )
+    check(
+        "ollama: 标题接口正向生效",
+        status == 200 and data.get("title") == "测试标题" and data.get("model") == "qwen-expander",
+        f"{status} {str(data)[:120]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/title", "POST",
+        {"text": "多余手指，肢体畸形，塑料皮肤，水印文字", "kind": "negative"},
+        headers=theme_owner_h,
+    )
+    check(
+        "ollama: 标题接口反向使用反向命名提示",
+        status == 200 and data.get("title") == "反向测试标题",
+        f"{status} {str(data)[:120]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/expand", "POST",
+        {"tags": "1girl, solo, red eyes, white dress"},
+        headers=theme_owner_h,
+    )
+    expanded = {item.get("key"): item.get("text") for item in data.get("categories") or []}
+    check(
+        "ollama: 反推标签扩写返回九大分类",
+        status == 200 and set(expanded) == {
+            "character", "clothing", "pose", "action", "expression", "scene", "camera", "lighting", "style",
+        } and "测试人物描述" in (data.get("prompt") or ""),
+        f"{status} {str(data)[:180]}",
     )
 
     # ---- 主题搭配包：CRUD / 权限 / 抽卡（按分类随机 + 补充）----
