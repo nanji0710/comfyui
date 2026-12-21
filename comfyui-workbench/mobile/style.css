@@ -1164,6 +1164,51 @@ body.has-tabs .view { padding-bottom: 90px; }
   padding: 0 16px 10px;
 }
 
+.lib-theme-row {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 0 16px 10px;
+  scrollbar-width: none;
+}
+.lib-theme-row::-webkit-scrollbar { display: none; }
+.lib-theme-chip {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.lib-theme-chip.on {
+  background: rgba(123, 140, 255, .2);
+  border-color: rgba(123, 140, 255, .45);
+  color: #c8d0ff;
+  font-weight: 600;
+}
+.lib-themes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+.lib-theme {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(123, 140, 255, .16);
+  color: #b9c3ff;
+  font-size: 10.5px;
+  line-height: 17px;
+}
+.lib-theme.pending {
+  background: rgba(255, 255, 255, .07);
+  color: var(--muted);
+}
+
 .lib-seg {
   flex: 1;
   height: 32px;

@@ -22,6 +22,8 @@ import server  # noqa: E402  (桩)
 
 PORT = int(os.environ.get("WB_TEST_PORT", "8199"))
 TEST_TOKEN = os.environ.get("WB_TEST_TOKEN", "selftest-token")
+# 主题分类走自带假 Ollama 接口：离线、确定性，不碰本机真实模型
+os.environ["COMFYUI_OLLAMA_URL"] = f"http://127.0.0.1:{PORT}/__ollama"
 
 # 口令门必须要有一个口令，否则限流/跨站这些用例测不到
 _config_dir = os.path.join(_stub_paths.USER, "workbench")
@@ -141,6 +143,52 @@ fake.router.add_get(
 server.PromptServer.instance.app = fake
 server.PromptServer.instance.routes = web.RouteTableDef()
 server.PromptServer.instance.port = PORT
+
+# ── 假 Ollama：给主题自动分类提供确定性响应 ──
+def _mock_theme_labels(text: str) -> list[str]:
+    if "主题键测试" in text:
+        # 验证英文 key 映射 / 非法标签过滤 / 最多 3 个
+        return ["portrait", "不存在主题", "夏日海边", "冬日雪景", "古风国风"]
+    if "人像" in text or "写真" in text:
+        return ["人像写真", "室内居家"]
+    if "静物" in text or "美食" in text:
+        return ["美食静物"]
+    if "雪" in text:
+        return ["冬日雪景"]
+    return ["通用"]
+
+
+async def mock_ollama_tags(request: web.Request) -> web.Response:
+    return web.json_response({"models": [{"name": "qwen-expander:latest"}]})
+
+
+async def mock_ollama_chat(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    content = ""
+    for message in body.get("messages") or []:
+        if isinstance(message, dict) and message.get("role") == "user":
+            content = str(message.get("content") or "")
+    text = content.split("提示词：", 1)[-1] if "提示词：" in content else content
+    if "延迟主题测试" in text:
+        await asyncio.sleep(1.2)
+        labels = ["冬日雪景"]
+    else:
+        labels = _mock_theme_labels(text)
+    return web.json_response({
+        "message": {"role": "assistant", "content": json.dumps({"themes": labels}, ensure_ascii=False)}
+    })
+
+
+async def mock_ollama_generate(request: web.Request) -> web.Response:
+    return web.json_response({"done": True})
+
+
+fake.router.add_get("/__ollama/api/tags", mock_ollama_tags)
+fake.router.add_post("/__ollama/api/chat", mock_ollama_chat)
+fake.router.add_post("/__ollama/api/generate", mock_ollama_generate)
 
 spec = importlib.util.spec_from_file_location(
     "comfyui_workbench",

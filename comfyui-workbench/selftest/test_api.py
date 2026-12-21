@@ -516,8 +516,12 @@ def main():
 
     status, raw = call(f"{BASE}/workbench/api/backup")
     payload = json.loads(raw)
-    check("backup: version 3", payload.get("version") == 3)
-    check("backup: 含 templates/prompts/favorites 且不含明文令牌", all(key in payload for key in ("templates", "prompts", "favorites")) and "tokens" not in payload and "devices" not in payload)
+    check("backup: version 4", payload.get("version") == 4)
+    check(
+        "backup: 含 templates/prompts/favorites/packs 且不含明文令牌",
+        all(key in payload for key in ("templates", "prompts", "favorites", "packs"))
+        and "tokens" not in payload and "devices" not in payload,
+    )
     status, data = jcall(f"{BASE}/workbench/api/backup", "POST", payload)
     pre = data.get("pre_restore") or ""
     check("backup: 导入成功", status == 200 and data.get("ok"))
@@ -2022,6 +2026,407 @@ def main():
     status, raw, _ = call_full(f"{BASE}/workbench/manifest.webmanifest", local_auth=False)
     check("gate: 登录前 manifest 可访问", status == 200 and b"ComfyUI" in raw, str(status))
 
+    # ---- 提示词主题：保存/修改自动调用本地 Ollama 分类（假 Ollama 桩），批量补全 ----
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "theme_owner", "password": "theme1234", "role": "user", "templates": ["tpl1"]},
+        headers=fresh_admin_h,
+    )
+    theme_owner_id = (data.get("account") or {}).get("id") or ""
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "theme_owner", "password": "theme1234"}
+    )
+    theme_owner_h = {"Cookie": f"wb_session={session_of(headers)}"}
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts",
+        "POST",
+        {"username": "theme_other", "password": "theme5678", "role": "user", "templates": []},
+        headers=fresh_admin_h,
+    )
+    theme_other_id = (data.get("account") or {}).get("id") or ""
+    status, raw, headers = call_full(
+        f"{EXT}/workbench/api/login", "POST", {"username": "theme_other", "password": "theme5678"}
+    )
+    theme_other_h = {"Cookie": f"wb_session={session_of(headers)}"}
+    check(
+        "themes: 准备测试账户",
+        bool(theme_owner_id) and bool(theme_other_id) and "wb_session=" in theme_owner_h["Cookie"],
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=fresh_admin_h)
+    theme_catalog = [item.get("label") for item in data.get("themes") or []]
+    check(
+        "themes: 提示词接口附带固定主题目录",
+        status == 200 and len(theme_catalog) == 15 and "人像写真" in theme_catalog and "通用" in theme_catalog,
+        str(theme_catalog),
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "25岁女性，人像写真，身穿白色衬衫，室内卧室，50mm镜头，柔和自然光，照片级摄影",
+         "label": "主题自动分类", "kind": "positive", "shared": False},
+        headers=theme_owner_h,
+    )
+    theme_prompt = data.get("prompt") or {}
+    theme_pid = theme_prompt.get("id") or ""
+    deadline = time.time() + 3
+    while time.time() < deadline and "人像写真" not in (theme_prompt.get("themes") or []):
+        time.sleep(0.05)
+        _, listed = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=theme_owner_h)
+        theme_prompt = next((p for p in listed.get("prompts") or [] if p.get("id") == theme_pid), {})
+    check(
+        "themes: 保存提示词后自动打主题标签",
+        status in (200, 201) and bool(theme_pid)
+        and "人像写真" in (theme_prompt.get("themes") or [])
+        and theme_prompt.get("themed") is True,
+        f"{status} {theme_prompt}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{theme_pid}",
+        "PATCH",
+        {"text": "美食静物特写，85mm镜头，暖光"},
+        headers=theme_owner_h,
+    )
+    updated_prompt = data.get("prompt") or {}
+    deadline = time.time() + 3
+    while time.time() < deadline and "美食静物" not in (updated_prompt.get("themes") or []):
+        time.sleep(0.05)
+        _, listed = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=theme_owner_h)
+        updated_prompt = next((p for p in listed.get("prompts") or [] if p.get("id") == theme_pid), {})
+    check(
+        "themes: 修改正文后重置并重新自动分类",
+        status == 200 and updated_prompt.get("themes") == ["美食静物"] and updated_prompt.get("themed") is True,
+        f"{status} {updated_prompt}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "主题键测试", "label": "主题键映射", "kind": "positive", "shared": False,
+         "categories": [{"key": "character", "text": "主题键测试"}]},
+        headers=theme_owner_h,
+    )
+    key_prompt = data.get("prompt") or {}
+    deadline = time.time() + 3
+    while time.time() < deadline and not key_prompt.get("themes"):
+        time.sleep(0.05)
+        _, listed = jcall(f"{EXT}/workbench/api/prompts?kind=positive", headers=theme_owner_h)
+        key_prompt = next((p for p in listed.get("prompts") or [] if p.get("id") == key_prompt.get("id")), key_prompt)
+    check(
+        "themes: 模型返回英文 key/非法标签时归一为最多 3 个合法主题",
+        key_prompt.get("themes") == ["人像写真", "夏日海边", "冬日雪景"],
+        str(key_prompt)[:200],
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "lowres, bad hands, watermark", "label": "主题反向默认", "kind": "negative", "shared": False},
+        headers=theme_owner_h,
+    )
+    neg_prompt = data.get("prompt") or {}
+    check(
+        "themes: 反向提示词直接归为通用主题",
+        status in (200, 201) and neg_prompt.get("themes") == ["通用"] and neg_prompt.get("themed") is True,
+        str(neg_prompt)[:200],
+    )
+
+    # 分类任务在途时提示词被改成反向：旧分类结果不能覆盖新的「通用」状态
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts",
+        "POST",
+        {"text": "延迟主题测试", "label": "在途改反向", "kind": "positive", "shared": False,
+         "categories": [{"key": "character", "text": "延迟主题测试"}]},
+        headers=theme_owner_h,
+    )
+    delayed_pid = (data.get("prompt") or {}).get("id") or ""
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts/{delayed_pid}",
+        "PATCH",
+        {"kind": "negative"},
+        headers=theme_owner_h,
+    )
+    time.sleep(1.5)
+    _, listed_neg = jcall(f"{EXT}/workbench/api/prompts?kind=negative", headers=theme_owner_h)
+    delayed_row = next((p for p in listed_neg.get("prompts") or [] if p.get("id") == delayed_pid), {})
+    check(
+        "themes: 在途旧分类任务不会覆盖已改反向的通用主题",
+        status == 200 and delayed_row.get("themes") == ["通用"] and delayed_row.get("themed") is True,
+        str(delayed_row)[:200],
+    )
+
+    status, _ = jcall(f"{EXT}/workbench/api/prompts/themes/status", headers=theme_owner_h)
+    check("themes: 普通账号不能看主题任务状态", status == 403, str(status))
+    status, data = jcall(f"{EXT}/workbench/api/prompts/themes/classify", "POST", {}, headers=theme_owner_h)
+    check("themes: 普通账号不能触发批量分类", status == 403, str(status))
+    status, data = jcall(f"{EXT}/workbench/api/prompts/themes/status", headers=fresh_admin_h)
+    check(
+        "themes: 管理员可看主题任务状态",
+        status == 200 and data.get("total", 0) >= 3 and isinstance(data.get("themes"), list),
+        str(data)[:200],
+    )
+    status, data = jcall(f"{EXT}/workbench/api/prompts/themes/classify", "POST", {}, headers=fresh_admin_h)
+    check("themes: 管理员可触发主题补全任务", status == 200 and data.get("started") is True, str(data)[:120])
+    deadline = time.time() + 5
+    status_data = {}
+    while time.time() < deadline:
+        _, status_data = jcall(f"{EXT}/workbench/api/prompts/themes/status", headers=fresh_admin_h)
+        if not (status_data.get("job") or {}).get("running") and status_data.get("pending") == 0:
+            break
+        time.sleep(0.05)
+    check(
+        "themes: 批量补全把未分类提示词补齐",
+        status_data.get("pending") == 0 and not (status_data.get("job") or {}).get("running"),
+        str(status_data)[:240],
+    )
+
+    # ---- 主题搭配包：CRUD / 权限 / 抽卡（按分类随机 + 补充）----
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "", "positive_text": "【人物】25岁女性"},
+        headers=theme_owner_h,
+    )
+    check("packs: 空名称拒绝", status == 400, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "越权模板", "template": "zimage", "positive_text": "【人物】25岁女性"},
+        headers=theme_other_h,
+    )
+    check("packs: 无权访问的模板不能建包", status == 403, f"{status} {str(data)[:120]}")
+
+    pack_tpl = "zimage"
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {
+            "name": "室内人像搭配",
+            "template": pack_tpl,
+            "slots": {
+                "character": [{"text": "25岁女性"}],
+                "clothing": [{"text": "白色衬衫"}, {"text": "黑色连衣裙"}],
+                "pose": [{"text": "自然站立"}],
+                "scene": [{"text": "室内卧室"}, {"text": "夏日海边"}],
+                "camera": [{"text": "50mm镜头"}],
+            },
+            "supplements": ["高画质，8k"],
+        },
+        headers=theme_owner_h,
+    )
+    pack = data.get("pack") or {}
+    pack_id = pack.get("id") or ""
+    slot_labels = [slot.get("label") for slot in pack.get("slots") or []]
+    check(
+        "packs: 创建搭配包并返回完整分类槽位",
+        status == 201 and bool(pack_id) and "人物" in slot_labels and "场景环境" in slot_labels
+        and pack.get("supplements") == ["高画质，8k"] and pack.get("can_manage") is True,
+        f"{status} {str(pack)[:240]}",
+    )
+
+    status, data = jcall(f"{EXT}/workbench/api/prompt-packs", headers=theme_other_h)
+    other_pack_ids = [item.get("id") for item in data.get("packs") or []]
+    check(
+        "packs: 非共享搭配包对其他账号不可见",
+        status == 200 and pack_id not in other_pack_ids,
+        f"{status} {other_pack_ids}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw", "POST", {"template_id": "tpl1"}, headers=theme_other_h
+    )
+    check(
+        "packs: 没有可用搭配包时返回 409 + no_prompt_packs",
+        status == 409 and data.get("code") == "no_prompt_packs",
+        f"{status} {str(data)[:160]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw", "POST", {"pack_id": pack_id}, headers=theme_other_h
+    )
+    check("packs: 不能抽取别人的私有搭配包", status == 403, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "PATCH", {"name": "偷改"}, headers=theme_other_h
+    )
+    check("packs: 看不见的包改名返回 404", status == 404, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "DELETE", headers=theme_other_h
+    )
+    check("packs: 看不见的包删除返回 404", status == 404, f"{status} {str(data)[:120]}")
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw",
+        "POST",
+        {"template_id": "tpl1", "exclude": ["室内卧室"]},
+        headers=theme_owner_h,
+    )
+    drawn = data.get("items") or []
+    drawn_texts = {item.get("category"): item.get("text") for item in drawn}
+    drawn_labels = {item.get("label") for item in drawn}
+    drawn_positive = data.get("positive", "")
+    check(
+        "packs: 一键抽卡按当前工作流匹配搭配包，每类抽一条并避开排除项",
+        status == 200 and (data.get("pack") or {}).get("id") == pack_id
+        and drawn_texts.get("scene") == "夏日海边"
+        and len(drawn_texts) == 5
+        and drawn_labels == {"人物", "服装配饰", "姿势", "场景环境", "镜头构图"}
+        and drawn_positive.endswith("高画质，8k")
+        and "【场景环境】夏日海边" in drawn_positive,
+        f"{status} {str(data)[:300]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "抽卡回存验证", "template": pack_tpl, "positive_text": drawn_positive},
+        headers=theme_owner_h,
+    )
+    roundtrip_pack = data.get("pack") or {}
+    roundtrip_slots = {
+        slot.get("category"): [item.get("text") for item in slot.get("items") or []]
+        for slot in roundtrip_pack.get("slots") or []
+    }
+    check(
+        "packs: 抽卡结果再存为搭配时补充词不并入最后一个分类",
+        status == 201 and roundtrip_pack.get("supplements") == ["高画质，8k"]
+        and roundtrip_slots.get("scene") == [drawn_texts.get("scene")]
+        and roundtrip_slots.get("clothing") == [drawn_texts.get("clothing")]
+        and set(roundtrip_slots) == {"character", "clothing", "pose", "scene", "camera"},
+        f"{status} {str(roundtrip_pack)[:300]}",
+    )
+    roundtrip_pack_id = roundtrip_pack.get("id") or ""
+    if roundtrip_pack_id:
+        jcall(f"{EXT}/workbench/api/prompt-packs/{roundtrip_pack_id}", "DELETE", headers=theme_owner_h)
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}",
+        "PATCH",
+        {"supplements": ["高画质，8k", "电影感"]},
+        headers=theme_owner_h,
+    )
+    supplement_patch = data.get("pack") or {}
+    check(
+        "packs: 仅更新补充词时保留原分类槽位",
+        status == 200 and supplement_patch.get("supplements") == ["高画质，8k", "电影感"]
+        and len(supplement_patch.get("slots") or []) == 5,
+        f"{status} {str(supplement_patch)[:240]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}",
+        "PATCH",
+        {"name": "室内人像搭配 v2", "slots": {
+            "character": [{"text": "25岁女性"}],
+            "scene": [{"text": "室内卧室"}],
+        }},
+        headers=theme_owner_h,
+    )
+    patched_pack = data.get("pack") or {}
+    check(
+        "packs: 拥有者可编辑搭配包",
+        status == 200 and patched_pack.get("name") == "室内人像搭配 v2"
+        and [slot.get("category") for slot in patched_pack.get("slots") or []] == ["character", "scene"],
+        f"{status} {str(patched_pack)[:200]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "PATCH", {"shared": True}, headers=theme_owner_h
+    )
+    check("packs: 普通账号不能把搭配包设为共享", status == 403, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "PATCH", {"shared": True}, headers=fresh_admin_h
+    )
+    check("packs: 管理员可共享搭配包", status == 200 and (data.get("pack") or {}).get("shared") is True, f"{status}")
+    status, data = jcall(f"{EXT}/workbench/api/prompt-packs", headers=theme_other_h)
+    shared_ids = [item.get("id") for item in data.get("packs") or []]
+    check("packs: 共享后其他账号可见", status == 200 and pack_id in shared_ids, str(shared_ids))
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "PATCH", {"name": "越权"}, headers=theme_other_h
+    )
+    check("packs: 共享包非拥有者不能修改", status == 403, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{pack_id}", "DELETE", headers=theme_other_h
+    )
+    check("packs: 共享包非拥有者不能删除", status == 403, f"{status} {str(data)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/draw", "POST", {"pack_id": pack_id}, headers=theme_other_h
+    )
+    check(
+        "packs: 共享包可被其他账号抽取",
+        status == 200 and bool(data.get("positive")) and (data.get("pack") or {}).get("id") == pack_id,
+        f"{status} {str(data)[:160]}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "文本解析搭配", "positive_text": "【人物】30岁男性\n【服装配饰】黑色西装\n【补充】影棚布光"},
+        headers=theme_owner_h,
+    )
+    text_pack = data.get("pack") or {}
+    text_slots = {slot.get("category"): slot for slot in text_pack.get("slots") or []}
+    check(
+        "packs: 支持从带【分类】标记的文本解析搭配包",
+        status == 201 and set(text_slots) == {"character", "clothing"}
+        and text_pack.get("supplements") == ["影棚布光"],
+        f"{status} {str(text_pack)[:200]}",
+    )
+    text_pack_id = text_pack.get("id") or ""
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs/{text_pack_id}", "DELETE", headers=theme_owner_h
+    )
+    check("packs: 拥有者可删除搭配包", status == 200 and data.get("ok") is True, f"{status}")
+    status, data = jcall(f"{EXT}/workbench/api/prompt-packs", headers=fresh_admin_h)
+    remaining_pack_ids = [item.get("id") for item in data.get("packs") or []]
+    check(
+        "packs: 删除后列表不再包含",
+        status == 200 and text_pack_id not in remaining_pack_ids,
+        f"{status} {remaining_pack_ids}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "仅补充词搭配", "supplements": ["高画质", "电影感"]},
+        headers=theme_owner_h,
+    )
+    only_supp = data.get("pack") or {}
+    check(
+        "packs: 支持只含固定补充词的搭配包",
+        status == 201 and (only_supp.get("slots") or []) == []
+        and only_supp.get("supplements") == ["高画质", "电影感"],
+        f"{status} {str(only_supp)[:200]}",
+    )
+    if only_supp.get("id"):
+        jcall(f"{EXT}/workbench/api/prompt-packs/{only_supp.get('id')}", "DELETE", headers=theme_owner_h)
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "前缀文本搭配", "positive_text": "前置说明\n【人物】35岁男性\n【服装配饰】风衣"},
+        headers=theme_owner_h,
+    )
+    prefix_pack = data.get("pack") or {}
+    prefix_slots = {slot.get("category"): slot for slot in prefix_pack.get("slots") or []}
+    check(
+        "packs: 【分类】标记前的文本不会丢失",
+        status == 201 and prefix_pack.get("supplements") == ["前置说明"]
+        and (prefix_slots.get("character", {}).get("items") or [{}])[0].get("text") == "35岁男性"
+        and (prefix_slots.get("clothing", {}).get("items") or [{}])[0].get("text") == "风衣",
+        f"{status} {str(prefix_pack)[:240]}",
+    )
+    if prefix_pack.get("id"):
+        jcall(f"{EXT}/workbench/api/prompt-packs/{prefix_pack.get('id')}", "DELETE", headers=theme_owner_h)
+    # 清理共享包与测试账户的提示词，后面备份回归会单独重建一份
+    jcall(f"{EXT}/workbench/api/prompt-packs/{pack_id}", "DELETE", headers=fresh_admin_h)
+    for kind in ("positive", "negative"):
+        _, listed = jcall(f"{EXT}/workbench/api/prompts?kind={kind}", headers=theme_owner_h)
+        for row in listed.get("prompts") or []:
+            if row.get("can_manage"):
+                jcall(f"{EXT}/workbench/api/prompts/{row.get('id')}", "DELETE", headers=theme_owner_h)
+    jcall(f"{EXT}/workbench/api/accounts/{theme_owner_id}", "DELETE", headers=fresh_admin_h)
+    jcall(f"{EXT}/workbench/api/accounts/{theme_other_id}", "DELETE", headers=fresh_admin_h)
+
     # ---- 备份往返保留提示词 disabled / owner / shared 与收藏，且不再导出明文令牌 ----
     backup_dir = os.path.join(HOME, "user", "workbench", "backups")
     backups_before = set(os.listdir(backup_dir)) if os.path.isdir(backup_dir) else set()
@@ -2087,40 +2492,115 @@ def main():
         {"filename": "b.png", "subfolder": "image/2026-12-09", "type": "output", "on": True},
         headers=fresh_admin_h,
     )
-    check("backup: 准备测试提示词与收藏", bool(keep_pid) and status == 200, f"{keep_pid} {status}")
+    deadline = time.time() + 3
+    keep_theme_row = None
+    while time.time() < deadline:
+        with sqlite3.connect(DB) as conn:
+            keep_theme_row = conn.execute(
+                "SELECT themes, themed_at FROM prompts WHERE id=?", (keep_pid,)
+            ).fetchone()
+        if keep_theme_row and float(keep_theme_row[1] or 0) > 0:
+            break
+        time.sleep(0.05)
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompt-packs",
+        "POST",
+        {"name": "备份搭配", "positive_text": "【人物】25岁女性\n【场景环境】室内卧室\n【补充】高画质，8k"},
+        headers=fresh_admin_h,
+    )
+    backup_pack_id = (data.get("pack") or {}).get("id") or ""
+    check(
+        "backup: 准备测试提示词 / 收藏 / 搭配包",
+        bool(keep_pid) and bool(backup_pack_id) and bool(keep_theme_row and keep_theme_row[0] != "[]")
+        and status == 201,
+        f"{keep_pid} {backup_pack_id} {keep_theme_row} {status}",
+    )
     status, raw = call(f"{EXT}/workbench/api/backup", headers=fresh_admin_h)
     payload = json.loads(raw)
     check(
-        "backup: v3 不导出 devices/tokens 等凭据",
-        payload.get("version") == 3 and "devices" not in payload and "tokens" not in payload and "prompts" in payload,
+        "backup: v4 不导出 devices/tokens 等凭据",
+        payload.get("version") == 4 and "devices" not in payload and "tokens" not in payload
+        and "prompts" in payload and "packs" in payload,
         str(sorted(payload.keys())),
     )
     stored_prompt = next((item for item in payload.get("prompts") or [] if item.get("id") == keep_pid), None)
+    stored_pack = next((item for item in payload.get("packs") or [] if item.get("id") == backup_pack_id), None)
     check(
-        "backup: 导出保留 disabled / owner",
+        "backup: 导出保留 disabled / owner / 主题与搭配包",
         bool(stored_prompt) and stored_prompt.get("disabled") is True
-        and stored_prompt.get("owner") == f"acct:{admin_id}",
-        str(stored_prompt)[:160],
+        and stored_prompt.get("owner") == f"acct:{admin_id}"
+        and stored_prompt.get("themes") == ["通用"]
+        and bool(stored_pack) and stored_pack.get("name") == "备份搭配"
+        and stored_pack.get("supplements") == ["高画质，8k"],
+        f"{str(stored_prompt)[:160]} / {str(stored_pack)[:160]}",
     )
     with sqlite3.connect(DB) as conn:
         conn.execute("DELETE FROM prompts WHERE id=?", (keep_pid,))
         conn.execute("DELETE FROM favorites WHERE key=?", (fav_key_probe,))
+        conn.execute("DELETE FROM prompt_packs WHERE id=?", (backup_pack_id,))
         conn.commit()
     status, data = jcall(f"{EXT}/workbench/api/backup", "POST", payload, headers=fresh_admin_h)
     check("backup: 再次导入成功", status == 200 and data.get("ok"), f"{status} {str(data)[:120]}")
     with sqlite3.connect(DB) as conn:
         row = conn.execute(
-            "SELECT disabled, owner, shared FROM prompts WHERE id=?", (keep_pid,)
+            "SELECT disabled, owner, shared, themes, themed_at FROM prompts WHERE id=?", (keep_pid,)
         ).fetchone()
         fav = conn.execute("SELECT owner FROM favorites WHERE key=?", (fav_key_probe,)).fetchone()
+        pack_row = conn.execute(
+            "SELECT name, owner, shared, slots_json FROM prompt_packs WHERE id=?", (backup_pack_id,)
+        ).fetchone()
         conn.execute("DELETE FROM prompts WHERE id=?", (keep_pid,))
         conn.execute("DELETE FROM favorites WHERE key=?", (fav_key_probe,))
+        conn.execute("DELETE FROM prompt_packs WHERE id=?", (backup_pack_id,))
+        conn.commit()
+    try:
+        restored_pack_slots = json.loads(pack_row[3] or "{}") if pack_row else {}
+    except (TypeError, ValueError):
+        restored_pack_slots = {}
+    check(
+        "backup: 恢复保留 disabled / owner / shared / 主题与搭配包",
+        row is not None and row[0] == 1 and row[1] == f"acct:{admin_id}" and row[2] == 0
+        and row[3] == '["通用"]' and float(row[4] or 0) > 0
+        and fav is not None and fav[0] == f"acct:{admin_id}"
+        and pack_row is not None and pack_row[0] == "备份搭配" and pack_row[1] == f"acct:{admin_id}"
+        and (restored_pack_slots.get("supplements") or []) == ["高画质，8k"]
+        and (restored_pack_slots.get("slots") or {}).get("scene"),
+        f"row={row} fav={fav} pack={pack_row}",
+    )
+
+    v3_pid = "v3legacyprobe"
+    status, data = jcall(
+        f"{EXT}/workbench/api/backup",
+        "POST",
+        {
+            "version": 3,
+            "templates": [],
+            "prompts": [{
+                "id": v3_pid,
+                "text": "v3 legacy negative probe",
+                "label": "v3兼容",
+                "kind": "negative",
+                "template": "",
+                "owner": None,
+                "shared": False,
+                "disabled": False,
+                "created_at": time.time() - 100,
+            }],
+            "favorites": [],
+        },
+        headers=fresh_admin_h,
+    )
+    with sqlite3.connect(DB) as conn:
+        v3_row = conn.execute(
+            "SELECT themes, themed_at FROM prompts WHERE id=?", (v3_pid,)
+        ).fetchone()
+        conn.execute("DELETE FROM prompts WHERE id=?", (v3_pid,))
         conn.commit()
     check(
-        "backup: 恢复保留 disabled / owner / shared 与收藏归属",
-        row is not None and row[0] == 1 and row[1] == f"acct:{admin_id}" and row[2] == 0
-        and fav is not None and fav[0] == f"acct:{admin_id}",
-        f"row={row} fav={fav}",
+        "backup: v3 旧备份（无 themes/packs）仍可导入且主题留空待补",
+        status == 200 and data.get("ok") is True
+        and v3_row is not None and v3_row[0] == "[]" and float(v3_row[1] or 0) == 0,
+        f"{status} {v3_row} {str(data)[:120]}",
     )
 
     # ---- 管理员删除图片接口只能删 output 图片，不能删任意文本文件 ----
