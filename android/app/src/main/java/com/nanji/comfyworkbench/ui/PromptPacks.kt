@@ -91,7 +91,7 @@ fun PromptThemePackSheet(
                     color = GlassColors.Ink,
                     modifier = Modifier.weight(1f),
                 )
-                NavTextButton(text = "管理搭配", onClick = onManage)
+                NavTextButton(text = "管理主题", onClick = onManage)
             }
             Spacer(Modifier.height(4.dp))
             LazyColumn(
@@ -414,6 +414,7 @@ fun PromptPackManagerOverlay(
     api: WorkbenchApi,
     isAdmin: Boolean,
     packs: List<PromptPack>,
+    themes: List<PromptThemeOption>,
     currentTemplate: String,
     onChanged: () -> Unit,
     onBack: () -> Unit,
@@ -427,6 +428,7 @@ fun PromptPackManagerOverlay(
                 api = api,
                 isAdmin = isAdmin,
                 packs = packs,
+                themes = themes,
                 currentTemplate = currentTemplate,
                 onChanged = onChanged,
                 onBack = onBack,
@@ -440,11 +442,13 @@ fun PromptPackManagerScreen(
     api: WorkbenchApi,
     isAdmin: Boolean,
     packs: List<PromptPack>,
+    themes: List<PromptThemeOption>,
     currentTemplate: String,
     onChanged: () -> Unit,
     onBack: () -> Unit,
 ) {
     var list by remember { mutableStateOf(packs) }
+    var themeOptions by remember { mutableStateOf(themes) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
@@ -457,20 +461,24 @@ fun PromptPackManagerScreen(
     LaunchedEffect(reload) {
         loading = true
         try {
-            list = api.promptPacks().packs
+            val catalog = api.promptPacks()
+            list = catalog.packs
+            themeOptions = catalog.themes
             error = null
             onChanged()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (list.isEmpty()) error = "读取搭配主题失败：${e.message ?: "网络错误"}"
+            if (list.isEmpty() && themeOptions.isEmpty()) {
+                error = "读取抽卡主题失败：${e.message ?: "网络错误"}"
+            }
         }
         loading = false
     }
 
     Column(Modifier.fillMaxSize().background(GlassColors.Bg)) {
         IosNavBar(
-            title = "搭配主题管理",
+            title = "抽卡主题管理",
             backLabel = "返回",
             onBack = onBack,
             trailing = {
@@ -480,7 +488,7 @@ fun PromptPackManagerScreen(
         LazyColumn(
             Modifier.fillMaxSize().navigationBarsPadding(),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             if (loading) {
                 item(key = "pack-manager-loading") {
@@ -490,7 +498,7 @@ fun PromptPackManagerScreen(
                     ) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
                         Spacer(Modifier.width(10.dp))
-                        Text("正在读取搭配主题…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                        Text("正在读取抽卡主题…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
                     }
                 }
             }
@@ -502,23 +510,36 @@ fun PromptPackManagerScreen(
                     }
                 }
             }
-            if (!loading && list.isEmpty() && error == null) {
+            if (themeOptions.isNotEmpty()) {
+                item(key = "manager-themes-title") {
+                    ManagerSectionTitle("词库主题")
+                }
+                items(themeOptions, key = { "manager-theme-${it.label}" }) { theme ->
+                    PromptManagerThemeCard(theme)
+                }
+            }
+            if (list.isNotEmpty()) {
+                item(key = "manager-packs-title") {
+                    ManagerSectionTitle("搭配主题")
+                }
+                items(list, key = { it.id }) { pack ->
+                    PromptPackManagerCard(
+                        pack = pack,
+                        canManage = pack.canManage != false,
+                        onEdit = { editing = pack },
+                        onDelete = { deleting = pack },
+                    )
+                }
+            }
+            if (!loading && themeOptions.isEmpty() && list.isEmpty() && error == null) {
                 item(key = "pack-manager-empty") {
                     EmptyState(
                         icon = GlassIcon.Sparkles,
-                        title = "还没有搭配主题",
+                        title = "还没有可用主题",
                         tint = GlassColors.Purple,
                         background = GlassColors.PurpleSoft,
                     )
                 }
-            }
-            items(list, key = { it.id }) { pack ->
-                PromptPackManagerCard(
-                    pack = pack,
-                    canManage = pack.canManage != false,
-                    onEdit = { editing = pack },
-                    onDelete = { deleting = pack },
-                )
             }
         }
     }
@@ -586,6 +607,51 @@ fun PromptPackManagerScreen(
             },
             onDismiss = { if (!deletingBusy) deleting = null },
         )
+    }
+}
+
+@Composable
+private fun ManagerSectionTitle(text: String) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+        fontWeight = FontWeight.Bold,
+        color = GlassColors.InkSoft,
+        modifier = Modifier.padding(start = 4.dp, top = 4.dp),
+    )
+}
+
+@Composable
+private fun PromptManagerThemeCard(theme: PromptThemeOption) {
+    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                theme.label,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                fontWeight = FontWeight.Bold,
+                color = GlassColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IosPill("自动", GlassColors.BlueDeep, GlassColors.BlueSoft)
+        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            "${theme.count} 条 · ${theme.categories.size} 个分类",
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            color = GlassColors.InkFaint,
+        )
+        if (theme.categories.isNotEmpty()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                theme.categories.joinToString(" / "),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                color = GlassColors.InkSoft,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 
