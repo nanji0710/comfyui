@@ -18,6 +18,7 @@ import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.ui.AppRoot
+import com.nanji.comfyworkbench.ui.ThemeState
 import com.nanji.comfyworkbench.ui.WorkbenchTheme
 
 class MainActivity : ComponentActivity() {
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
         Notifications.ensureChannel(applicationContext)
         lastLocalNetGranted = LocalNetworkPermission.isGranted(this)
         val settings = Settings(applicationContext)
+        ThemeState.mode = settings.themeMode
         // 先把上次的模板/图库/队列从磁盘装回内存：冷启动第一帧就有内容，再后台刷新
         WorkbenchStore.load(applicationContext, settings.cacheKey())
         RunMonitor.init(applicationContext, settings)

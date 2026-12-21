@@ -323,14 +323,19 @@ class GenerationIslandService : Service() {
     private fun completionState(run: QueueRun): GenerationIsland.State {
         val elapsed = ((run.duration ?: 0.0).coerceAtLeast(0.0)).toLong()
         val done = run.status == "done"
+        val partial = run.status == "partial"
         val cancelled = run.status == "cancelled"
         val shortText = when {
             done -> "已完成"
+            partial -> "部分完成"
             cancelled -> "已取消"
             else -> "生成失败"
         }
         val detail = when {
             done -> "生成完成 · 共 ${run.imageCount.coerceAtLeast(1)} 张 · 耗时 ${formatElapsed(elapsed)}"
+            partial -> "部分完成 · 已出 ${run.imageCount.coerceAtLeast(0)} 张" +
+                (run.error?.trim()?.take(40)?.takeIf { it.isNotBlank() }?.let { " · $it" } ?: "") +
+                " · 耗时 ${formatElapsed(elapsed)}"
             cancelled -> "已取消 · 耗时 ${formatElapsed(elapsed)}"
             else -> run.error?.trim()?.take(60).orEmpty().ifBlank { "生成失败" }
         }
@@ -339,7 +344,7 @@ class GenerationIslandService : Service() {
             title = run.templateName.ifBlank { "像素光束" },
             detail = detail,
             shortText = shortText,
-            progress = if (done) 100 else 0,
+            progress = if (done || partial) 100 else 0,
             indeterminate = false,
             activeCount = 0,
             remaining = 0,

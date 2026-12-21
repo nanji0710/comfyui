@@ -26,7 +26,7 @@ fun DrawScope.drawPageBackdrop(scale: Float = 1f, alpha: Float = 1f) {
     // 不再叠薄荷光斑/极光，让白色卡片和蓝色主操作成为唯一视觉重心。
     drawRect(
         brush = Brush.verticalGradient(
-            0f to Color(0xFFF8F8FC),
+            0f to GlassColors.PageTop,
             0.22f to GlassColors.Bg,
             1f to GlassColors.Bg,
         ),

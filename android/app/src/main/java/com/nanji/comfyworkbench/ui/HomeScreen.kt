@@ -112,6 +112,7 @@ internal fun HomeScreen(
     var gallery by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
+    var pendingCancel by remember { mutableStateOf<QueueRun?>(null) }
     var reversing by remember { mutableStateOf(false) }
     var reverseSourceSheet by remember { mutableStateOf(false) }
     var reverseAutoSource by remember { mutableStateOf<String?>(null) }
@@ -381,7 +382,7 @@ internal fun HomeScreen(
                                 elapsedSeconds = ((nowMs - (run.createdAt * 1000).toLong()) / 1000).coerceAtLeast(0),
                                 pageLabel = if (activeRuns.size > 1) "${runIndex + 1}/${activeRuns.size}" else null,
                                 onOpenTasks = onOpenTasks,
-                                onCancel = { cancelRun(run) },
+                                onCancel = { pendingCancel = run },
                             )
                         }
                     }
@@ -529,6 +530,19 @@ internal fun HomeScreen(
             onDismiss = { reverseSourceSheet = false },
         )
     }
+    pendingCancel?.let { run ->
+        GlassDialog(
+            title = "取消生成？",
+            message = "「${run.templateName.ifBlank { "未命名工作流" }}」正在生成，取消后本次进度将丢失，需要重新提交。",
+            confirmLabel = "取消生成",
+            danger = true,
+            onConfirm = {
+                pendingCancel = null
+                cancelRun(run)
+            },
+            onDismiss = { pendingCancel = null },
+        )
+    }
     if (reversing) {
         ReverseTagSheet(
             api = api,
@@ -580,7 +594,7 @@ private fun ServiceCard(
                 .background(GlassColors.GreenSoft, RoundedCornerShape(12.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(GlassIcon.Wifi, Modifier.size(20.dp), tint = Color(0xFF168C42))
+            GlassIconView(GlassIcon.Wifi, Modifier.size(20.dp), tint = GlassColors.OkInk)
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
@@ -593,13 +607,13 @@ private fun ServiceCard(
                 )
                 IosPill(
                     if (isAdmin || accountIsAdmin) "管理员" else "普通账号",
-                    if (isAdmin || accountIsAdmin) Color(0xFF167C3B) else GlassColors.InkSoft,
-                    if (isAdmin || accountIsAdmin) GlassColors.GreenSoft else Color(0xFFEFEFF3),
+                    if (isAdmin || accountIsAdmin) GlassColors.OkInk else GlassColors.InkSoft,
+                    if (isAdmin || accountIsAdmin) GlassColors.GreenSoft else GlassColors.Fill,
                 )
                 IosPill(
                     remaining?.let { "剩 $it 张" } ?: "不限张数",
                     GlassColors.InkSoft,
-                    Color(0xFFEFEFF3),
+                    GlassColors.Fill,
                 )
             }
             Spacer(Modifier.height(3.dp))
@@ -887,40 +901,40 @@ private fun lookOf(tpl: TemplateInfo): TemplateLook {
             headline = "先出图，\n再做 2K / 4K",
             desc = "文生图 + 2K / 4K 放大",
             icon = GlassIcon.Bolt,
-            tint = Color(0xFFB85E10),
-            bg = Color(0xFFFFF1E4),
+            tint = GlassColors.WarnInk,
+            bg = GlassColors.OrangeSoft,
         )
         name.contains("qwen-t2i") || (name.contains("qwen") && name.contains("t2i")) -> TemplateLook(
             tag = "快速出片",
             headline = "千问文生图，\n快速出片",
             desc = "千问文生图 · 快速出片",
             icon = GlassIcon.Sparkles,
-            tint = Color(0xFF087681),
-            bg = Color(0xFFE5F7F8),
+            tint = GlassColors.BlueDeep,
+            bg = GlassColors.BlueSoft,
         )
         name.contains("qwen") -> TemplateLook(
             tag = "参考图编辑",
             headline = "上传参考图，\n按描述修改",
             desc = "参考图修图 · 保持主体",
             icon = GlassIcon.Image,
-            tint = Color(0xFF544CC8),
-            bg = Color(0xFFEFEDFF),
+            tint = GlassColors.PurpleInk,
+            bg = GlassColors.PurpleSoft,
         )
         name.contains("zimage") -> TemplateLook(
             tag = "文生图",
             headline = "把一句话\n变成一幅画",
             desc = "文生图 · 提示词创作",
             icon = GlassIcon.Sparkles,
-            tint = Color(0xFF1365C9),
-            bg = Color(0xFFE8F2FF),
+            tint = GlassColors.BlueDeep,
+            bg = GlassColors.BlueSoft,
         )
         else -> TemplateLook(
             tag = "工作流",
             headline = "开始一次\n新的创作",
             desc = "按模板参数生成",
             icon = GlassIcon.Sparkles,
-            tint = Color(0xFF1365C9),
-            bg = Color(0xFFE8F2FF),
+            tint = GlassColors.BlueDeep,
+            bg = GlassColors.BlueSoft,
         )
     }
 }

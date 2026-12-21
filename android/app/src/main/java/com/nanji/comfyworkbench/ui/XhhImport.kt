@@ -313,12 +313,12 @@ fun XhhImportSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {
@@ -545,7 +545,7 @@ fun XhhImportSheet(
                             XhhResultCard(
                                 title = "反向提示词",
                                 pill = "反向",
-                                pillColor = Color(0xFFB8640D),
+                                pillColor = GlassColors.WarnInk,
                                 pillBackground = GlassColors.OrangeSoft,
                                 checked = negativeChecked,
                                 onCheckedChange = { negativeChecked = it },
@@ -673,7 +673,7 @@ fun XhhImportSheet(
                         if (hasNegative) {
                             XhhSaveRow(
                                 pill = "反向",
-                                pillColor = Color(0xFFB8640D),
+                                pillColor = GlassColors.WarnInk,
                                 pillBackground = GlassColors.OrangeSoft,
                                 checked = saveNegativeChecked && "negative" !in savedKinds,
                                 enabled = "negative" !in savedKinds,
@@ -689,7 +689,7 @@ fun XhhImportSheet(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .background(Color.White, RoundedCornerShape(16.dp))
+                                    .background(GlassColors.Surface, RoundedCornerShape(16.dp))
                                     .border(1.dp, GlassColors.Line, RoundedCornerShape(16.dp))
                                     .padding(horizontal = 13.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -777,12 +777,12 @@ fun XhhLoginSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {
@@ -928,12 +928,12 @@ fun XhhPostExtractSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {
@@ -1037,7 +1037,7 @@ fun XhhPostExtractSheet(
                             XhhResultCard(
                                 title = "反向提示词",
                                 pill = "反向",
-                                pillColor = Color(0xFFB8640D),
+                                pillColor = GlassColors.WarnInk,
                                 pillBackground = GlassColors.OrangeSoft,
                                 checked = negativeChecked,
                                 onCheckedChange = { negativeChecked = it },
@@ -1116,7 +1116,7 @@ private fun XhhSheetHeader(title: String, onClose: () -> Unit) {
             Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(Color(0xFFE9E9EE))
+                .background(GlassColors.FillStrong)
                 .clickable(interactionSource = null, indication = null, onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
@@ -1140,7 +1140,7 @@ private fun XhhResultCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color.White, shape)
+            .background(GlassColors.Surface, shape)
             .border(1.dp, GlassColors.Line, shape)
             .padding(12.dp),
     ) {
@@ -1200,7 +1200,7 @@ private fun XhhSaveRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color.White, shape)
+            .background(GlassColors.Surface, shape)
             .border(1.dp, GlassColors.Line, shape)
             .padding(12.dp),
     ) {
@@ -1253,7 +1253,7 @@ private fun XhhSkeleton() {
                 Modifier
                     .fillMaxWidth(fraction)
                     .height(12.dp)
-                    .background(Color(0xFFE3E3E9).copy(alpha = alpha), RoundedCornerShape(6.dp)),
+                    .background(GlassColors.FillStrong.copy(alpha = alpha), RoundedCornerShape(6.dp)),
             )
             Spacer(Modifier.height(9.dp))
         }

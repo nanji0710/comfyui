@@ -351,6 +351,91 @@ def main():
     conn.commit()
     conn.close()
 
+    # ---- 批量 4 张的真实进度：采样结束切到 VAE 解码等占位节点时不能把进度打回本轮起点 ----
+    progress_items = [
+        {"index": i, "status": "running" if i < 4 else "queued", "prompt_id": f"pg{i}", "images": [], "error": None}
+        for i in range(4)
+    ]
+    progress_now = time.time()
+    conn = sqlite3.connect(DB)
+    conn.execute(
+        "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr,token_id)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "run-progress-test", "tpl1", "zimage", "{}", "running",
+            json.dumps(progress_items), progress_now, None, None, None, None,
+        ),
+    )
+    conn.commit()
+    conn.close()
+    ws_clients = 0
+    for _ in range(40):
+        _, ws_info = jcall(f"{BASE}/__ws_clients")
+        ws_clients = int(ws_info.get("clients") or 0)
+        if ws_clients:
+            break
+        time.sleep(0.25)
+    check("progress: 进度监听已连上 ComfyUI WebSocket", ws_clients >= 1, str(ws_clients))
+
+    def push_progress(event: str, data: dict) -> None:
+        jcall(f"{BASE}/__progress", "POST", {"type": event, "data": data})
+        # 插件在独立线程里消费 WebSocket 消息，留一点时间让它处理完再查接口
+        time.sleep(0.15)
+
+    def run_progress_now() -> int | None:
+        _, listed_now = jcall(f"{BASE}/workbench/api/runs?limit=10")
+        row = next((item for item in listed_now.get("runs") or [] if item.get("id") == "run-progress-test"), None)
+        return (row or {}).get("progress")
+
+    progress_trace = []
+    for image_index in range(4):
+        prompt_id = f"pg{image_index}"
+        # KSampler 开始：ComfyUI start_progress 先推一个 value=0 max=1 的占位状态
+        push_progress("progress_state", {"prompt_id": prompt_id, "nodes": {"2": {"state": "running", "value": 0, "max": 1}}})
+        progress_trace.append(run_progress_now())
+        for step in range(1, 9):
+            push_progress(
+                "progress_state",
+                {"prompt_id": prompt_id, "nodes": {"2": {"state": "running", "value": step, "max": 8}}},
+            )
+        progress_trace.append(run_progress_now())
+        # 采样结束切到 VAEDecode：又一个 value=0 max=1 的占位状态
+        push_progress(
+            "progress_state",
+            {"prompt_id": prompt_id, "nodes": {"2": {"state": "finished", "value": 8, "max": 8}, "1": {"state": "running", "value": 0, "max": 1}}},
+        )
+        progress_trace.append(run_progress_now())
+        push_progress("execution_success", {"prompt_id": prompt_id})
+        progress_trace.append(run_progress_now())
+        with sqlite3.connect(DB) as conn:
+            conn.execute(
+                "UPDATE runs SET items_json=? WHERE id='run-progress-test'",
+                (json.dumps([
+                    {**item, "status": "done" if idx <= image_index else item["status"]}
+                    for idx, item in enumerate(progress_items)
+                ]),),
+            )
+            conn.commit()
+        progress_trace.append(run_progress_now())
+    check(
+        "progress: 4 张批量进度单调不回退（25→50→75→100）",
+        progress_trace == [None, 25, 25, 25, 25, 25, 50, 50, 50, 50, 50, 75, 75, 75, 75, 75, 100, 100, 100, 100],
+        str(progress_trace),
+    )
+    check(
+        "progress: 起始占位状态不报 0%，避免 0%→25% 闪跳",
+        progress_trace[0] is None,
+        str(progress_trace[:2]),
+    )
+    check(
+        "progress: 最后一张结束后进度为 100",
+        progress_trace[-1] == 100,
+        str(progress_trace[-3:]),
+    )
+    with sqlite3.connect(DB) as conn:
+        conn.execute("DELETE FROM runs WHERE id='run-progress-test'")
+        conn.commit()
+
     status, data = jcall(f"{BASE}/workbench/api/favorites")
     check("favorites: 列表", status == 200 and isinstance(data.get("favorites"), list))
     status, data = jcall(

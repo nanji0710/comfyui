@@ -39,10 +39,9 @@ import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.XhhPost
+import com.nanji.comfyworkbench.data.xhhFeedOrder
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-
-private val xhhFeedOrder = compareByDescending<XhhPost> { it.createdAt }.thenByDescending { it.id }
 
 /**
  * 小黑盒提示词推荐页：只展示自动筛出的 AI 生图提示词相关帖子，支持无限流加载；
@@ -337,7 +336,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
             Text(
                 post.description,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                color = Color(0xFF56565F),
+                color = GlassColors.InkSoft,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )

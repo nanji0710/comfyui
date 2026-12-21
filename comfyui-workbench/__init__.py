@@ -1108,16 +1108,30 @@ def _run_visible(row: sqlite3.Row | None, owner: str | None) -> bool:
 def _progress_store(prompt_id: str, value: float, max_value: float) -> None:
     if not prompt_id or max_value <= 0:
         return
-    percent = int(max(0.0, min(100.0, round(float(value) * 100.0 / float(max_value)))))
+    # ComfyUI 的 start_progress 会在节点刚进入时先发一条 value=0 / max=1 的占位状态。
+    # 采样结束后切到 VAEDecode 等不报步数的节点时，这条占位状态会覆盖掉刚走完的采样进度，
+    # 导致同一批里每张图都在本轮起点附近先掉回去再涨上来（25%→0%→25%、50%→25%→50%）。
+    if max_value <= 1.0 and value <= 0.0:
+        return
+    fraction = max(0.0, min(1.0, float(value) / float(max_value)))
+    percent = int(round(fraction * 100.0))
+    now = time.time()
     with _RUN_PROGRESS_LOCK:
+        old = _RUN_PROGRESS.get(prompt_id)
+        # 同一张图的进度只增不减：复杂工作流切到下一个采样/放大节点时，新阶段从 0 开始
+        # 也不应该把已经显示出来的进度拉回去。
+        if old is not None and float(old.get("fraction", 0.0)) >= fraction:
+            old["updated_at"] = now
+            return
         _RUN_PROGRESS[prompt_id] = {
             "value": float(value),
             "max": float(max_value),
+            "fraction": fraction,
             "percent": percent,
-            "updated_at": time.time(),
+            "updated_at": now,
         }
         if len(_RUN_PROGRESS) > 512:
-            cutoff = time.time() - 3600
+            cutoff = now - 3600
             for key in [k for k, item in _RUN_PROGRESS.items() if item.get("updated_at", 0) < cutoff]:
                 _RUN_PROGRESS.pop(key, None)
 
@@ -1129,6 +1143,7 @@ def _progress_mark_done(prompt_id: str) -> None:
         _RUN_PROGRESS[prompt_id] = {
             "value": 1.0,
             "max": 1.0,
+            "fraction": 1.0,
             "percent": 100,
             "updated_at": time.time(),
         }
@@ -1169,7 +1184,7 @@ def _run_progress(status: str, items: list[dict]) -> int | None:
             current = rec
             break
     if current is not None:
-        fraction = max(0.0, min(1.0, float(current.get("value") or 0) / max(1.0, float(current.get("max") or 1))))
+        fraction = max(0.0, min(1.0, float(current.get("fraction", 0.0))))
         return max(0, min(100, int(round((done + fraction) * 100.0 / total))))
     if done > 0:
         return max(0, min(100, int(round(done * 100.0 / total))))

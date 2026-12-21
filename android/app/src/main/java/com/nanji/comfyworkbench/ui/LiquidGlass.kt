@@ -113,7 +113,7 @@ fun GlassBottomBar(
                     GlassIconView(
                         tab.icon,
                         Modifier.size(22.dp),
-                        tint = if (selected) GlassColors.Blue else Color(0xFF85858D),
+                        tint = if (selected) GlassColors.Blue else GlassColors.InkFaint,
                     )
                     Text(
                         tab.label,
@@ -121,7 +121,7 @@ fun GlassBottomBar(
                             fontSize = 10.5.sp,
                             lineHeight = 12.sp,
                         ),
-                        color = if (selected) GlassColors.Blue else Color(0xFF85858D),
+                        color = if (selected) GlassColors.Blue else GlassColors.InkFaint,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }

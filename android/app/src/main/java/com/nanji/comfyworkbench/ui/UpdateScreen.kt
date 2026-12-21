@@ -218,8 +218,8 @@ private fun UpdateMainPage(
                     when (state) {
                         UpdateUiState.Checking -> IosPill("检查中", GlassColors.BlueDeep, GlassColors.BlueSoft)
                         is UpdateUiState.Available -> IosPill("可更新", GlassColors.BlueDeep, GlassColors.BlueSoft)
-                        is UpdateUiState.UpToDate -> IosPill("已是最新", Color(0xFF167C3B), GlassColors.GreenSoft)
-                        is UpdateUiState.Failed -> IosPill("失败", Color(0xFF91530D), GlassColors.OrangeSoft)
+                        is UpdateUiState.UpToDate -> IosPill("已是最新", GlassColors.OkInk, GlassColors.GreenSoft)
+                        is UpdateUiState.Failed -> IosPill("失败", GlassColors.WarnInk, GlassColors.OrangeSoft)
                         UpdateUiState.Idle -> Unit
                     }
                 }

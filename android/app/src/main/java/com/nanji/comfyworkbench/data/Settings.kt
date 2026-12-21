@@ -100,6 +100,15 @@ class Settings(context: Context) {
             prefs.edit().putBoolean("auto_check_update", value).apply()
         }
 
+    /** 主题外观：system 跟随系统 / light 浅色 / dark 深色。 */
+    var themeMode: String
+        get() = prefs.getString("theme_mode", "system").orEmpty().let {
+            if (it == "light" || it == "dark") it else "system"
+        }
+        set(value) {
+            prefs.edit().putString("theme_mode", if (value == "light" || value == "dark") value else "system").apply()
+        }
+
     /** 旧版访问口令：已废弃且不再随请求发送，保留属性仅作兼容占位。 */
     var accessToken: String
         get() = ""
