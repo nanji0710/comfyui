@@ -2649,6 +2649,80 @@ def _check_pack_template(access: dict, template: str) -> bool:
     return True
 
 
+def _library_theme_options(viewer_owner: str | None) -> list[dict]:
+    """按当前账号可见的正向提示词统计可用主题（无需先手动保存搭配包）。"""
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT category, text, kind, owner, shared, disabled, themes FROM prompts"
+        ).fetchall()
+    counts: dict[str, int] = {label: 0 for label in PROMPT_THEME_LABELS}
+    categories: dict[str, set[str]] = {label: set() for label in PROMPT_THEME_LABELS}
+    for row in rows:
+        if bool(row["disabled"]) or _prompt_kind(row["kind"]) != "positive":
+            continue
+        if viewer_owner is not None:
+            if not bool(row["shared"]) and str(row["owner"] or "") != viewer_owner:
+                continue
+        category = str(row["category"] or "")
+        if category not in PROMPT_CATEGORY_KEYS or not str(row["text"] or "").strip():
+            continue
+        for theme in _prompt_themes(row["themes"]):
+            if theme in counts:
+                counts[theme] += 1
+                categories[theme].add(category)
+    options: list[dict] = []
+    for label in PROMPT_THEME_LABELS:
+        if counts[label] <= 0:
+            continue
+        options.append({
+            "label": label,
+            "count": counts[label],
+            "categories": [
+                cat_label for key, cat_label in PROMPT_CATEGORIES
+                if key in categories[label]
+            ],
+        })
+    return options
+
+
+def _library_theme_slots(viewer_owner: str | None, theme: str) -> dict[str, list[dict]]:
+    """把词库里带指定主题的正向片段按九大分类聚成候选项。"""
+    slots: dict[str, list[dict]] = {}
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT id, text, kind, owner, shared, disabled, category, themes FROM prompts"
+        ).fetchall()
+    for row in rows:
+        if bool(row["disabled"]) or _prompt_kind(row["kind"]) != "positive":
+            continue
+        if viewer_owner is not None:
+            if not bool(row["shared"]) and str(row["owner"] or "") != viewer_owner:
+                continue
+        category = str(row["category"] or "")
+        if category not in PROMPT_CATEGORY_KEYS:
+            continue
+        text = str(row["text"] or "").strip()
+        if not text or theme not in _prompt_themes(row["themes"]):
+            continue
+        slots.setdefault(category, []).append({"id": str(row["id"]), "text": text[:_PACK_MAX_TEXT]})
+    return slots
+
+
+def _pick_draw_items(slots: dict[str, list[dict]], exclude: set[str]) -> list[dict]:
+    picked_items: list[dict] = []
+    for key, label in PROMPT_CATEGORIES:
+        choices = slots.get(key) or []
+        if not choices:
+            continue
+        pool = [item for item in choices if item["text"] not in exclude] or choices
+        item = random.choice(pool)
+        picked = {"category": key, "label": label, "text": item["text"]}
+        if item.get("id"):
+            picked["id"] = item["id"]
+        picked_items.append(picked)
+    return picked_items
+
+
 _PROMPT_DEDUPE_RE = re.compile(
     r"[\s\u3000，,。.、；;：:！!？?·・…\-—_/\\|~`'\"“”‘’（）()【】\[\]{}<>《》]+"
 )
@@ -4212,6 +4286,7 @@ async def api_prompt_packs(request: web.Request) -> web.Response:
         "ok": True,
         "packs": [_pack_public(row, viewer_owner) for row in rows],
         "themes": [label for _key, label, _desc in PROMPT_THEMES],
+        "library_themes": _library_theme_options(viewer_owner),
     })
 
 
@@ -4350,50 +4425,63 @@ async def api_prompt_pack_draw(request: web.Request) -> web.Response:
         if trow is not None:
             template_name = str(trow["name"] or "")
     pack_id = str(data.get("pack_id") or "").strip()
-    if pack_id:
-        row = _get_prompt_pack(pack_id)
-        if row is None:
-            return _json_error("搭配包不存在", 404)
-        if not _pack_visible(row, viewer_owner):
-            return _json_error("没有访问这个搭配包的权限", 403)
-    else:
-        rows = _list_prompt_packs(viewer_owner, template_name or None)
-        if template_name:
-            exact = [row for row in rows if str(row["template"] or "") == template_name]
-            if exact:
-                rows = exact
-        if not rows:
-            return _json_error("还没有可用的搭配包，请先把当前提示词保存为搭配", 409, "no_prompt_packs")
-        row = random.choice(rows)
-    slots, supplements = _pack_load(row)
+    theme = str(data.get("theme") or "").strip()[:40]
     raw_exclude = data.get("exclude")
     exclude = {
         str(item).strip()[:2000]
         for item in (raw_exclude if isinstance(raw_exclude, list) else [])[:20]
         if str(item or "").strip()
     }
-    picked_items: list[dict] = []
-    for key, label in PROMPT_CATEGORIES:
-        choices = slots.get(key) or []
-        if not choices:
-            continue
-        pool = [item for item in choices if item["text"] not in exclude] or choices
-        item = random.choice(pool)
-        picked = {"category": key, "label": label, "text": item["text"]}
-        if item.get("id"):
-            picked["id"] = item["id"]
-        picked_items.append(picked)
-    if not picked_items and not supplements:
-        return _json_error("这个搭配包还没有内容", 409)
-    lines = [f"【{item['label']}】{item['text']}" for item in picked_items]
-    lines.extend(supplements)
-    return web.json_response({
-        "ok": True,
-        "pack": _pack_public(row, viewer_owner),
-        "items": picked_items,
-        "supplements": supplements,
-        "positive": "\n".join(lines),
-    })
+
+    def draw_from_pack(row: sqlite3.Row) -> web.Response:
+        slots, supplements = _pack_load(row)
+        picked_items = _pick_draw_items(slots, exclude)
+        if not picked_items and not supplements:
+            return _json_error("这个搭配包还没有内容", 409)
+        lines = [f"【{item['label']}】{item['text']}" for item in picked_items]
+        lines.extend(supplements)
+        return web.json_response({
+            "ok": True,
+            "pack": _pack_public(row, viewer_owner),
+            "theme": "",
+            "items": picked_items,
+            "supplements": supplements,
+            "positive": "\n".join(lines),
+        })
+
+    def draw_from_theme(theme_label: str) -> web.Response:
+        slots = _library_theme_slots(viewer_owner, theme_label)
+        picked_items = _pick_draw_items(slots, exclude)
+        if not picked_items:
+            return _json_error("这个主题还没有可用的正向提示词", 409, "theme_empty")
+        lines = [f"【{item['label']}】{item['text']}" for item in picked_items]
+        return web.json_response({
+            "ok": True,
+            "pack": None,
+            "theme": theme_label,
+            "items": picked_items,
+            "supplements": [],
+            "positive": "\n".join(lines),
+        })
+
+    if pack_id:
+        row = _get_prompt_pack(pack_id)
+        if row is None:
+            return _json_error("搭配包不存在", 404)
+        if not _pack_visible(row, viewer_owner):
+            return _json_error("没有访问这个搭配包的权限", 403)
+        return draw_from_pack(row)
+    if theme:
+        if theme not in PROMPT_THEME_SET:
+            return _json_error("主题不存在", 404)
+        return draw_from_theme(theme)
+    rows = _list_prompt_packs(viewer_owner, template_name or None)
+    if rows:
+        return draw_from_pack(random.choice(rows))
+    theme_options = _library_theme_options(viewer_owner)
+    if theme_options:
+        return draw_from_theme(random.choice(theme_options)["label"])
+    return _json_error("还没有可用的主题或搭配，请先保存搭配或往词库存入正向提示词", 409, "no_prompt_packs")
 
 
 @routes.get("/workbench/api/prompts/themes/status")
