@@ -1285,6 +1285,7 @@ internal fun TemplateFormScreen(
             api = api,
             isAdmin = isAdmin,
             packs = packs,
+            themes = libraryThemes,
             currentTemplate = template.name,
             onChanged = { loadPacks() },
             onBack = {
