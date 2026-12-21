@@ -1,7 +1,7 @@
 {
-  "versionName": "1.1.4",
-  "versionCode": 110,
+  "versionName": "1.1.5",
+  "versionCode": 111,
   "updateDate": "2026-12-21",
-  "updateLog": "v1.1.4 更新\n- 抽卡主题管理页不再在未保存搭配包时显示整页空状态，改为展示词库自动主题列表（数量与分类）\n- 已保存的搭配主题作为独立分组继续支持新建/编辑/删除/共享\n- 管理入口文案统一为管理主题",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.4/ComfyWorkbench-1.1.4.apk"
+  "updateLog": "v1.1.5 更新\n- _ollama_chat 统一记录模型驻留时间，主题分类后提交生成也会先 keep_alive=0 释放显存\n- 反向提示词标题改用带示例的命名提示，并清理直角引号等包装符号\n- 扩写请求超时放宽到 210 秒，匹配客户端 240 秒读超时\n- 自测补齐标题/扩写接口与模型卸载回归",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.5/ComfyWorkbench-1.1.5.apk"
 }
