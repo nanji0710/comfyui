@@ -70,7 +70,7 @@ import org.json.JSONObject
 /**
  * 方案 B 的管理中心（二级页面，从「我的」进入）：
  * 工作站状态四宫格 + 账号/权限 + 公网与发布 + 本机诊断。
- * 已移除旧设备授权 / 邀请令牌等淘汰入口，不再请求 /api/devices、/api/tokens。
+ * 只走账号体系与当前接口；旧的设备授权 / 邀请令牌入口已全部移除。
  */
 @Composable
 fun AdminRoot(
@@ -113,14 +113,14 @@ fun AdminRoot(
     }
 
     LaunchedEffect(reload) {
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("admin", "admin")
         val force = reload > 0
         error = null
         val cacheFresh = !WorkbenchStore.isStale(WorkbenchStore.adminAt, WorkbenchStore.TTL_ADMIN)
         if (!force && cacheFresh) {
             updatedAt = WorkbenchStore.adminAt
             // 账号列表不落盘，每次进管理中心都轻量拉一次，保证会话数/权限是实时的
-            runCatching { api.accounts() }.onSuccess { if (epoch == WorkbenchStore.epoch) accounts = it }
+            runCatching { api.accounts() }.onSuccess { if (WorkbenchStore.acceptLoad(ticket)) accounts = it }
             return@LaunchedEffect
         }
         loading = true
@@ -132,16 +132,16 @@ fun AdminRoot(
                 val runsDeferred = async { runCatching { api.runs(20) } }
                 val remoteDeferred = async { runCatching { api.remote() } }
 
-                accountsDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) accounts = it }
-                    .onFailure { if (epoch == WorkbenchStore.epoch) error = it.message }
-                templatesDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) templates = it }
-                runsDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) runs = it }
-                remoteDeferred.await().onSuccess { if (epoch == WorkbenchStore.epoch) remote = it }
-                if (epoch == WorkbenchStore.epoch) {
+                val accountsResult = accountsDeferred.await()
+                val templatesResult = templatesDeferred.await()
+                val runsResult = runsDeferred.await()
+                val remoteResult = remoteDeferred.await()
+                if (WorkbenchStore.acceptLoad(ticket)) {
+                    accountsResult.onSuccess { accounts = it }.onFailure { error = it.message }
+                    templatesResult.onSuccess { templates = it }
+                    runsResult.onSuccess { runs = it }
+                    remoteResult.onSuccess { remote = it }
                     WorkbenchStore.saveAdmin(
-                        devices = emptyList(),
-                        tokens = emptyList(),
-                        inviteLink = "",
                         templates = templates,
                         runs = runs,
                         remote = remote,
@@ -156,9 +156,9 @@ fun AdminRoot(
 
     LaunchedEffect(Unit) {
         while (true) {
-            val epoch = WorkbenchStore.epoch
+            val ticket = WorkbenchStore.beginLoad("admin", "status")
             runCatching { api.status() }.onSuccess {
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     WorkbenchStore.status = it
                     statusJson = it
                 }

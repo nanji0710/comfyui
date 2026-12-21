@@ -98,9 +98,17 @@ RUN_TIMEOUT = 1800
 POLL_INTERVAL = 1.0
 
 _TASKS: set[asyncio.Task] = set()
+# 当前进程里真正有 _run_batch 协程在跑的 run id；用于区分“活任务”和重启后残留记录。
+_ACTIVE_RUNS: set[str] = set()
+# 本进程内被删除的图片 key：活任务后续落库时过滤掉它们，避免把已删图写回 runs。
+_DELETED_IMAGE_KEYS: set[str] = set()
 WORKBENCH_CLIENT_ID = "comfyui-workbench"
-# prompt_id -> {"value": float, "max": float, "percent": int, "updated_at": float}
-_RUN_PROGRESS: dict[str, dict[str, float]] = {}
+# prompt_id -> {
+#   "plan": {node_id: weight} | None,
+#   "nodes": {node_id: {"status": "running|finished", "fraction": float}},
+#   "current_node": str, "done": bool, "updated_at": float,
+# }
+_RUN_PROGRESS: dict[str, dict[str, Any]] = {}
 _RUN_PROGRESS_LOCK = threading.Lock()
 
 
@@ -170,7 +178,7 @@ def _account_public(row: sqlite3.Row) -> dict:
 def _account_templates(row: sqlite3.Row) -> set[str] | None:
     if row["role"] == "admin":
         return None
-    return _parse_device_templates(row["templates"])
+    return _parse_account_templates(row["templates"])
 
 
 def _access_from_account(row: sqlite3.Row) -> dict:
@@ -327,8 +335,10 @@ def _session_create(account_id: str, verified_hash: str | None = None) -> str:
                 conn.rollback()
                 return ""
             if row["password_is_initial"]:
+                # 初始密码仍是一次性凭据：立即换成不可知哈希；同时标记账号必须先设置新密码。
                 conn.execute(
-                    "UPDATE accounts SET password_hash=?, password_is_initial=0 WHERE id=?",
+                    "UPDATE accounts SET password_hash=?, password_is_initial=0,"
+                    " password_reset_required=1 WHERE id=?",
                     (_hash_password(secrets.token_urlsafe(32)), account_id),
                 )
             # 单设备策略：同一账号只保留最新一个会话，旧设备/旧页面立刻失效
@@ -508,20 +518,10 @@ def _rotate_legacy_admin_password(conn: sqlite3.Connection) -> None:
     for row in rows:
         conn.execute(
             "UPDATE accounts SET password_hash=?, password_source='generated',"
-            " password_is_initial=1 WHERE id=?",
+            " password_is_initial=1, password_reset_required=0 WHERE id=?",
             (_hash_password(initial), row["id"]),
         )
         conn.execute("DELETE FROM sessions WHERE account_id=?", (row["id"],))
-        # _revoke_account_devices 在本函数下方定义，启动迁移阶段直接内联同一撤销逻辑
-        conn.execute(
-            "UPDATE access_tokens SET device_id=NULL WHERE device_id IN"
-            " (SELECT id FROM devices WHERE account_id=?)",
-            (row["id"],),
-        )
-        conn.execute(
-            "UPDATE devices SET status='rejected', is_admin=0, templates='[]' WHERE account_id=?",
-            (row["id"],),
-        )
         # 旧凭据持有者可能也登录过小黑盒：一并清掉该账号的安装记录和浏览器档案
         conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (row["id"],))
         try:
@@ -560,16 +560,6 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 finished_at REAL
             );
-            CREATE TABLE IF NOT EXISTS devices (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                ua TEXT,
-                status TEXT NOT NULL,
-                created_at REAL NOT NULL,
-                approved_at REAL,
-                last_seen REAL,
-                last_addr TEXT
-            );
             CREATE TABLE IF NOT EXISTS prompts (
                 id TEXT PRIMARY KEY,
                 text TEXT NOT NULL,
@@ -577,7 +567,9 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 category TEXT NOT NULL DEFAULT '',
                 parent_id TEXT,
-                disabled INTEGER NOT NULL DEFAULT 0
+                disabled INTEGER NOT NULL DEFAULT 0,
+                dedupe_key TEXT,
+                dedupe_scope TEXT NOT NULL DEFAULT ''
             );
             CREATE TABLE IF NOT EXISTS favorites (
                 key TEXT PRIMARY KEY,
@@ -597,7 +589,8 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 last_login REAL,
                 disabled INTEGER NOT NULL DEFAULT 0,
-                password_source TEXT NOT NULL DEFAULT 'generated'
+                password_source TEXT NOT NULL DEFAULT 'generated',
+                password_reset_required INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS sessions (
                 token TEXT PRIMARY KEY,
@@ -605,14 +598,6 @@ def _init_db() -> None:
                 created_at REAL NOT NULL,
                 last_seen REAL NOT NULL,
                 expires_at REAL NOT NULL
-            );
-            CREATE TABLE IF NOT EXISTS access_tokens (
-                id TEXT PRIMARY KEY,
-                token TEXT NOT NULL UNIQUE,
-                label TEXT,
-                created_at REAL NOT NULL,
-                last_used REAL,
-                device_id TEXT
             );
             CREATE TABLE IF NOT EXISTS xhh_installations (
                 account_id TEXT NOT NULL,
@@ -638,11 +623,6 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE prompts ADD COLUMN template TEXT")
         if "owner" not in prompt_columns:
             conn.execute("ALTER TABLE prompts ADD COLUMN owner TEXT")
-            # 升级前的提示词都是当时唯一那台已授权设备存的，归给它，免得手机看不到自己的提示词
-            conn.execute(
-                "UPDATE prompts SET owner=(SELECT id FROM devices"
-                " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
-            )
         if "kind" not in prompt_columns:
             # 提示词库分正向 / 反向；老数据没有这个概念，一律按正向
             conn.execute("ALTER TABLE prompts ADD COLUMN kind TEXT NOT NULL DEFAULT 'positive'")
@@ -658,66 +638,18 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE prompts ADD COLUMN parent_id TEXT")
         if "disabled" not in prompt_columns:
             conn.execute("ALTER TABLE prompts ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0")
-        device_columns = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
-        if "last_addr" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN last_addr TEXT")
-        if "is_admin" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
-        if "templates" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN templates TEXT")
-        # 仅升级前就已批准的设备保留 NULL=全部模板的旧语义；升级时还在 pending/rejected 的
-        # 设备默认一个模板都不给，避免管理员后来点批准时意外放行全部模板。
-        conn.execute(
-            "UPDATE devices SET templates='[]' WHERE templates IS NULL AND status <> 'approved'"
-        )
+        if "dedupe_key" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN dedupe_key TEXT")
+        if "dedupe_scope" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN dedupe_scope TEXT NOT NULL DEFAULT ''")
         run_columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
         if "owner" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
-            # 升级前的图都是当时唯一那台已授权设备出的，归给它，免得手机看不到自己的图。
-            # 只能随 owner 列新增执行一次：绝不能每次启动都把本机管理员的 NULL owner 重新分配。
-            conn.execute(
-                "UPDATE runs SET owner=(SELECT id FROM devices"
-                " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
-            )
-        for column in ("addr", "token_id"):
-            if column not in run_columns:
-                conn.execute(f"ALTER TABLE runs ADD COLUMN {column} TEXT")
-        token_columns = [row[1] for row in conn.execute("PRAGMA table_info(access_tokens)")]
-        if "link" not in token_columns:
-            conn.execute("ALTER TABLE access_tokens ADD COLUMN link TEXT")
-        if "expires_at" not in token_columns:
-            conn.execute("ALTER TABLE access_tokens ADD COLUMN expires_at REAL")
-        if "quota" not in token_columns:
-            conn.execute("ALTER TABLE access_tokens ADD COLUMN quota INTEGER")
-        if "used" not in token_columns:
-            conn.execute("ALTER TABLE access_tokens ADD COLUMN used INTEGER NOT NULL DEFAULT 0")
+        if "addr" not in run_columns:
+            conn.execute("ALTER TABLE runs ADD COLUMN addr TEXT")
         fav_columns = [row[1] for row in conn.execute("PRAGMA table_info(favorites)")]
         if "owner" not in fav_columns:
             conn.execute("ALTER TABLE favorites ADD COLUMN owner TEXT")
-            # 老收藏是当时唯一那台已授权设备的
-            conn.execute(
-                "UPDATE favorites SET owner=(SELECT id FROM devices"
-                " WHERE status='approved' ORDER BY approved_at LIMIT 1) WHERE owner IS NULL"
-            )
-        device_columns = [row[1] for row in conn.execute("PRAGMA table_info(devices)")]
-        if "invite_token" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN invite_token TEXT")
-            # 老数据：当前绑定的令牌就是当初邀请它的那个
-            conn.execute(
-                "UPDATE devices SET invite_token = ("
-                " SELECT id FROM access_tokens WHERE access_tokens.device_id = devices.id"
-                ") WHERE invite_token IS NULL"
-            )
-        if "secret" not in device_columns:
-            # 旧设备 id 曾被当作 wb_device 的 bearer 凭据，还通过共享提示词 owner 泄露；
-            # 现在拆成两个值：id 只做展示/归属键，cookie 里只放不可猜测的 secret。
-            conn.execute("ALTER TABLE devices ADD COLUMN secret TEXT")
-        conn.execute(
-            "UPDATE devices SET secret=lower(hex(randomblob(16)))"
-            " WHERE secret IS NULL OR secret=''"
-        )
-        if "account_id" not in device_columns:
-            conn.execute("ALTER TABLE devices ADD COLUMN account_id TEXT")
         account_columns = [row[1] for row in conn.execute("PRAGMA table_info(accounts)")]
         if "password_source" not in account_columns:
             # 迁移前已有的 admin 是由旧代码用 config token 哈希出来的，升级后必须强制重置。
@@ -728,6 +660,10 @@ def _init_db() -> None:
             conn.execute(
                 "ALTER TABLE accounts ADD COLUMN password_is_initial INTEGER NOT NULL DEFAULT 0"
             )
+        if "password_reset_required" not in account_columns:
+            conn.execute(
+                "ALTER TABLE accounts ADD COLUMN password_reset_required INTEGER NOT NULL DEFAULT 0"
+            )
         # 常用查询的索引（幂等）。owner 列来自上面的升级迁移，所以统一放在迁移之后建。
         conn.executescript(
             """
@@ -737,8 +673,6 @@ def _init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_prompts_owner ON prompts(owner);
             CREATE INDEX IF NOT EXISTS idx_prompts_parent ON prompts(parent_id);
             CREATE INDEX IF NOT EXISTS idx_favorites_owner ON favorites(owner);
-            CREATE INDEX IF NOT EXISTS idx_devices_secret ON devices(secret);
-            CREATE INDEX IF NOT EXISTS idx_devices_account ON devices(account_id);
             CREATE INDEX IF NOT EXISTS idx_xhh_installations_account ON xhh_installations(account_id, last_seen);
             """
         )
@@ -756,6 +690,51 @@ def _init_db() -> None:
         conn.commit()
 
 
+def _load_run_items(raw: Any) -> list[dict]:
+    """安全读取 runs.items_json：坏数据/非数组/非对象条目一律忽略，避免单条脏记录拖垮任务列表。"""
+    try:
+        items = json.loads(raw or "[]")
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(items, list):
+        return []
+    return [item for item in items if isinstance(item, dict)]
+
+
+def _recover_interrupted_runs() -> None:
+    """启动时收尾上次进程遗留的 queued/running：进程重启后内存协程已消失，不能让它们永久活跃。"""
+    now = time.time()
+    recovered = 0
+    with closing(_connect()) as conn:
+        rows = conn.execute(
+            "SELECT id, items_json FROM runs WHERE status IN ('queued','running')"
+        ).fetchall()
+        for row in rows:
+            items = _load_run_items(row["items_json"])
+            for item in items:
+                if item.get("status") in ("queued", "running"):
+                    item["status"] = "error"
+                    item["error"] = item.get("error") or "服务重启，任务已中断，请重新提交"
+            statuses = [str(item.get("status") or "") for item in items]
+            if statuses and all(status == "done" for status in statuses):
+                run_status = "done"
+            elif any(status == "done" for status in statuses):
+                run_status = "partial"
+            elif statuses and all(status == "cancelled" for status in statuses):
+                run_status = "cancelled"
+            else:
+                run_status = "error"
+            conn.execute(
+                "UPDATE runs SET status=?, items_json=?, finished_at=? WHERE id=?",
+                (run_status, json.dumps(items, ensure_ascii=False), now, row["id"]),
+            )
+            recovered += 1
+        if recovered:
+            conn.commit()
+    if recovered:
+        LOGGER.warning("workbench: 启动收尾 %s 个被重启中断的任务", recovered)
+
+
 def _prune_stale_xhh_profiles() -> None:
     """启动时清掉已删除/停用账号和已撤销设备遗留的小黑盒浏览器档案。"""
     root = os.path.join(_DATA_DIR, "xhh-profiles")
@@ -765,9 +744,6 @@ def _prune_stale_xhh_profiles() -> None:
         with closing(_connect()) as conn:
             accounts = {
                 row["id"] for row in conn.execute("SELECT id FROM accounts WHERE disabled=0")
-            }
-            devices = {
-                row["id"] for row in conn.execute("SELECT id FROM devices WHERE status='approved'")
             }
             sessions = conn.execute(
                 "SELECT s.account_id AS account_id, s.token AS token"
@@ -798,12 +774,11 @@ def _prune_stale_xhh_profiles() -> None:
                 " FROM xhh_installations i JOIN accounts a ON a.id=i.account_id"
                 " WHERE a.disabled=0"
             ).fetchall()
-        # 保留：本机管理员 local、当前会话回退档案、安装身份档案、已批准兼容设备档案；
+        # 保留：本机管理员 local、当前会话回退档案、安装身份档案；
         # 旧版账号共享 acct:<id> 档案不再保留，启动清理时删除。
         allowed = {XhhService.profile_id("local")}
         allowed.update(XhhService.profile_id(session_owner_key(row["account_id"], row["token"])) for row in sessions)
         allowed.update(XhhService.profile_id(install_owner_key(row["account_id"], row["install_id"])) for row in installs)
-        allowed.update(XhhService.profile_id(item) for item in devices)
         for name in os.listdir(root):
             full = os.path.join(root, name)
             if os.path.isdir(full) and name not in allowed:
@@ -878,6 +853,7 @@ def _server_id() -> str:
 
 
 _init_db()
+_recover_interrupted_runs()
 _prune_stale_xhh_profiles()
 
 
@@ -940,18 +916,23 @@ def _migrate_param_labels() -> None:
             try:
                 manifest = json.loads(row["manifest_json"])
                 prompt = json.loads(row["prompt_json"])
-            except ValueError:
-                continue
-            params = manifest.get("params") or []
-            before = [spec.get("label") for spec in params]
-            _normalize_param_labels(prompt, params)
-            after = [spec.get("label") for spec in params]
-            if before != after:
-                conn.execute(
-                    "UPDATE templates SET manifest_json=? WHERE id=?",
-                    (json.dumps(manifest, ensure_ascii=False), row["id"]),
-                )
-                LOGGER.info("workbench: relabeled text params for template %s", row["id"])
+                if not isinstance(manifest, dict) or not isinstance(prompt, dict):
+                    continue
+                params = manifest.get("params") or []
+                if not isinstance(params, list):
+                    continue
+                params = [spec for spec in params if isinstance(spec, dict)]
+                before = [spec.get("label") for spec in params]
+                _normalize_param_labels(prompt, params)
+                after = [spec.get("label") for spec in params]
+                if before != after:
+                    conn.execute(
+                        "UPDATE templates SET manifest_json=? WHERE id=?",
+                        (json.dumps(manifest, ensure_ascii=False), row["id"]),
+                    )
+                    LOGGER.info("workbench: relabeled text params for template %s", row["id"])
+            except (TypeError, ValueError, AttributeError):
+                LOGGER.warning("workbench: skip relabeling malformed template %s", row["id"])
         conn.commit()
 
 
@@ -1020,7 +1001,8 @@ def _list_templates() -> list[dict]:
     out = []
     for row in rows:
         try:
-            count = len(json.loads(row["manifest_json"]).get("params") or [])
+            manifest = json.loads(row["manifest_json"])
+            count = len(manifest.get("params") or []) if isinstance(manifest, dict) else 0
         except (ValueError, TypeError):
             count = 0
         out.append({
@@ -1059,7 +1041,6 @@ def _create_run(
     batch: int,
     owner: str = "",
     addr: str = "",
-    token_id: str | None = None,
 ) -> str:
     rid = uuid.uuid4().hex[:12]
     items = [
@@ -1069,9 +1050,9 @@ def _create_run(
     with closing(_connect()) as conn:
         conn.execute(
             "INSERT INTO runs(id, template_id, template_name, params_json, status, items_json, created_at,"
-            " owner, addr, token_id) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            " owner, addr) VALUES(?,?,?,?,?,?,?,?,?)",
             (rid, template_id, template_name, json.dumps(params, ensure_ascii=False), "queued",
-             json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None, token_id or None),
+             json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None),
         )
         conn.commit()
     _bump_runs_version()
@@ -1079,6 +1060,15 @@ def _create_run(
 
 
 def _update_run(rid: str, status: str, items: list, finished: bool = False) -> None:
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        images = item.get("images")
+        if isinstance(images, list) and _DELETED_IMAGE_KEYS:
+            item["images"] = [
+                image for image in images
+                if not isinstance(image, dict) or _fav_key(image) not in _DELETED_IMAGE_KEYS
+            ]
     with closing(_connect()) as conn:
         conn.execute(
             "UPDATE runs SET status=?, items_json=?, finished_at=? WHERE id=?",
@@ -1086,7 +1076,7 @@ def _update_run(rid: str, status: str, items: list, finished: bool = False) -> N
         )
         conn.commit()
     # 新图只在单条跑完时才出现，没必要每秒重建「图片→模板」索引
-    if finished or any(item.get("images") for item in items):
+    if finished or any(item.get("images") for item in items if isinstance(item, dict)):
         _bump_runs_version()
 
 
@@ -1105,56 +1095,149 @@ def _run_visible(row: sqlite3.Row | None, owner: str | None) -> bool:
     return bool(row["owner"]) and row["owner"] == owner
 
 
-def _progress_store(prompt_id: str, value: float, max_value: float) -> None:
-    if not prompt_id or max_value <= 0:
-        return
-    # ComfyUI 的 start_progress 会在节点刚进入时先发一条 value=0 / max=1 的占位状态。
-    # 采样结束后切到 VAEDecode 等不报步数的节点时，这条占位状态会覆盖掉刚走完的采样进度，
-    # 导致同一批里每张图都在本轮起点附近先掉回去再涨上来（25%→0%→25%、50%→25%→50%）。
-    if max_value <= 1.0 and value <= 0.0:
-        return
-    fraction = max(0.0, min(1.0, float(value) / float(max_value)))
-    percent = int(round(fraction * 100.0))
+def _progress_node_weight(node: Any, prompt: dict) -> float:
+    """给工作流节点估一个进度权重：采样节点按 steps 计，其余节点按 1 计。"""
+    if not isinstance(node, dict):
+        return 1.0
+    inputs = node.get("inputs")
+    if isinstance(inputs, dict):
+        steps = inputs.get("steps")
+        # steps 可能是数值，也可能是连到一个 Int 常量节点的 [node_id, slot] 引用
+        if isinstance(steps, (list, tuple)) and len(steps) >= 1:
+            ref = prompt.get(str(steps[0]))
+            if isinstance(ref, dict) and isinstance(ref.get("inputs"), dict):
+                steps = ref["inputs"].get("value", ref["inputs"].get("int"))
+        if isinstance(steps, (int, float)) and not isinstance(steps, bool):
+            try:
+                value = float(steps)
+            except (TypeError, ValueError):
+                value = 0.0
+            if value > 1.0:
+                return min(value, 500.0)
+    class_type = str(node.get("class_type") or "").lower()
+    if "sampler" in class_type:
+        return 8.0
+    return 1.0
+
+
+def _progress_state_locked(prompt_id: str) -> dict[str, Any]:
     now = time.time()
-    with _RUN_PROGRESS_LOCK:
-        old = _RUN_PROGRESS.get(prompt_id)
-        # 同一张图的进度只增不减：复杂工作流切到下一个采样/放大节点时，新阶段从 0 开始
-        # 也不应该把已经显示出来的进度拉回去。
-        if old is not None and float(old.get("fraction", 0.0)) >= fraction:
-            old["updated_at"] = now
-            return
-        _RUN_PROGRESS[prompt_id] = {
-            "value": float(value),
-            "max": float(max_value),
-            "fraction": fraction,
-            "percent": percent,
-            "updated_at": now,
-        }
+    state = _RUN_PROGRESS.get(prompt_id)
+    if state is None:
+        state = {"plan": None, "nodes": {}, "current_node": "", "done": False, "updated_at": now}
+        _RUN_PROGRESS[prompt_id] = state
         if len(_RUN_PROGRESS) > 512:
             cutoff = now - 3600
             for key in [k for k, item in _RUN_PROGRESS.items() if item.get("updated_at", 0) < cutoff]:
                 _RUN_PROGRESS.pop(key, None)
+    state["updated_at"] = now
+    return state
+
+
+def _progress_mark_node_locked(
+    state: dict[str, Any], node_id: str, status: str, fraction: float | None = None
+) -> None:
+    node_id = str(node_id or "")
+    if not node_id:
+        return
+    node = state["nodes"].setdefault(node_id, {"status": "pending", "fraction": 0.0})
+    if status == "finished":
+        node["status"] = "finished"
+        node["fraction"] = 1.0
+        return
+    if node.get("status") == "finished":
+        return
+    node["status"] = status
+    if fraction is not None:
+        try:
+            value = float(fraction)
+        except (TypeError, ValueError):
+            value = 0.0
+        node["fraction"] = max(0.0, min(1.0, value))
+
+
+def _progress_fraction_locked(state: dict[str, Any]) -> float | None:
+    if state.get("done"):
+        return 1.0
+    nodes = state.get("nodes") or {}
+    if not nodes:
+        return None
+    plan = state.get("plan")
+    if not isinstance(plan, dict) or not plan:
+        # 未注册工作流计划（例如旧数据/测试直接造的 prompt_id）：按已知节点等权估算。
+        weights = {node_id: 1.0 for node_id in nodes}
+    else:
+        weights = {str(node_id): float(weight) for node_id, weight in plan.items()}
+    total = sum(weights.values()) or 1.0
+    finished = 0.0
+    running = 0.0
+    for node_id, weight in weights.items():
+        node = nodes.get(node_id)
+        if not isinstance(node, dict):
+            continue
+        if node.get("status") == "finished":
+            finished += weight
+        elif node.get("status") == "running":
+            try:
+                fraction = float(node.get("fraction", 0.0))
+            except (TypeError, ValueError):
+                fraction = 0.0
+            running += weight * max(0.0, min(1.0, fraction))
+    return max(0.0, min(1.0, (finished + running) / total))
+
+
+def _progress_register(prompt_id: str, prompt: dict) -> None:
+    """生成开始时把工作流节点权重登记到对应 prompt_id，后续按阶段累计进度。"""
+    if not prompt_id or not isinstance(prompt, dict):
+        return
+    plan = {
+        str(node_id): _progress_node_weight(node, prompt)
+        for node_id, node in prompt.items()
+        if isinstance(node, dict)
+    }
+    if not plan:
+        return
+    with _RUN_PROGRESS_LOCK:
+        state = _progress_state_locked(prompt_id)
+        state["plan"] = plan
+        for node_id in plan:
+            state["nodes"].setdefault(node_id, {"status": "pending", "fraction": 1.0 if state.get("done") else 0.0})
+
+
+def _progress_store(prompt_id: str, value: float, max_value: float) -> None:
+    """兼容旧 ComfyUI 的 progress 事件：更新当前/指定节点的完成比例。"""
+    if not prompt_id or max_value <= 0:
+        return
+    fraction = max(0.0, min(1.0, float(value) / float(max_value)))
+    with _RUN_PROGRESS_LOCK:
+        state = _progress_state_locked(prompt_id)
+        node_id = str(state.get("current_node") or "__current__")
+        _progress_mark_node_locked(state, node_id, "running", fraction)
 
 
 def _progress_mark_done(prompt_id: str) -> None:
     if not prompt_id:
         return
     with _RUN_PROGRESS_LOCK:
-        _RUN_PROGRESS[prompt_id] = {
-            "value": 1.0,
-            "max": 1.0,
-            "fraction": 1.0,
-            "percent": 100,
-            "updated_at": time.time(),
-        }
+        state = _progress_state_locked(prompt_id)
+        state["done"] = True
+        for node in state["nodes"].values():
+            if isinstance(node, dict):
+                node["status"] = "finished"
+                node["fraction"] = 1.0
 
 
 def _progress_get(prompt_id: str) -> dict | None:
     if not prompt_id:
         return None
     with _RUN_PROGRESS_LOCK:
-        item = _RUN_PROGRESS.get(prompt_id)
-        return dict(item) if item is not None else None
+        state = _RUN_PROGRESS.get(prompt_id)
+        if state is None:
+            return None
+        fraction = _progress_fraction_locked(state)
+        if fraction is None:
+            return None
+        return {"fraction": fraction, "percent": int(round(fraction * 100.0))}
 
 
 def _progress_forget(prompt_id: str) -> None:
@@ -1165,7 +1248,7 @@ def _progress_forget(prompt_id: str) -> None:
 
 
 def _run_progress(status: str, items: list[dict]) -> int | None:
-    """任务整体进度（0~100）；尚无进度信息返回 None。"""
+    """任务整体进度（0~100）；尚无有效进度返回 None。"""
     if status == "done":
         return 100
     if status not in ("queued", "running"):
@@ -1185,7 +1268,8 @@ def _run_progress(status: str, items: list[dict]) -> int | None:
             break
     if current is not None:
         fraction = max(0.0, min(1.0, float(current.get("fraction", 0.0))))
-        return max(0, min(100, int(round((done + fraction) * 100.0 / total))))
+        if fraction > 0.0:
+            return max(0, min(100, int(round((done + fraction) * 100.0 / total))))
     if done > 0:
         return max(0, min(100, int(round(done * 100.0 / total))))
     return None
@@ -1207,22 +1291,52 @@ def _handle_run_progress_message(raw: str) -> None:
         nodes = data.get("nodes")
         if not prompt_id or not isinstance(nodes, dict):
             return
-        best: tuple[tuple[int, float, float], float, float] | None = None
-        for node_id, node in nodes.items():
-            if not isinstance(node, dict) or str(node.get("state") or "") != "running":
-                continue
-            try:
-                value = float(node.get("value") or 0)
-                max_value = float(node.get("max") or 0)
-            except (TypeError, ValueError):
-                continue
-            if max_value <= 0:
-                continue
-            score = (1 if max_value > 1 else 0, max_value, value / max_value)
-            if best is None or score > best[0]:
-                best = (score, value, max_value)
-        if best is not None:
-            _progress_store(prompt_id, best[1], best[2])
+        with _RUN_PROGRESS_LOCK:
+            state = _progress_state_locked(prompt_id)
+            seen_nodes: set[str] = set()
+            for raw_node_id, node in nodes.items():
+                if not isinstance(node, dict):
+                    continue
+                node_id = str(node.get("node_id") or raw_node_id)
+                node_state = str(node.get("state") or "").lower()
+                if node_state == "finished":
+                    seen_nodes.add(node_id)
+                    _progress_mark_node_locked(state, node_id, "finished")
+                    continue
+                if node_state == "pending":
+                    seen_nodes.add(node_id)
+                    pending_node = state["nodes"].setdefault(
+                        node_id, {"status": "pending", "fraction": 0.0}
+                    )
+                    pending_node["status"] = "pending"
+                    pending_node["fraction"] = 0.0
+                    continue
+                if node_state != "running":
+                    continue
+                seen_nodes.add(node_id)
+                try:
+                    value = float(node.get("value") or 0)
+                    max_value = float(node.get("max") or 0)
+                except (TypeError, ValueError):
+                    continue
+                fraction = max(0.0, min(1.0, value / max_value)) if max_value > 0 else 0.0
+                _progress_mark_node_locked(state, node_id, "running", fraction)
+                state["current_node"] = node_id
+            # ComfyUI 的 progress_state 只带非 pending 节点：上一轮 running 的节点如果本轮消失，
+            # 说明已退回 pending，不能保留旧 fraction 继续按执行中累计。
+            for node_id, item in state["nodes"].items():
+                if node_id in seen_nodes or not isinstance(item, dict):
+                    continue
+                if item.get("status") == "running":
+                    item["status"] = "pending"
+                    item["fraction"] = 0.0
+            current = str(state.get("current_node") or "")
+            if current and (state["nodes"].get(current) or {}).get("status") != "running":
+                running_nodes = [
+                    node_id for node_id, item in state["nodes"].items()
+                    if isinstance(item, dict) and item.get("status") == "running"
+                ]
+                state["current_node"] = running_nodes[-1] if running_nodes else ""
     elif event == "progress":
         prompt_id = str(data.get("prompt_id") or "")
         try:
@@ -1230,8 +1344,52 @@ def _handle_run_progress_message(raw: str) -> None:
             max_value = float(data.get("max") or 0)
         except (TypeError, ValueError):
             return
-        if prompt_id and max_value > 0:
-            _progress_store(prompt_id, value, max_value)
+        if not prompt_id or max_value <= 0:
+            return
+        fraction = max(0.0, min(1.0, value / max_value))
+        with _RUN_PROGRESS_LOCK:
+            state = _progress_state_locked(prompt_id)
+            node_id = str(data.get("node") or state.get("current_node") or "").strip()
+            plan = state.get("plan") if isinstance(state.get("plan"), dict) else {}
+            if node_id and node_id not in plan and plan:
+                # 事件没带节点 id，但工作流计划已注册：落到一个尚未完成的节点，避免进度丢在计划外。
+                pending_nodes = [
+                    nid for nid in plan
+                    if (state["nodes"].get(nid) or {}).get("status") != "finished"
+                ]
+                if pending_nodes:
+                    node_id = max(pending_nodes, key=lambda nid: float(plan.get(nid) or 0.0))
+            if not node_id:
+                node_id = "__current__"
+            state["current_node"] = node_id
+            _progress_mark_node_locked(state, node_id, "running", fraction)
+    elif event == "executing":
+        prompt_id = str(data.get("prompt_id") or "")
+        node_id = data.get("node")
+        if not prompt_id:
+            return
+        with _RUN_PROGRESS_LOCK:
+            state = _progress_state_locked(prompt_id)
+            current = str(state.get("current_node") or "")
+            if node_id is None or str(node_id) == "":
+                if current:
+                    _progress_mark_node_locked(state, current, "finished")
+                state["current_node"] = ""
+            else:
+                node_key = str(node_id)
+                if current and current != node_key:
+                    _progress_mark_node_locked(state, current, "finished")
+                state["current_node"] = node_key
+                _progress_mark_node_locked(state, node_key, "running", 0.0)
+    elif event == "execution_cached":
+        prompt_id = str(data.get("prompt_id") or "")
+        cached = data.get("nodes")
+        if not prompt_id or not isinstance(cached, (list, tuple)):
+            return
+        with _RUN_PROGRESS_LOCK:
+            state = _progress_state_locked(prompt_id)
+            for node_id in cached:
+                _progress_mark_node_locked(state, str(node_id), "finished")
     elif event == "execution_success":
         _progress_mark_done(str(data.get("prompt_id") or ""))
     elif event in ("execution_error", "execution_interrupted"):
@@ -1282,20 +1440,15 @@ def _list_runs(
         params = (owner,)
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT id, template_id, template_name, status, items_json, created_at, finished_at, owner, addr, token_id"
+            "SELECT id, template_id, template_name, status, items_json, created_at, finished_at, owner, addr"
             f" FROM runs{where} ORDER BY created_at DESC LIMIT ?",
             (*params, max(1, min(limit, 100))),
         ).fetchall()
-        token_rows = conn.execute("SELECT id, token, label FROM access_tokens").fetchall()
-        device_rows = conn.execute("SELECT id, name FROM devices").fetchall()
-    tokens = {
-        row["id"]: (row["label"] or "").strip() or _mask_token(row["token"])
-        for row in token_rows
-    }
-    device_names = {row["id"]: (row["name"] or "").strip() for row in device_rows}
+        account_rows = conn.execute("SELECT id, username FROM accounts").fetchall()
+    account_names = {f"acct:{row['id']}": row["username"] for row in account_rows}
     out = []
     for row in rows:
-        items = json.loads(row["items_json"])
+        items = _load_run_items(row["items_json"])
         images = _dedupe_images([img for item in items for img in item.get("images") or []])
         remaining = (
             sum(1 for item in items if item.get("status") in ("queued", "running"))
@@ -1316,7 +1469,13 @@ def _list_runs(
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
-        owner = row["owner"] or ""
+        run_owner = row["owner"] or ""
+        if not run_owner:
+            owner_name = "本机"
+        elif run_owner in account_names:
+            owner_name = account_names[run_owner]
+        else:
+            owner_name = "历史记录"
         out.append({
             "id": row["id"],
             "template_id": row["template_id"] or "",
@@ -1331,100 +1490,19 @@ def _list_runs(
             "executing": executing,
             "progress": _run_progress(row["status"], items),
             "error": (error or "")[:200] or None,
-            "owner": owner,
-            "owner_name": "本机" if not owner else device_names.get(owner, "已撤销的设备"),
+            "owner": run_owner,
+            "owner_name": owner_name,
             "addr": row["addr"] or "",
-            "token": tokens.get(row["token_id"] or "", ""),
         })
     return out
 
 
 # --------------------------------------------------------------------------
-# 设备配对
+# 请求与归属辅助（账号会话为唯一身份，不再有设备配对/邀请令牌体系）
 # --------------------------------------------------------------------------
-
-def _compat_devices_enabled() -> bool:
-    """旧设备免登录兼容开关：默认关闭，必须由管理员显式 opt-in 才启用。"""
-    config = _workbench_config()
-    if "compat_devices" in config:
-        return bool(config["compat_devices"])
-    return False
-
-
-def _pairing_enabled() -> bool:
-    return bool(_workbench_config().get("pair", True))
-
-
-def _is_tailscale_ip(address: str) -> bool:
-    """Tailscale 给每个节点分配固定的 100.64.0.0/10（IPv4）或 fd7a:115c:a1e0::/48（IPv6）地址。"""
-    address = (address or "").strip().lower()
-    if address.startswith("fd7a:115c:a1e0:"):
-        return True
-    parts = address.split(".")
-    if len(parts) != 4:
-        return False
-    try:
-        first, second = int(parts[0]), int(parts[1])
-    except ValueError:
-        return False
-    return first == 100 and 64 <= second <= 127
-
 
 def _is_loopback(address: str) -> bool:
     return (address or "").strip() in {"127.0.0.1", "::1", "localhost"}
-
-
-def _device_id_from_secret(value: str) -> str:
-    """把客户端 Cookie/头里不可猜测的 secret 解析成设备展示 id；不再把 id 本身当凭据。"""
-    value = (value or "").strip()
-    if not re.fullmatch(r"[0-9a-fA-F]{32}", value):
-        return ""
-    with closing(_connect()) as conn:
-        row = conn.execute(
-            "SELECT id FROM devices WHERE secret=?", (value.lower(),)
-        ).fetchone()
-    return str(row["id"]) if row is not None else ""
-
-
-def _device_secret(device_id: str) -> str:
-    if not device_id:
-        return ""
-    with closing(_connect()) as conn:
-        row = conn.execute("SELECT secret FROM devices WHERE id=?", (device_id,)).fetchone()
-    return str(row["secret"] or "") if row is not None else ""
-
-
-def _device_key(request: web.Request, public: bool = False) -> str:
-    """解析请求对应的（内部）设备 id。
-
-    Cookie `wb_device` 只承载服务端签发、不可猜测的 32 位 hex secret；
-    展示用设备 id 不再是 bearer 凭据。Tailscale 源地址本身也不是凭据：
-    必须像其他设备一样携带配对时签发的 secret，避免地址复用后新节点继承旧身份。
-    代理转发时 `X-Workbench-Device` 携带的是代理已验证后的设备 id，只用于核心侧。
-    """
-    cookie_id = _device_id_from_secret(request.cookies.get("wb_device", ""))
-    if cookie_id:
-        return cookie_id
-    if public:
-        return ""
-    address = (request.remote or "").strip()
-    if _is_tailscale_ip(address):
-        return ""
-    if _is_loopback(address):
-        # 只有从代理转发进核心的请求才接受内部 X-Workbench-Device；入口监听器本身不信任该头
-        if request.get("_wb_lan_listener") or request.get("_wb_public_listener"):
-            return ""
-        if request.headers.get("X-Workbench-Proxied") != "1":
-            return ""
-        forwarded = (request.headers.get("X-Workbench-Device") or "").strip()
-        if forwarded == "public":
-            return ""
-        if forwarded.startswith("ts-"):
-            if _is_tailscale_ip(forwarded[3:]):
-                return forwarded
-        elif re.fullmatch(r"[0-9a-f]{16}", forwarded):
-            return forwarded
-    return ""
 
 
 def _public_client_addr(request: web.Request) -> str:
@@ -1458,118 +1536,23 @@ def _public_client_addr(request: web.Request) -> str:
     return "公网"
 
 
-def _guess_device_name(ua: str) -> str:
-    ua = ua or ""
-    # 安卓 UA 里带着机型：Android 10; TEST-DEVICE Build/BUILD_ID; wv)
-    match = re.search(r"Android[^;]*;\s*([^;)]*)", ua)
-    if match:
-        model = match.group(1).split(" Build/")[0].strip()
-        if model and model not in {"K", "wv", "Mobile"}:
-            return model[:40]
-    for token, label in (("iPhone", "iPhone"), ("iPad", "iPad"), ("Android", "Android 手机"),
-                         ("Windows", "Windows"), ("Macintosh", "Mac")):
-        if token in ua:
-            return label
-    return "设备"
-
-
-def _create_device(device_id: str, name: str, ua: str, invite: str = "") -> bool:
-    """新设备默认一个工作流都不给，管理页勾选后才可见（老库里已授权的设备是 NULL = 全部）。
-    创建前在写事务里再次检查 pending 上限，防止并发配对绕过全局上限。返回是否创建/存在。"""
-    now = time.time()
-    with closing(_connect()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            exists = conn.execute("SELECT 1 FROM devices WHERE id=?", (device_id,)).fetchone()
-            if exists is None:
-                pending_cutoff = now - _PAIR_PENDING_TTL
-                conn.execute(
-                    "UPDATE access_tokens SET device_id=NULL WHERE device_id IN ("
-                    " SELECT id FROM devices WHERE status='pending' AND created_at < ?)",
-                    (pending_cutoff,),
-                )
-                conn.execute(
-                    "DELETE FROM devices WHERE status='pending' AND created_at < ?",
-                    (pending_cutoff,),
-                )
-                pending = conn.execute(
-                    "SELECT COUNT(*) AS n FROM devices WHERE status='pending'"
-                ).fetchone()["n"]
-                if int(pending) >= _PAIR_PENDING_LIMIT:
-                    conn.rollback()
-                    return False
-                conn.execute(
-                    "INSERT INTO devices"
-                    "(id, name, ua, status, created_at, templates, invite_token, secret)"
-                    " VALUES(?,?,?,?,?,?,?,?)",
-                    (
-                        device_id,
-                        (name or "设备")[:60],
-                        (ua or "")[:400],
-                        "pending",
-                        now,
-                        "[]",
-                        invite or None,
-                        secrets.token_hex(16),
-                    ),
-                )
-            cutoff = now - 86400
-            conn.execute(
-                "UPDATE access_tokens SET device_id=NULL WHERE device_id IN ("
-                " SELECT id FROM devices WHERE status='rejected' AND created_at < ?)",
-                (cutoff,),
-            )
-            conn.execute("DELETE FROM devices WHERE status='rejected' AND created_at < ?", (cutoff,))
-            conn.commit()
-            return True
-        except Exception:
-            conn.rollback()
-            raise
-
-
-def _device_row(device_id: str) -> sqlite3.Row | None:
-    if not device_id:
-        return None
-    with closing(_connect()) as conn:
-        return conn.execute("SELECT * FROM devices WHERE id=?", (device_id,)).fetchone()
-
-
-def _device_approved(device_id: str) -> bool:
-    row = _device_row(device_id)
-    return bool(row) and row["status"] == "approved"
-
-
-def _touch_device(device_id: str) -> None:
-    with closing(_connect()) as conn:
-        conn.execute("UPDATE devices SET last_seen=? WHERE id=?", (time.time(), device_id))
-        conn.commit()
-
-
-_DEVICE_ADDR: dict[str, str] = {}
-
-
-def _remember_device_addr(device_id: str, address: str) -> None:
-    """记下设备最后一次从哪个地址来。只在变化时写库，避免每个请求都写。
-
-    设备记录还没建出来时（配对页首次轮询）rowcount 为 0，此时不能进缓存，
-    否则等记录建好后这个地址就再也补不上了。
-    """
-    if not device_id or not address or _DEVICE_ADDR.get(device_id) == address:
-        return
-    with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE devices SET last_addr=? WHERE id=?", (address, device_id))
-        conn.commit()
-    if cur.rowcount:
-        _DEVICE_ADDR[device_id] = address
-
-
 def _forget_xhh_owner(owner_key: str) -> None:
-    """注销外部小黑盒登录态：关闭内存上下文并删除磁盘上的持久化浏览器档案。"""
+    """注销外部小黑盒登录态：关闭内存上下文并删除磁盘上的持久化浏览器档案。
+
+    不能阻塞 aiohttp 事件循环：xhh worker 忙时把服务清理丢到后台线程执行。
+    """
     if not owner_key:
         return
     try:
         service = globals().get("_XHH_SERVICE")
         if service is not None:
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                loop = None
+            if loop is not None and loop.is_running():
+                loop.run_in_executor(None, service.forget, owner_key)
+                return
             service.forget(owner_key)
         else:
             path = os.path.join(_DATA_DIR, "xhh-profiles", XhhService.profile_id(owner_key))
@@ -1578,108 +1561,20 @@ def _forget_xhh_owner(owner_key: str) -> None:
         LOGGER.warning("workbench: 清理小黑盒档案失败 owner=%s", owner_key, exc_info=True)
 
 
-def _set_device_status(device_id: str, status: str) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute(
-            "UPDATE devices SET status=?, approved_at=? WHERE id=?",
-            (status, time.time() if status == "approved" else None, device_id),
-        )
-        conn.commit()
-        changed = cur.rowcount > 0
-    if changed and status == "rejected":
-        _cancel_runs_for_owner(device_id)
-        _forget_xhh_owner(device_id)
-    return changed
+def _parse_account_templates(raw: str | None) -> set[str] | None:
+    """账号可见模板清单：库里的 NULL/空串 = 全部模板；'[]' = 一个都没有。
 
-
-def _unbind_tokens_for_device(device_id: str) -> None:
-    """设备被拒绝/撤销时松开令牌，否则那枚令牌会一直显示「已经有人领用了」。"""
-    with closing(_connect()) as conn:
-        conn.execute("UPDATE access_tokens SET device_id=NULL WHERE device_id=?", (device_id,))
-        conn.commit()
-
-
-def _delete_device(device_id: str) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute("DELETE FROM devices WHERE id=?", (device_id,))
-        # 撤销设备时把绑在它身上的邀请令牌松开，方便重新邀请或换人用
-        conn.execute("UPDATE access_tokens SET device_id=NULL WHERE device_id=?", (device_id,))
-        conn.commit()
-        changed = cur.rowcount > 0
-    if changed:
-        _cancel_runs_for_owner(device_id)
-        _forget_xhh_owner(device_id)
-    return changed
-
-
-def _revoke_account_devices(conn: sqlite3.Connection, account_id: str) -> list[str]:
-    """账号禁用/删除/改密/角色变化时，在同一事务里撤销它关联的旧设备身份。"""
-    if not account_id:
-        return []
-    device_ids = [
-        row["id"]
-        for row in conn.execute("SELECT id FROM devices WHERE account_id=?", (account_id,))
-    ]
-    conn.execute(
-        "UPDATE access_tokens SET device_id=NULL WHERE device_id IN"
-        " (SELECT id FROM devices WHERE account_id=?)",
-        (account_id,),
-    )
-    conn.execute(
-        "UPDATE devices SET status='rejected', is_admin=0, templates='[]' WHERE account_id=?",
-        (account_id,),
-    )
-    return device_ids
-
-
-def _sync_account_devices_templates(
-    conn: sqlite3.Connection, account_id: str, templates_raw: str | None
-) -> None:
-    if not account_id:
-        return
-    conn.execute(
-        "UPDATE devices SET templates=? WHERE account_id=?",
-        (templates_raw, account_id),
-    )
-
-
-def _set_device_admin(device_id: str, admin: bool) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE devices SET is_admin=? WHERE id=?", (1 if admin else 0, device_id))
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _set_device_templates(device_id: str, templates: list[str] | None) -> bool:
-    """templates=None 表示全部；空列表表示一个都不给。"""
-    raw = None if templates is None else json.dumps([str(item) for item in templates], ensure_ascii=False)
-    with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE devices SET templates=? WHERE id=?", (raw, device_id))
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _parse_device_templates(raw: str | None) -> set[str] | None:
-    """库里的 NULL/空串 = 全部模板；'[]' = 一个都没有。"""
+    损坏/非数组数据必须按空集处理（fail closed），绝不能因为类型异常扩大到“全部模板”。
+    """
     if not raw:
         return None
     try:
         value = json.loads(raw)
     except ValueError:
-        return None
+        return set()
     if not isinstance(value, list):
-        return None
+        return set()
     return {str(item) for item in value}
-
-
-def _device_access(device_id: str) -> dict:
-    """设备能看什么：admin=True 全放行；templates=None 表示全部模板。"""
-    row = _device_row(device_id)
-    if row is None or row["status"] != "approved":
-        return {"admin": False, "templates": set()}
-    if row["is_admin"]:
-        return {"admin": True, "templates": None}
-    return {"admin": False, "templates": _parse_device_templates(row["templates"])}
 
 
 def _local_admin_host_ok(request: web.Request) -> bool:
@@ -1742,21 +1637,6 @@ def _is_public_entry(request: web.Request) -> bool:
     return request.headers.get("X-Workbench-Public") == "1" or bool(request.get("_wb_public_listener"))
 
 
-def _link_device_to_account(request: web.Request, account_id: str) -> None:
-    """把当前请求携带的旧设备身份绑定到账号，便于账号禁用/改密时同步撤销。"""
-    if not account_id:
-        return
-    device_id = _device_key(request, public=_is_public_entry(request))
-    if not device_id:
-        return
-    with closing(_connect()) as conn:
-        conn.execute(
-            "UPDATE devices SET account_id=? WHERE id=? AND (account_id IS NULL OR account_id='')",
-            (account_id, device_id),
-        )
-        conn.commit()
-
-
 def _raise_session_invalid() -> None:
     """请求在闸门放行后、读完请求体前会话被撤销：必须 401，绝不降级成匿名/空 owner。"""
     raise web.HTTPUnauthorized(
@@ -1765,31 +1645,28 @@ def _raise_session_invalid() -> None:
     )
 
 
-def _request_access(request: web.Request) -> dict:
-    cached = request.get("_wb_access")
-    if cached is not None:
-        account = cached.get("account")
-        if account is not None and _session_account(request.cookies.get(SESSION_COOKIE, "")) is None:
-            _raise_session_invalid()
-        return cached
-    session_cookie = request.cookies.get(SESSION_COOKIE, "")
-    account = _session_account(session_cookie)
-    if account is not None:
-        _link_device_to_account(request, account["id"])
-        access = _access_from_account(account)
-    elif session_cookie:
-        # 闸门放行后会话被撤销（例如慢请求体读取期间被踢下线）：直接 401，
-        # 不能回退到匿名身份或空 owner 继续执行。
+def _request_account(request: web.Request):
+    """当前请求的账号行；每次读取都重新确认会话仍有效，失效立即 401 绝不降级成匿名/空 owner。"""
+    cookie = request.cookies.get(SESSION_COOKIE, "")
+    if "_wb_checked_account" in request:
+        if cookie:
+            live = _session_account(cookie, request)
+            if live is None:
+                _raise_session_invalid()
+            request["_wb_checked_account"] = live
+            return live
+        return request.get("_wb_checked_account")
+    account = _session_account(cookie, request) if cookie else None
+    if cookie and account is None:
         _raise_session_invalid()
-    elif _compat_devices_enabled():
-        # 兼容旧版 App：只恢复「能看到哪些模板 / 旧图」，绝不恢复管理权限。
-        device_id = _device_key(request)
-        if device_id and _device_approved(device_id) and not _device_limit_reason(device_id):
-            access = _device_access(device_id)
-        else:
-            access = {"admin": False, "templates": set()}
-        access["admin"] = False
-        access["account"] = None
+    request["_wb_checked_account"] = account
+    return account
+
+
+def _request_access(request: web.Request) -> dict:
+    account = _request_account(request)
+    if account is not None:
+        access = _access_from_account(account)
     else:
         access = {"admin": False, "templates": set(), "account": None}
     # 管理权限只由账号角色决定：公网、局域网、Tailscale、本机直连对所有账号一视同仁。
@@ -1804,31 +1681,13 @@ def _require_admin(request: web.Request) -> web.Response | None:
 
 
 def _request_owner(request: web.Request) -> str:
-    """数据归属：本机管理员沿用空串、账户 `acct:<id>`、旧设备用设备 id。"""
-    cached = request.get("_wb_owner")
-    if cached is not None:
-        token = request.cookies.get(SESSION_COOKIE, "")
-        if token and _session_account(token) is None:
-            _raise_session_invalid()
-        return cached
-    session_cookie = request.cookies.get(SESSION_COOKIE, "")
-    account = _session_account(session_cookie)
+    """数据归属：本机直连管理员沿用空串，其余账号用 acct:<id>。"""
+    account = _request_account(request)
     if account is not None:
-        # 本机直连的管理员账号沿用旧的空 owner，保持本地历史图片/提示词归属不变；
-        # 远程管理员仍按 acct:<id> 归属。
         if account["role"] == "admin" and _is_local_direct(request):
             owner = ""
         else:
             owner = f"acct:{account['id']}"
-    elif session_cookie:
-        _raise_session_invalid()
-    elif _compat_devices_enabled():
-        device_id = _device_key(request)
-        owner = (
-            device_id
-            if device_id and _device_approved(device_id) and not _device_limit_reason(device_id)
-            else ""
-        )
     else:
         owner = ""
     request["_wb_owner"] = owner
@@ -1862,361 +1721,11 @@ def _request_addr(request: web.Request) -> str:
     return remote
 
 
-def _mask_token(value: str) -> str:
-    value = (value or "").strip()
-    if not value:
-        return ""
-    if len(value) <= 4:
-        return value
-    return f"{value[:2]}…{value[-2:]}"
-
-
-def _token_display(token_id: str | None) -> str:
-    """令牌在队列里显示成「备注」或「前2位…后2位」，不暴露完整值。"""
-    if not token_id:
-        return ""
-    with closing(_connect()) as conn:
-        row = conn.execute(
-            "SELECT token, label FROM access_tokens WHERE id=?", (token_id,)
-        ).fetchone()
-    if row is None:
-        return ""
-    return (row["label"] or "").strip() or _mask_token(row["token"])
-
-
 def _view_owner(request: web.Request) -> str | None:
-    """看图 / 看运行的范围：None = 全部（管理员、本机），否则只看自己出的。"""
+    """看图 / 看运行的范围：None = 全部（管理员），否则只看自己出的。"""
     if _request_access(request)["admin"]:
         return None
     return _request_owner(request)
-
-
-def _list_devices() -> list[dict]:
-    with closing(_connect()) as conn:
-        rows = conn.execute(
-            "SELECT id, name, ua, status, created_at, approved_at, last_seen, last_addr, is_admin, templates"
-            " FROM devices WHERE status != 'rejected' ORDER BY created_at DESC"
-        ).fetchall()
-        invites = {
-            row["device_id"]: (row["label"] or row["token"])
-            for row in conn.execute("SELECT device_id, token, label FROM access_tokens WHERE device_id IS NOT NULL")
-        }
-    out = []
-    for row in rows:
-        allowed = _parse_device_templates(row["templates"])
-        out.append({
-            "id": row["id"],
-            "name": row["name"],
-            "addr": row["id"][3:] if row["id"].startswith("ts-") else (row["last_addr"] or ""),
-            "ua": row["ua"],
-            "status": row["status"],
-            "created_at": row["created_at"],
-            "approved_at": row["approved_at"],
-            "last_seen": row["last_seen"],
-            "admin": bool(row["is_admin"]),
-            "templates": None if allowed is None else sorted(allowed),
-            "invite": invites.get(row["id"], ""),
-        })
-    return out
-
-
-# --------------------------------------------------------------------------
-# 公网邀请令牌（只有公网入口需要，且绑定到当前这条公网链接）
-# --------------------------------------------------------------------------
-
-def _current_public_link() -> str:
-    """当前公网地址只来自已验证处于 running 的隧道。"""
-    state = _remote_snapshot()
-    if state.get("status") != "running":
-        return ""
-    url = str(state.get("url") or "").strip()
-    if state.get("provider") == "tailscale" and not _funnel_configured():
-        return ""
-    return url
-
-
-def _link_host(link: str) -> str:
-    host = str(link or "").strip()
-    return host.split("://", 1)[-1].rstrip("/")
-
-
-def _token_limits(row: sqlite3.Row | None) -> dict:
-    """令牌的额度：有效期 + 张数上限（NULL 表示不限）。"""
-    if row is None:
-        return {"expires_at": None, "quota": None, "used": 0, "remaining": None, "expired": False, "exhausted": False}
-    expires_at = row["expires_at"] if "expires_at" in row.keys() else None
-    quota = row["quota"] if "quota" in row.keys() else None
-    used = (row["used"] if "used" in row.keys() else 0) or 0
-    expired = bool(expires_at) and time.time() > float(expires_at)
-    remaining = None if quota is None else max(0, int(quota) - int(used))
-    return {
-        "expires_at": expires_at,
-        "quota": quota,
-        "used": int(used),
-        "remaining": remaining,
-        "expired": expired,
-        "exhausted": remaining is not None and remaining <= 0,
-    }
-
-
-def _token_for_device(device_id: str) -> sqlite3.Row | None:
-    """设备绑的令牌；「重置」解绑后仍然认当初邀请它的那个令牌（免得额度被绕开）。"""
-    if not device_id:
-        return None
-    with closing(_connect()) as conn:
-        row = conn.execute("SELECT * FROM access_tokens WHERE device_id=?", (device_id,)).fetchone()
-        if row is None:
-            device = conn.execute("SELECT invite_token FROM devices WHERE id=?", (device_id,)).fetchone()
-            invite = (device["invite_token"] if device is not None else "") or ""
-            if invite:
-                row = conn.execute("SELECT * FROM access_tokens WHERE id=?", (invite,)).fetchone()
-    return row
-
-
-def _consume_token_quota(token_id: str, batch: int) -> tuple[bool, str]:
-    """在单个写事务里原子校验并扣减试用额度，防止并发提交超过张数上限。"""
-    count = int(batch)
-    with closing(_connect()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            row = conn.execute("SELECT * FROM access_tokens WHERE id=?", (token_id,)).fetchone()
-            if row is None:
-                conn.rollback()
-                return True, ""
-            info = _token_limits(row)
-            if info["expired"]:
-                conn.rollback()
-                return False, "试用已过期，找管理员续期"
-            if info["remaining"] is not None and count > info["remaining"]:
-                conn.rollback()
-                return False, f"张数不够：还剩 {info['remaining']} 张，你选了 {count} 张"
-            cur = conn.execute(
-                "UPDATE access_tokens SET used=COALESCE(used, 0) + ?"
-                " WHERE id=? AND (quota IS NULL OR COALESCE(used, 0) + ? <= quota)",
-                (count, token_id, count),
-            )
-            if cur.rowcount <= 0:
-                conn.rollback()
-                return False, "张数不够，请减少数量或找管理员加额度"
-            conn.commit()
-            return True, ""
-        except Exception:
-            conn.rollback()
-            raise
-
-
-def _device_limit_reason(device_id: str) -> str:
-    """设备绑的令牌到期/用完/公网链接已更换 → 返回原因；正常或不限额返回空字符串。"""
-    row = _token_for_device(device_id)
-    if row is None:
-        return ""
-    stored_link = str(row["link"] or "").strip()
-    current_link = _current_public_link()
-    if (stored_link or current_link) and stored_link != current_link:
-        return "公网地址已更换，旧邀请令牌已失效，请找管理员重新邀请"
-    info = _token_limits(row)
-    if info["expired"]:
-        return "试用已过期，找管理员续期后才能继续用"
-    if info["exhausted"]:
-        return "试用张数已经用完，找管理员加额度"
-    return ""
-
-
-_GALLERY_EXACT = {
-    "/workbench",
-    "/workbench/",
-    "/workbench/manifest.webmanifest",
-    "/workbench/api/gallery",
-    "/workbench/api/image",
-    "/workbench/api/download",
-    "/workbench/api/favorites",
-    "/workbench/api/me",
-    "/workbench/api/pair",
-}
-_GALLERY_PREFIXES = ("/workbench/static/", "/workbench/icon/", "/workbench/_pair")
-
-
-def _gallery_only_path(path: str) -> bool:
-    """试用失效后还放行的路径：只读自己的图库 + 页面必需资源。
-
-    注意别用 "/workbench/api/image" 做前缀匹配——它会把 /api/images/delete 也放进来。
-    """
-    return path in _GALLERY_EXACT or path.startswith(_GALLERY_PREFIXES)
-
-
-def _clear_token_usage(token_id: str) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE access_tokens SET used=0 WHERE id=?", (token_id,))
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _update_token_limits(token_id: str, expires_at: float | None, quota: int | None) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute(
-            "UPDATE access_tokens SET expires_at=?, quota=? WHERE id=?", (expires_at, quota, token_id)
-        )
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _list_tokens() -> list[dict]:
-    current = _current_public_link()
-    with closing(_connect()) as conn:
-        rows = conn.execute(
-            "SELECT id, token, label, link, created_at, last_used, device_id, expires_at, quota, used"
-            " FROM access_tokens ORDER BY created_at DESC"
-        ).fetchall()
-        names = {row["id"]: row["name"] for row in conn.execute("SELECT id, name FROM devices")}
-    out = []
-    for row in rows:
-        info = _token_limits(row)
-        out.append({
-            "id": row["id"],
-            "token": row["token"],
-            "label": row["label"],
-            "link": row["link"] or "",
-            "link_host": _link_host(row["link"] or ""),
-            "active": bool(current) and (row["link"] or "") == current,
-            "created_at": row["created_at"],
-            "last_used": row["last_used"],
-            "device_id": row["device_id"],
-            "device_name": names.get(row["device_id"] or "", ""),
-            "expires_at": info["expires_at"],
-            "quota": info["quota"],
-            "used": info["used"],
-            "remaining": info["remaining"],
-            "expired": info["expired"],
-            "exhausted": info["exhausted"],
-        })
-    return out
-
-
-def _create_token(
-    token: str, label: str | None, link: str, expires_at: float | None = None, quota: int | None = None
-) -> tuple[str, str]:
-    """返回 (新令牌 id, 错误信息)；错误信息为空表示成功。"""
-    token = (token or "").strip()
-    if len(token) < 3 or len(token) > 60:
-        return "", "令牌长度 3~60 个字符"
-    if any(ch.isspace() for ch in token):
-        return "", "令牌里不能有空格"
-    with closing(_connect()) as conn:
-        exists = conn.execute(
-            "SELECT id FROM access_tokens WHERE lower(token)=lower(?)", (token,)
-        ).fetchone()
-        if exists is not None:
-            return "", "这个令牌已经存在"
-        tid = uuid.uuid4().hex[:12]
-        conn.execute(
-            "INSERT INTO access_tokens(id, token, label, link, created_at, expires_at, quota, used)"
-            " VALUES(?,?,?,?,?,?,?,0)",
-            (tid, token, (label or "").strip()[:40] or None, link, time.time(), expires_at, quota),
-        )
-        conn.commit()
-    return tid, ""
-
-
-def _find_token(value: str) -> sqlite3.Row | None:
-    """按令牌原文找（大小写不敏感，方便手机输入）。"""
-    value = (value or "").strip()
-    if not value:
-        return None
-    with closing(_connect()) as conn:
-        return conn.execute(
-            "SELECT * FROM access_tokens WHERE lower(token)=lower(?)", (value,)
-        ).fetchone()
-
-
-def _bind_token(token_id: str, device_id: str) -> None:
-    with closing(_connect()) as conn:
-        conn.execute(
-            "UPDATE access_tokens SET device_id=?, last_used=? WHERE id=?",
-            (device_id, time.time(), token_id),
-        )
-        conn.commit()
-
-
-def _touch_token(token_id: str) -> None:
-    with closing(_connect()) as conn:
-        conn.execute("UPDATE access_tokens SET last_used=? WHERE id=?", (time.time(), token_id))
-        conn.commit()
-
-
-def _reset_token(token_id: str) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE access_tokens SET device_id=NULL WHERE id=?", (token_id,))
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _delete_token(token_id: str) -> bool:
-    with closing(_connect()) as conn:
-        cur = conn.execute("DELETE FROM access_tokens WHERE id=?", (token_id,))
-        conn.commit()
-        return cur.rowcount > 0
-
-
-def _token_row(token_id: str) -> sqlite3.Row | None:
-    with closing(_connect()) as conn:
-        return conn.execute("SELECT * FROM access_tokens WHERE id=?", (token_id,)).fetchone()
-
-
-_PAIR_FAILS: dict[str, list[float]] = {}
-_PAIR_CREATES: dict[str, list[float]] = {}
-_PAIR_LOCK = threading.Lock()
-_PAIR_MAX_BUCKETS = 1024
-_PAIR_PENDING_LIMIT = 100
-_PAIR_PENDING_TTL = 3600
-
-
-def _pair_prune_locked(now: float) -> None:
-    for bucket in (_PAIR_FAILS, _PAIR_CREATES):
-        for key, hits in list(bucket.items()):
-            fresh = [stamp for stamp in hits if now - stamp < 600]
-            if fresh:
-                bucket[key] = fresh
-            else:
-                bucket.pop(key, None)
-        if len(bucket) > _PAIR_MAX_BUCKETS:
-            overflow = len(bucket) - _PAIR_MAX_BUCKETS
-            oldest = sorted(bucket.items(), key=lambda item: max(item[1] or [0.0]))[:overflow]
-            for key, _ in oldest:
-                bucket.pop(key, None)
-
-
-def _pair_throttled(key: str) -> bool:
-    now = time.time()
-    with _PAIR_LOCK:
-        _pair_prune_locked(now)
-        hits = _PAIR_FAILS.get(key, [])
-        return len(hits) >= 10
-
-
-def _note_pair_failure(key: str) -> None:
-    now = time.time()
-    with _PAIR_LOCK:
-        _pair_prune_locked(now)
-        _PAIR_FAILS.setdefault(key, []).append(now)
-
-
-def _pair_create_allowed(key: str) -> bool:
-    """限制未认证的配对记录创建：每来源 10 次/10 分钟 + 全库待批准上限。"""
-    now = time.time()
-    with _PAIR_LOCK:
-        _pair_prune_locked(now)
-        hits = _PAIR_CREATES.get(key, [])
-        if len(hits) >= 10:
-            return False
-        with closing(_connect()) as conn:
-            pending = conn.execute(
-                "SELECT COUNT(*) AS n FROM devices WHERE status='pending' AND created_at >= ?",
-                (now - _PAIR_PENDING_TTL,),
-            ).fetchone()["n"]
-        if int(pending) >= _PAIR_PENDING_LIMIT:
-            return False
-        _PAIR_CREATES.setdefault(key, []).append(now)
-        return True
 
 
 # --------------------------------------------------------------------------
@@ -2249,7 +1758,7 @@ def _public_prompt_owner(owner: Any) -> str:
     return "旧设备"
 
 
-def _prompt_public(row: Any) -> dict:
+def _prompt_public(row: Any, viewer_owner: str | None = None) -> dict:
     category = str(row["category"] or "")
     return {
         "id": row["id"],
@@ -2265,10 +1774,28 @@ def _prompt_public(row: Any) -> dict:
         "category": category,
         "category_label": _prompt_category_label(category),
         "parent_id": str(row["parent_id"] or ""),
+        "can_manage": viewer_owner is None or str(row["owner"] or "") == viewer_owner,
     }
 
 
-_PROMPT_COLUMNS = "id, text, label, kind, template, owner, shared, disabled, created_at, updated_at, category, parent_id"
+_PROMPT_COLUMNS = (
+    "id, text, label, kind, template, owner, shared, disabled, created_at, updated_at,"
+    " category, parent_id, dedupe_key, dedupe_scope"
+)
+
+
+class PromptDuplicateError(Exception):
+    def __init__(self, existing_id: str = ""):
+        super().__init__("提示词已存在（重复）")
+        self.existing_id = str(existing_id or "")
+
+
+def _prompt_dedupe_scope(owner: Any, shared: bool) -> str:
+    """唯一约束作用域：共享词全库唯一；私有词仅同一 owner 内唯一。"""
+    if shared:
+        return "shared"
+    value = str(owner or "").strip()
+    return "owner:" + (value or "local")
 
 
 def _fragment_base_label(label: Any) -> str:
@@ -2309,13 +1836,16 @@ def _insert_prompt_fragments(
     template_value = str(template or "").strip()[:60] or None
     owner_value = str(owner or "").strip() or None
     base_time = float(created_at or time.time())
+    scope = _prompt_dedupe_scope(owner_value, shared)
     for index, (category, fragment) in enumerate(_split_positive_prompt(str(text or ""))):
         if not fragment.strip():
             continue
         pid = uuid.uuid4().hex[:12]
+        dedupe_key = _prompt_dedupe_key(fragment) or None
         conn.execute(
-            "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared,"
+            " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 fragment[:8000],
@@ -2328,11 +1858,13 @@ def _insert_prompt_fragments(
                 base_time,
                 category,
                 None,
+                dedupe_key,
+                scope,
             ),
         )
-        ids.append(pid)
+        if conn.execute("SELECT changes()").fetchone()[0]:
+            ids.append(pid)
     return ids
-
 
 def _get_prompt_row(pid: str) -> sqlite3.Row | None:
     with closing(_connect()) as conn:
@@ -2361,7 +1893,7 @@ def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dic
     sql += " ORDER BY created_at DESC"
     with closing(_connect()) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
-    return [_prompt_public(row) for row in rows]
+    return [_prompt_public(row, owner) for row in rows]
 
 
 _PROMPT_DEDUPE_RE = re.compile(
@@ -2376,11 +1908,15 @@ def _prompt_dedupe_key(text: Any) -> str:
 
 def _prompt_dedupe_map(
     conn: sqlite3.Connection,
-    owner: str | None,
+    scope: str,
     kind: str,
     exclude_id: str | None = None,
 ) -> dict[str, str]:
-    """当前账号可见范围内，同一 kind 的规范化正文 -> 已有提示词 id。"""
+    """目标作用域内同一 kind 的规范化正文 -> 已有提示词 id。
+
+    共享词只在 shared 作用域查重；私有词只在同一 owner 作用域查重，
+    不能拿其他账号的私有词或共享词误挡自己（唯一索引同样按 dedupe_scope 隔离）。
+    """
     rows = conn.execute(
         "SELECT id, text, owner, shared FROM prompts WHERE kind=?",
         (kind,),
@@ -2390,10 +1926,8 @@ def _prompt_dedupe_map(
         rid = str(row["id"] or "")
         if exclude_id and rid == exclude_id:
             continue
-        if owner is not None:
-            row_owner = str(row["owner"] or "")
-            if not bool(row["shared"]) and (not row_owner or row_owner != owner):
-                continue
+        if _prompt_dedupe_scope(row["owner"], bool(row["shared"])) != scope:
+            continue
         key = _prompt_dedupe_key(row["text"])
         if key:
             mapping.setdefault(key, rid)
@@ -2401,12 +1935,16 @@ def _prompt_dedupe_map(
 
 
 def _dedupe_prompts(owner: str | None = None) -> int:
-    """清掉当前范围内规范化正文完全相同的提示词，保留共享优先、再保留最早的一条。"""
+    """清掉当前范围内同一作用域内规范化正文完全相同的提示词，保留最早一条。
+
+    去重键必须带上 dedupe_scope：不同账号的私有词、或私有词与共享词允许同文共存，
+    不能因为管理员执行全局清理 / 重启 / 恢复备份就把别人的私有词删掉。
+    """
     with closing(_connect()) as conn:
         rows = conn.execute(
             f"SELECT {_PROMPT_COLUMNS} FROM prompts ORDER BY shared DESC, created_at ASC, id ASC"
         ).fetchall()
-        seen: set[tuple[str, str]] = set()
+        seen: set[tuple[str, str, str]] = set()
         removed = 0
         for row in rows:
             if owner is not None:
@@ -2417,7 +1955,7 @@ def _dedupe_prompts(owner: str | None = None) -> int:
             key = _prompt_dedupe_key(row["text"])
             if not key:
                 continue
-            ident = (kind, key)
+            ident = (kind, key, _prompt_dedupe_scope(row["owner"], bool(row["shared"])))
             if ident in seen:
                 # 普通账号只能清理自己的提示词，不能借去重删除共享或他人的记录。
                 if owner is not None and (
@@ -2441,10 +1979,9 @@ def _save_prompt(
     owner: str = "",
     kind: str = "positive",
     shared: bool = False,
-    dedupe_owner: str | None = None,
     category_fragments: list[tuple[str, str]] | None = None,
 ) -> dict:
-    """保存提示词；按当前可见范围规范化查重，重复片段自动跳过。
+    """保存提示词；按目标 dedupe_scope 规范化查重，重复片段自动跳过。
 
     category_fragments 是调用方（如 Ollama 图片反推）已按九大分类整理好的
     (分类 key, 片段正文)，传入时不再走自动拆分与重新分类。
@@ -2470,132 +2007,220 @@ def _save_prompt(
             fragments = _split_positive_prompt(stored_text)
     else:
         fragments = [("", stored_text)]
+    scope = _prompt_dedupe_scope(owner_value, shared)
     with closing(_connect()) as conn:
-        dedupe_map = _prompt_dedupe_map(conn, dedupe_owner, normalized_kind)
+        # 写锁包住查重与插入，项目并发请求不会各自查到“不存在”再各插一份。
+        conn.execute("BEGIN IMMEDIATE")
         inserted: list[str] = []
         duplicate_id: str | None = None
         skipped = 0
-        for index, (category, fragment) in enumerate(fragments):
-            if not str(fragment or "").strip():
-                continue
-            key = _prompt_dedupe_key(fragment)
-            existing = dedupe_map.get(key) if key else None
-            if existing:
-                skipped += 1
-                duplicate_id = duplicate_id or existing
-                continue
-            pid = uuid.uuid4().hex[:12]
-            label_value = _fragment_label(label, category) if normalized_kind == "positive" else ((label or "")[:60] or None)
-            conn.execute(
-                "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    pid,
-                    str(fragment)[:8000],
-                    label_value,
-                    normalized_kind,
-                    template_value,
-                    owner_value,
-                    1 if shared else 0,
-                    now + index * 0.000001,
-                    now,
-                    category if normalized_kind == "positive" else "",
-                    None,
-                ),
-            )
-            inserted.append(pid)
-            if key:
-                dedupe_map[key] = pid
-        if inserted:
+        try:
+            dedupe_map = _prompt_dedupe_map(conn, scope, normalized_kind)
+            for index, (category, fragment) in enumerate(fragments):
+                if not str(fragment or "").strip():
+                    continue
+                key = _prompt_dedupe_key(fragment)
+                existing = dedupe_map.get(key) if key else None
+                if existing:
+                    skipped += 1
+                    duplicate_id = duplicate_id or existing
+                    continue
+                pid = uuid.uuid4().hex[:12]
+                label_value = _fragment_label(label, category) if normalized_kind == "positive" else ((label or "")[:60] or None)
+                try:
+                    conn.execute(
+                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared,"
+                        " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            pid,
+                            str(fragment)[:8000],
+                            label_value,
+                            normalized_kind,
+                            template_value,
+                            owner_value,
+                            1 if shared else 0,
+                            now + index * 0.000001,
+                            now,
+                            category if normalized_kind == "positive" else "",
+                            None,
+                            key or None,
+                            scope,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    existing_row = conn.execute(
+                        "SELECT id FROM prompts WHERE kind=? AND dedupe_key=? AND dedupe_scope=?",
+                        (normalized_kind, key, scope),
+                    ).fetchone()
+                    skipped += 1
+                    if existing_row is not None:
+                        duplicate_id = duplicate_id or str(existing_row["id"])
+                    continue
+                inserted.append(pid)
+                if key:
+                    dedupe_map[key] = pid
             conn.commit()
-        first_id = inserted[0] if inserted else (duplicate_id or "")
-        return {
-            "id": first_id,
-            "saved": len(inserted),
-            "skipped": skipped,
-            "duplicate": not inserted and skipped > 0,
-        }
+        except Exception:
+            conn.rollback()
+            raise
+    first_id = inserted[0] if inserted else (duplicate_id or "")
+    return {
+        "id": first_id,
+        "saved": len(inserted),
+        "skipped": skipped,
+        "duplicate": not inserted and skipped > 0,
+    }
+
 
 def _update_prompt(pid: str, fields: dict) -> dict | None:
-    """只改白名单里的字段；正向修改正文/类型时自动重新拆分为分类片段。"""
+    """只改白名单里的字段；正向修改正文/类型时自动重新拆分分类片段。
+
+    查重与写入在同一个 BEGIN IMMEDIATE 事务内完成，避免并发/查重后写入竞态。
+    """
     with closing(_connect()) as conn:
-        row = conn.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
-        if row is None:
-            return None
-        old_kind = _prompt_kind(row["kind"])
-        new_kind = _prompt_kind(fields.get("kind", row["kind"])) if "kind" in fields else old_kind
-        old_text = str(row["text"] or "")
-        new_text = str(fields.get("text") or "").strip() if "text" in fields else old_text
-        label = fields["label"] if "label" in fields else row["label"]
-        shared = bool(_as_flag(fields["shared"])) if "shared" in fields else bool(row["shared"])
-        now = time.time()
-        needs_split = new_kind == "positive" and (
-            old_kind != "positive" or ("text" in fields and new_text != old_text)
-        )
-        if needs_split:
-            fragments = _split_positive_prompt(new_text)
-            if not fragments:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT * FROM prompts WHERE id=?", (pid,)).fetchone()
+            if row is None:
+                conn.rollback()
                 return None
-            first_category, first_text = fragments[0]
-            conn.execute(
-                "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?, category=?, parent_id=NULL"
-                " WHERE id=?",
-                (
-                    first_text[:8000],
-                    _fragment_label(label, first_category),
-                    1 if shared else 0,
-                    now,
-                    first_category,
-                    pid,
-                ),
+            old_kind = _prompt_kind(row["kind"])
+            new_kind = _prompt_kind(fields.get("kind", row["kind"])) if "kind" in fields else old_kind
+            old_text = str(row["text"] or "")
+            new_text = str(fields.get("text") or "").strip() if "text" in fields else old_text
+            label = fields["label"] if "label" in fields else row["label"]
+            old_shared = bool(row["shared"])
+            shared = bool(_as_flag(fields["shared"])) if "shared" in fields else old_shared
+            scope = _prompt_dedupe_scope(row["owner"], shared)
+            now = time.time()
+            needs_split = new_kind == "positive" and (
+                old_kind != "positive" or ("text" in fields and new_text != old_text)
             )
-            for index, (category, fragment) in enumerate(fragments[1:], start=1):
+            fragments: list[tuple[str, str]] | None = None
+            if needs_split:
+                fragments = _split_positive_prompt(new_text)
+                if not fragments:
+                    conn.rollback()
+                    return None
+            text_or_kind_changed = ("text" in fields and new_text != old_text) or new_kind != old_kind
+            shared_changed = shared != old_shared
+            if text_or_kind_changed:
+                check_fragments = (
+                    fragments
+                    if fragments is not None
+                    else (_split_positive_prompt(new_text) if new_kind == "positive" else [("", new_text)])
+                )
+                if new_kind == "positive" and not check_fragments:
+                    conn.rollback()
+                    return None
+                existing = _prompt_dedupe_map(conn, scope, new_kind, exclude_id=pid)
+                for _category, fragment in check_fragments:
+                    key = _prompt_dedupe_key(fragment)
+                    if key and key in existing:
+                        raise PromptDuplicateError(existing[key])
+            elif shared_changed and shared:
+                # 仅改为共享时按共享作用域查重，不能被别人同文的私有词挡住。
+                key = _prompt_dedupe_key(new_text)
+                if key:
+                    existing_row = conn.execute(
+                        "SELECT id FROM prompts WHERE shared=1 AND kind=? AND dedupe_key=?"
+                        " AND dedupe_scope='shared' AND id<>?",
+                        (new_kind, key, pid),
+                    ).fetchone()
+                    if existing_row is not None:
+                        raise PromptDuplicateError(str(existing_row["id"]))
+            elif shared_changed:
+                # 仅取消共享时按自己的私有作用域查重，避免撞同账号已有的私有词。
+                key = _prompt_dedupe_key(new_text)
+                if key:
+                    existing_row = conn.execute(
+                        "SELECT id FROM prompts WHERE shared=0 AND kind=? AND dedupe_key=?"
+                        " AND dedupe_scope=? AND id<>?",
+                        (new_kind, key, scope, pid),
+                    ).fetchone()
+                    if existing_row is not None:
+                        raise PromptDuplicateError(str(existing_row["id"]))
+            if needs_split:
+                assert fragments is not None
+                first_category, first_text = fragments[0]
                 conn.execute(
-                    "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                    "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?,"
+                    " category=?, parent_id=NULL, dedupe_key=?, dedupe_scope=? WHERE id=?",
                     (
-                        uuid.uuid4().hex[:12],
-                        fragment[:8000],
-                        _fragment_label(label, category),
-                        "positive",
-                        row["template"],
-                        row["owner"],
+                        first_text[:8000],
+                        _fragment_label(label, first_category),
                         1 if shared else 0,
-                        now + index * 0.000001,
                         now,
-                        category,
-                        None,
+                        first_category,
+                        _prompt_dedupe_key(first_text) or None,
+                        scope,
+                        pid,
                     ),
                 )
-            conn.commit()
-            return _get_prompt(pid)
-        sets: list[str] = []
-        params: list = []
-        if "text" in fields:
-            sets.append("text=?")
-            params.append(new_text[:8000])
-        if "label" in fields:
-            sets.append("label=?")
-            params.append((str(fields.get("label") or "").strip())[:60] or None)
-        if "kind" in fields:
-            sets.append("kind=?")
-            params.append(new_kind)
-        if "shared" in fields:
-            sets.append("shared=?")
-            params.append(1 if shared else 0)
-        if new_kind != "positive":
-            sets.append("category=''")
-        if sets:
-            sets.append("updated_at=?")
-            params.append(now)
-            params.append(pid)
-            cur = conn.execute(f"UPDATE prompts SET {', '.join(sets)} WHERE id=?", tuple(params))
-            if cur.rowcount <= 0:
-                return None
-        conn.commit()
+                for index, (category, fragment) in enumerate(fragments[1:], start=1):
+                    conn.execute(
+                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared,"
+                        " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        (
+                            uuid.uuid4().hex[:12],
+                            fragment[:8000],
+                            _fragment_label(label, category),
+                            "positive",
+                            row["template"],
+                            row["owner"],
+                            1 if shared else 0,
+                            now + index * 0.000001,
+                            now,
+                            category,
+                            None,
+                            _prompt_dedupe_key(fragment) or None,
+                            scope,
+                        ),
+                    )
+                conn.commit()
+            else:
+                sets: list[str] = []
+                params: list = []
+                if "text" in fields:
+                    sets.append("text=?")
+                    params.append(new_text[:8000])
+                if "label" in fields:
+                    sets.append("label=?")
+                    params.append((str(fields.get("label") or "").strip())[:60] or None)
+                if "kind" in fields:
+                    sets.append("kind=?")
+                    params.append(new_kind)
+                if "shared" in fields:
+                    sets.append("shared=?")
+                    params.append(1 if shared else 0)
+                if new_kind != "positive":
+                    sets.append("category=''")
+                if text_or_kind_changed or shared_changed:
+                    sets.append("dedupe_key=?")
+                    params.append(_prompt_dedupe_key(new_text) or None)
+                    sets.append("dedupe_scope=?")
+                    params.append(scope)
+                if sets:
+                    sets.append("updated_at=?")
+                    params.append(now)
+                    params.append(pid)
+                    cur = conn.execute(f"UPDATE prompts SET {', '.join(sets)} WHERE id=?", tuple(params))
+                    if cur.rowcount <= 0:
+                        conn.rollback()
+                        return None
+                conn.commit()
+        except PromptDuplicateError:
+            conn.rollback()
+            raise
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            raise PromptDuplicateError("")
+        except Exception:
+            conn.rollback()
+            raise
     return _get_prompt(pid)
-
-
 def _delete_prompt(pid: str, owner: str | None = None) -> bool:
     with closing(_connect()) as conn:
         if owner is None:
@@ -2623,6 +2248,7 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
             # 无法按新规则拆分的旧片段保留原文与原分类，绝不因重分类丢数据。
             continue
         pid = str(row["id"])
+        scope = _prompt_dedupe_scope(row["owner"], bool(row["shared"]))
         first_category, first_text = parts[0]
         first_label = _fragment_label(row["label"], first_category)
         if (
@@ -2631,15 +2257,23 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
             or first_label != str(row["label"] or "")
         ):
             conn.execute(
-                "UPDATE prompts SET text=?, label=?, category=? WHERE id=?",
-                (first_text[:8000], first_label[:60], first_category, pid),
+                "UPDATE prompts SET text=?, label=?, category=?, dedupe_key=?, dedupe_scope=? WHERE id=?",
+                (
+                    first_text[:8000],
+                    first_label[:60],
+                    first_category,
+                    _prompt_dedupe_key(first_text) or None,
+                    scope,
+                    pid,
+                ),
             )
             changed = True
         base_time = float(row["created_at"] or time.time())
         for index, (part_category, part_text) in enumerate(parts[1:], start=1):
-            conn.execute(
-                "INSERT INTO prompts(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            cur = conn.execute(
+                "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared,"
+                " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     uuid.uuid4().hex[:12],
                     part_text[:8000],
@@ -2652,65 +2286,72 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
                     row["updated_at"] or base_time,
                     part_category,
                     None,
+                    _prompt_dedupe_key(part_text) or None,
+                    scope,
                 ),
             )
-            changed = True
-    return changed
-
-
-def _backfill_prompt_categories() -> None:
-    """把旧版完整正向提示词迁移为分类片段（只保留片段）；反向提示词原样保留。幂等。"""
-    with closing(_connect()) as conn:
-        rows = conn.execute(
-            "SELECT id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id"
-            " FROM prompts"
-        ).fetchall()
-        by_id = {str(row["id"]): row for row in rows}
-        children_by_parent: dict[str, list[sqlite3.Row]] = {}
-        for row in rows:
-            parent_id = str(row["parent_id"] or "")
-            if parent_id:
-                children_by_parent.setdefault(parent_id, []).append(row)
-        changed = False
-        valid_children_by_parent: dict[str, list[sqlite3.Row]] = {}
-        for parent_id, children in children_by_parent.items():
-            valid_children = []
-            for child in children:
-                child_id = str(child["id"])
-                if _prompt_kind(child["kind"]) == "positive" and str(child["category"] or "") in PROMPT_CATEGORY_KEYS:
-                    valid_children.append(child)
-                    parent = by_id.get(parent_id)
-                    new_label = _fragment_label(
-                        parent["label"] if parent is not None else child["label"],
-                        child["category"],
-                    )
-                    conn.execute(
-                        "UPDATE prompts SET parent_id=NULL, label=? WHERE id=?",
-                        (new_label, child_id),
-                    )
-                else:
-                    conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (child_id,))
+            if cur.rowcount > 0:
                 changed = True
-            if valid_children:
-                valid_children_by_parent[parent_id] = valid_children
-        for row in rows:
-            pid = str(row["id"])
-            kind = _prompt_kind(row["kind"])
-            if kind == "negative":
-                if row["category"] or str(row["parent_id"] or ""):
-                    conn.execute("UPDATE prompts SET category='', parent_id=NULL WHERE id=?", (pid,))
+    return changed
+def _backfill_prompt_categories(force: bool = False) -> None:
+    """把旧版完整正向提示词迁移为分类片段；无法归类的旧行保留不删。幂等且只跑一次。"""
+    with closing(_connect()) as conn:
+        changed = False
+        backfill_needed = force or _meta_get(conn, "prompt_backfill_version") != "2"
+        if backfill_needed:
+            rows = conn.execute(
+                "SELECT id, text, label, kind, template, owner, shared, created_at, updated_at,"
+                " category, parent_id FROM prompts"
+            ).fetchall()
+            by_id = {str(row["id"]): row for row in rows}
+            children_by_parent: dict[str, list[sqlite3.Row]] = {}
+            for row in rows:
+                parent_id = str(row["parent_id"] or "")
+                if parent_id:
+                    children_by_parent.setdefault(parent_id, []).append(row)
+            valid_children_by_parent: dict[str, list[sqlite3.Row]] = {}
+            for parent_id, children in children_by_parent.items():
+                valid_children = []
+                for child in children:
+                    child_id = str(child["id"])
+                    if _prompt_kind(child["kind"]) == "positive" and str(child["category"] or "") in PROMPT_CATEGORY_KEYS:
+                        valid_children.append(child)
+                        parent = by_id.get(parent_id)
+                        new_label = _fragment_label(
+                            parent["label"] if parent is not None else child["label"],
+                            child["category"],
+                        )
+                        conn.execute(
+                            "UPDATE prompts SET parent_id=NULL, label=? WHERE id=?",
+                            (new_label, child_id),
+                        )
+                    else:
+                        conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (child_id,))
                     changed = True
-                continue
-            category = str(row["category"] or "")
-            if category in PROMPT_CATEGORY_KEYS:
-                if str(row["parent_id"] or ""):
-                    conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (pid,))
+                if valid_children:
+                    valid_children_by_parent[parent_id] = valid_children
+            for row in rows:
+                pid = str(row["id"])
+                kind = _prompt_kind(row["kind"])
+                if kind == "negative":
+                    if row["category"] or str(row["parent_id"] or ""):
+                        conn.execute("UPDATE prompts SET category='', parent_id=NULL WHERE id=?", (pid,))
+                        changed = True
+                    continue
+                category = str(row["category"] or "")
+                if category in PROMPT_CATEGORY_KEYS:
+                    if str(row["parent_id"] or ""):
+                        conn.execute("UPDATE prompts SET parent_id=NULL WHERE id=?", (pid,))
+                        changed = True
+                    continue
+                if pid in valid_children_by_parent:
+                    # 上一版已拆好的有效片段直接保留，完整父行不再保留。
+                    conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
                     changed = True
-                continue
-            # 旧版完整正向提示词：上一版已拆好的有效片段直接保留，否则现在拆分；完整原文不再保留。
-            if pid not in valid_children_by_parent:
+                    continue
+                # 旧版完整正向提示词：只在新片段确实写入后才删除原行；完全无法归类的旧数据保留。
                 text = str(row["text"] or "").strip()
-                if text:
+                inserted = (
                     _insert_prompt_fragments(
                         conn,
                         text,
@@ -2720,7 +2361,13 @@ def _backfill_prompt_categories() -> None:
                         bool(row["shared"]),
                         float(row["created_at"] or time.time()),
                     )
-            conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+                    if text
+                    else []
+                )
+                if inserted:
+                    conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+                    changed = True
+            _meta_set(conn, "prompt_backfill_version", "2")
             changed = True
         if _meta_get(conn, "prompt_classifier_version") != str(_PROMPT_CLASSIFIER_VERSION):
             if _reclassify_prompt_fragments(conn):
@@ -2728,11 +2375,58 @@ def _backfill_prompt_categories() -> None:
                     "workbench: reclassified prompt fragments with classifier v%s",
                     _PROMPT_CLASSIFIER_VERSION,
                 )
+                changed = True
             _meta_set(conn, "prompt_classifier_version", str(_PROMPT_CLASSIFIER_VERSION))
             changed = True
         if changed:
             conn.commit()
 
+
+def _migrate_prompt_dedupe_keys() -> None:
+    """补齐历史提示词的规范化查重列并建立作用域唯一索引（幂等）。"""
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            rows = conn.execute(
+                "SELECT id, text, owner, shared, kind, dedupe_key, dedupe_scope FROM prompts"
+            ).fetchall()
+            for row in rows:
+                key = _prompt_dedupe_key(row["text"]) or None
+                scope = _prompt_dedupe_scope(row["owner"], bool(row["shared"]))
+                if key != row["dedupe_key"] or scope != row["dedupe_scope"]:
+                    conn.execute(
+                        "UPDATE prompts SET dedupe_key=?, dedupe_scope=? WHERE id=?",
+                        (key, scope, row["id"]),
+                    )
+            try:
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_dedupe"
+                    " ON prompts(kind, dedupe_key, dedupe_scope)"
+                    " WHERE dedupe_key IS NOT NULL AND dedupe_key<>''"
+                )
+            except sqlite3.IntegrityError:
+                # 万一同作用域仍有重复：保留共享优先、最早的一条，其余清理后再建索引。
+                all_rows = conn.execute(
+                    "SELECT id, kind, dedupe_key, dedupe_scope, shared, created_at"
+                    " FROM prompts WHERE dedupe_key IS NOT NULL AND dedupe_key<>''"
+                    " ORDER BY shared DESC, created_at ASC, id ASC"
+                ).fetchall()
+                seen: set[tuple[str, str, str]] = set()
+                for item in all_rows:
+                    ident = (str(item["kind"]), str(item["dedupe_key"]), str(item["dedupe_scope"]))
+                    if ident in seen:
+                        conn.execute("DELETE FROM prompts WHERE id=?", (item["id"],))
+                    else:
+                        seen.add(ident)
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_prompts_dedupe"
+                    " ON prompts(kind, dedupe_key, dedupe_scope)"
+                    " WHERE dedupe_key IS NOT NULL AND dedupe_key<>''"
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
 # --------------------------------------------------------------------------
 # 生成
@@ -2797,21 +2491,39 @@ def _is_default_value(spec: dict, raw: Any) -> bool:
 
 
 def _values_for_item(
-    specs: list[dict], values: dict, used_seeds: set[int], vary_seed: bool = False
+    specs: list[dict],
+    values: dict,
+    used_seeds: set[int],
+    vary_seed: bool = False,
+    random_seed_keys: set[str] | None = None,
 ) -> dict:
     """算一批生成用的参数。
 
-    种子类参数在三种情况下重新随机：没填、回传的是模板默认值（老客户端就是原样回传）、
-    或者客户端明确要求换种子（「按这条再来一张」）。同一批里不重复，避免 ComfyUI 命中缓存
-    把同一张图返回给每一条 batch。
+    种子类参数：
+    - 客户端显式传了 random_seeds 列表时，只有列表里的 key 随机；其他明确传值的种子原样保留
+      （即使值恰好等于模板默认值，也绝不再误判成“用户没改”）。
+    - 未传 random_seeds 的旧客户端仍按旧规则兼容：没填 / 等于模板默认值 / vary_seed 时随机。
+    - 同一批里不重复，避免 ComfyUI 命中缓存把同一张图返回给每一条 batch。
     """
     item = dict(values)
+    explicit_random = random_seed_keys is not None
     for spec in specs:
         if not spec.get("random") or spec.get("type") != "number":
             continue
         key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
         raw = item.get(key)
-        if not vary_seed and raw not in (None, "") and not _is_default_value(spec, raw):
+        if vary_seed:
+            should_random = True
+        elif explicit_random:
+            if key in random_seed_keys:
+                should_random = True
+            elif raw in (None, ""):
+                should_random = True
+            else:
+                should_random = False
+        else:
+            should_random = raw in (None, "") or _is_default_value(spec, raw)
+        if not should_random:
             continue
         lo = int(spec.get("min") or 0)
         hi = int(spec.get("max") or 2147483647)
@@ -2824,6 +2536,37 @@ def _values_for_item(
         used_seeds.add(value)
         item[key] = value
     return item
+
+
+def _final_run_status(items: list, cancelled_by_user: bool = False) -> str:
+    statuses = [
+        str(item.get("status") or "")
+        for item in items
+        if isinstance(item, dict)
+    ]
+    if not statuses:
+        return "error"
+    if all(s == "done" for s in statuses):
+        return "done"
+    if all(s == "cancelled" for s in statuses):
+        return "cancelled"
+    if any(s == "done" for s in statuses):
+        return "partial"
+    if any(s in ("error", "timeout") for s in statuses):
+        return "error"
+    if all(s in ("cancelled", "queued") for s in statuses):
+        return "cancelled"
+    return "partial"
+
+
+def _finalize_cancelled_items(items: list) -> None:
+    """用户取消后，所有尚未进入终态的项（含还没提交的 queued）统一记为 cancelled。"""
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        if item.get("status") in ("queued", "running"):
+            item["status"] = "cancelled"
+            item["error"] = item.get("error") or "已取消"
 
 
 def _apply_params(prompt: dict, specs: list[dict], values: dict) -> dict:
@@ -3019,24 +2762,16 @@ def _cancel_runs_for_owner(owner: str | None) -> None:
 
 
 def _owner_can_run(owner: str, template_id: str) -> bool:
-    """轮询/提交前复核执行主体仍有账号/设备权限（禁停用、删号、撤销设备、回收模板）。"""
+    """轮询/提交前复核执行账号仍有权限（禁停用、删号、回收模板）。"""
     owner = owner or ""
     if not owner:
-        return True  # 本机管理员/升级前遗留本机 run
+        return True  # 本机直连管理员/历史本机 run
     if owner.startswith("acct:"):
         row = _account_row_by_id(owner[5:])
         if row is None or row["disabled"]:
             return False
         return _template_allowed(_access_from_account(row), template_id)
-    if not _compat_devices_enabled():
-        return False
-    row = _device_row(owner)
-    if row is None or row["status"] != "approved":
-        return False
-    if _device_limit_reason(owner):
-        return False
-    access = _device_access(owner)
-    return access["admin"] or access["templates"] is None or template_id in access["templates"]
+    return False
 
 
 async def _cancel_core_prompts(session: aiohttp.ClientSession, prompt_ids: list[str]) -> None:
@@ -3076,9 +2811,8 @@ async def _run_batch(
     batch: int,
     vary_seed: bool = False,
     owner: str = "",
+    random_seed_keys: set[str] | None = None,
 ) -> None:
-    base_prompt = json.loads(template["prompt_json"])
-    specs = json.loads(template["manifest_json"]).get("params") or []
     template_id = str(template.get("id") or "")
     items: list[dict] = [
         {"index": i, "status": "queued", "prompt_id": None, "images": [], "error": None}
@@ -3089,6 +2823,15 @@ async def _run_batch(
     LOGGER.info("workbench: run %s batch=%s vary_seed=%s", run_id, batch, vary_seed)
 
     try:
+        base_prompt = json.loads(template["prompt_json"])
+        if not isinstance(base_prompt, dict) or not base_prompt:
+            raise ValueError("模板工作流数据损坏")
+        manifest = json.loads(template["manifest_json"])
+        if not isinstance(manifest, dict):
+            raise ValueError("模板参数清单损坏")
+        specs = manifest.get("params") or []
+        if not isinstance(specs, list):
+            raise ValueError("模板参数清单损坏")
         timeout = aiohttp.ClientTimeout(total=None, connect=10, sock_read=120)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             for i in range(batch):
@@ -3099,7 +2842,9 @@ async def _run_batch(
                     if run_id in _CANCEL_RUNS:
                         break
                     prompt = copy.deepcopy(base_prompt)
-                    item_values = _values_for_item(specs, values, used_seeds, vary_seed)
+                    item_values = _values_for_item(
+                        specs, values, used_seeds, vary_seed, random_seed_keys
+                    )
                     try:
                         _apply_params(prompt, specs, item_values)
                         _apply_filename_policy(prompt, template["name"], run_id)
@@ -3115,8 +2860,10 @@ async def _run_batch(
                         _update_run(run_id, "running", items)
                         continue
                     try:
-                        items[i]["prompt_id"] = await _submit(session, prompt)
+                        prompt_id = await _submit(session, prompt)
+                        items[i]["prompt_id"] = prompt_id
                         items[i]["status"] = "running"
+                        _progress_register(prompt_id, prompt)
                     except Exception as exc:  # noqa: BLE001
                         items[i].update(status="error", error=str(exc))
                     _update_run(run_id, "running", items)
@@ -3154,27 +2901,33 @@ async def _run_batch(
                 item["error"] = "超时未完成"
             pending.clear()
 
-        statuses = [item["status"] for item in items]
-        if statuses and all(s == "done" for s in statuses):
-            final_status = "done"
-        elif statuses and all(s == "cancelled" for s in statuses):
-            final_status = "cancelled"
-        elif all(s in ("error", "timeout", "cancelled") for s in statuses):
-            final_status = "error"
-        else:
-            final_status = "partial"
+        cancelled_by_user = run_id in _CANCEL_RUNS
+        if cancelled_by_user:
+            _finalize_cancelled_items(items)
+        final_status = _final_run_status(items, cancelled_by_user=cancelled_by_user)
     except Exception as exc:  # noqa: BLE001
         LOGGER.exception("workbench run failed")
         final_status = "error"
-        items.append({"index": -1, "status": "error", "prompt_id": None, "images": [], "error": str(exc)})
+        message = str(exc) or "执行失败"
+        for item in items:
+            if isinstance(item, dict) and item.get("status") in ("queued", "running"):
+                item["status"] = "error"
+                item["error"] = item.get("error") or message[:300]
+        items.append({
+            "index": -1, "status": "error", "prompt_id": None, "images": [],
+            "error": message[:300],
+        })
     finally:
-        _CANCEL_RUNS.discard(run_id)
-        _update_run(run_id, final_status, items, finished=True)
+        # 与取消接口共用同一把 per-run 锁：终态落库和“活跃任务”移除必须是一个原子动作，
+        # 否则取消接口会把刚完成的任务误判成无协程残留并覆盖成 cancelled。
+        async with _run_lock(run_id):
+            _CANCEL_RUNS.discard(run_id)
+            _update_run(run_id, final_status, items, finished=True)
+            _ACTIVE_RUNS.discard(run_id)
         if final_status in ("done", "partial"):
             warm = asyncio.create_task(_warm_thumbnails(items))
             _TASKS.add(warm)
             warm.add_done_callback(_TASKS.discard)
-
 
 # --------------------------------------------------------------------------
 # 路由
@@ -3221,11 +2974,7 @@ def _run_image_index() -> dict[str, str]:
             owner = row["owner"] or ""
             if not owner:
                 continue
-            try:
-                items = json.loads(row["items_json"])
-            except ValueError:
-                continue
-            for item in items:
+            for item in _load_run_items(row["items_json"]):
                 for image in item.get("images") or []:
                     if isinstance(image, dict):
                         index[_fav_key(image)] = owner
@@ -3269,6 +3018,15 @@ def _image_allowed(owner: str | None, image: dict) -> bool:
 
 
 @routes.get("/workbench")
+async def workbench_redirect(request: web.Request) -> web.Response:
+    """统一到带斜杠的 /workbench/：Service Worker 的 scope 才能覆盖首页。"""
+    location = "/workbench/"
+    query = request.rel_url.query_string
+    if query:
+        location += "?" + query
+    raise web.HTTPFound(location)
+
+
 @routes.get("/workbench/")
 async def workbench_page(request: web.Request) -> web.Response:
     return web.FileResponse(os.path.join(_MOBILE_DIR, "index.html"), headers=_NO_CACHE)
@@ -3293,7 +3051,7 @@ async def workbench_sw(request: web.Request) -> web.Response:
 @routes.get("/workbench/static/{name}")
 async def workbench_static(request: web.Request) -> web.Response:
     name = request.match_info["name"]
-    if name not in {"app.js", "style.css", "admin.js", "pair.js", "sw.js"}:
+    if name not in {"app.js", "style.css", "admin.js", "sw.js"}:
         raise web.HTTPNotFound()
     return web.FileResponse(os.path.join(_MOBILE_DIR, name), headers=_NO_CACHE)
 
@@ -3367,479 +3125,6 @@ async def workbench_manifest(request: web.Request) -> web.Response:
         content_type="application/manifest+json",
         headers=_NO_CACHE,
     )
-
-
-@routes.get("/workbench/_pair")
-async def workbench_pair_page(request: web.Request) -> web.Response:
-    return web.FileResponse(os.path.join(_MOBILE_DIR, "pair.html"), headers=_NO_CACHE)
-
-
-@routes.get("/workbench/api/pair")
-@routes.post("/workbench/api/pair")
-async def api_pair(request: web.Request) -> web.Response:
-    ua = request.headers.get("User-Agent", "")
-    device_id = _device_key(request)
-    public = request.headers.get("X-Workbench-Public") == "1"
-
-    if not _pairing_enabled():
-        return web.json_response({"ok": True, "approved": True, "pairing": False})
-
-    row = _device_row(device_id) if device_id else None
-    if row is not None:
-        reason = _device_limit_reason(device_id)
-        if reason:
-            return web.json_response({
-                "ok": True,
-                "approved": False,
-                "pairing": True,
-                "blocked": reason,
-                "blocked_title": "试用已结束",
-                "device": device_id,
-                "name": row["name"],
-            })
-        if row["status"] == "rejected":
-            return web.json_response({
-                "ok": True,
-                "approved": False,
-                "pairing": True,
-                "blocked": "管理员拒绝了这台设备，请联系管理员重新授权",
-                "blocked_title": "未获授权",
-                "device": device_id,
-                "name": row["name"],
-                "reapply": True,
-            })
-        if row["status"] == "approved":
-            _touch_device(device_id)
-            return web.json_response({"ok": True, "approved": True, "pairing": True, "device": device_id, "name": row["name"]})
-        return web.json_response({
-            "ok": True,
-            "approved": False,
-            "pairing": True,
-            "device": device_id,
-            "name": row["name"],
-            "status": row["status"],
-        })
-
-    # 公网来的新设备：先过邀请令牌（还要和当前公网链接对得上），不对连记录都不建
-    if public:
-        supplied = await _pair_access_value(request)
-        if not supplied:
-            return web.json_response({
-                "ok": True, "approved": False, "pairing": True, "need_token": True,
-            })
-        key = _auth_source(request)
-        if _pair_throttled(key):
-            return web.json_response({"ok": False, "error": "尝试次数太多，请 10 分钟后再试"}, status=429)
-
-        token_row = _find_token(supplied)
-        link = _current_public_link()
-        error = ""
-        if token_row is None:
-            error = "令牌不对，请核对大小写和空格"
-        elif token_row["device_id"]:
-            error = "这个令牌已经有人领用了，找管理员要一个新的"
-        elif not link or (token_row["link"] or "") != link:
-            error = "这个令牌不是这条公网链接的（链接变过），找管理员要新的"
-        else:
-            info = _token_limits(token_row)
-            if info["expired"]:
-                error = "这个令牌已经过期了，找管理员续期"
-            elif info["exhausted"]:
-                error = "这个令牌的试用张数已经用完了，找管理员加额度"
-        if error:
-            _note_pair_failure(key)
-            return web.json_response({
-                "ok": True, "approved": False, "pairing": True, "need_token": True,
-                "error": error,
-            })
-        if not _pair_create_allowed(key):
-            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-        new_id = uuid.uuid4().hex[:16]
-        name = _guess_device_name(ua)
-        if not _create_device(new_id, name, ua, token_row["id"]):
-            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-        _bind_token(token_row["id"], new_id)
-        LOGGER.info("workbench: public device %s paired with token %s", new_id, token_row["id"])
-        response = web.json_response({
-            "ok": True,
-            "approved": False,
-            "pairing": True,
-            "device": new_id,
-            "name": name,
-        })
-        response.set_cookie(
-            "wb_device",
-            _device_secret(new_id),
-            max_age=365 * 24 * 3600,
-            httponly=True,
-            samesite="Lax",
-            secure=True,
-        )
-        return response
-
-    if not device_id:
-        key = _auth_source(request)
-        if not _pair_create_allowed(key):
-            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-        device_id = uuid.uuid4().hex[:16]
-        name = _guess_device_name(ua)
-        if not _create_device(device_id, name, ua):
-            return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-        response = web.json_response({
-            "ok": True,
-            "approved": False,
-            "pairing": True,
-            "device": device_id,
-            "name": name,
-        })
-        response.set_cookie(
-            "wb_device",
-            _device_secret(device_id),
-            max_age=365 * 24 * 3600,
-            httponly=True,
-            samesite="Lax",
-            secure=True,
-        )
-        return response
-
-    if not _pair_create_allowed(_auth_source(request)):
-        return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-    if not _create_device(device_id, _guess_device_name(ua), ua):
-        return web.json_response({"ok": False, "error": "待批准设备太多或请求过于频繁，请稍后再试"}, status=429)
-    return web.json_response({
-        "ok": True, "approved": False, "pairing": True,
-        "device": device_id, "name": _guess_device_name(ua),
-    })
-
-
-async def _pair_access_value(request: web.Request) -> str:
-    """邀请令牌可以放在查询串（GET 轮询）或 JSON（表单提交）。"""
-    value = str(request.query.get("access") or "").strip()
-    if value:
-        return value
-    if request.method != "POST":
-        return ""
-    try:
-        data = await request.json()
-    except (ValueError, aiohttp.ContentTypeError):
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return str(data.get("access") or "").strip()
-
-
-def _parse_days(value: Any) -> tuple[bool, float | None, str]:
-    """有效期（天）：空/0 = 永久；返回 (合法, 到期时间戳, 错误)。老接口用。"""
-    if value is None or value == "":
-        return True, None, ""
-    try:
-        days = float(value)
-    except (TypeError, ValueError):
-        return False, None, "有效期要填天数"
-    if days < 0:
-        return False, None, "有效期不能是负数"
-    if days == 0:
-        return True, None, ""
-    if days > 3650:
-        return False, None, "有效期最长 3650 天"
-    return True, time.time() + days * 86400, ""
-
-
-_EXPIRY_FORMATS = (
-    "%Y-%m-%dT%H:%M",
-    "%Y-%m-%dT%H:%M:%S",
-    "%Y-%m-%d %H:%M",
-    "%Y-%m-%d %H:%M:%S",
-    "%Y-%m-%d",
-)
-
-
-def _parse_expiry(value: Any) -> tuple[bool, float | None, str]:
-    """有效期：datetime-local 字符串 / epoch 秒 / 空（永久）。"""
-    if value is None or value == "":
-        return True, None, ""
-    if isinstance(value, (int, float)):
-        stamp = float(value)
-        return True, (stamp if stamp > 0 else None), ""
-
-    text = str(value).strip()
-    if not text:
-        return True, None, ""
-    try:
-        stamp = float(text)
-    except ValueError:
-        stamp = 0.0
-    else:
-        return True, (stamp if stamp > 0 else None), ""
-
-    for fmt in _EXPIRY_FORMATS:
-        try:
-            parsed = time.strptime(text, fmt)
-        except ValueError:
-            continue
-        return True, time.mktime(parsed), ""
-    return False, None, "有效期格式不对，请用时间选择器"
-
-
-def _parse_quota(value: Any) -> tuple[bool, int | None, str]:
-    """张数上限：空 = 不限。"""
-    if value is None or value == "":
-        return True, None, ""
-    try:
-        quota = int(value)
-    except (TypeError, ValueError):
-        return False, None, "张数要填整数"
-    if quota < 0:
-        return False, None, "张数不能是负数"
-    if quota > 100000:
-        return False, None, "张数上限太大"
-    return True, quota, ""
-
-
-@routes.get("/workbench/api/tokens")
-async def api_tokens(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    return web.json_response({
-        "ok": True,
-        "tokens": _list_tokens(),
-        "link": _current_public_link(),
-    })
-
-
-@routes.post("/workbench/api/tokens")
-async def api_token_create(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    link = _current_public_link()
-    if not link:
-        return _json_error("先开启「公网试用」：令牌要绑定到当前这条公网链接")
-    try:
-        data = await request.json()
-    except (ValueError, aiohttp.ContentTypeError):
-        return _json_error("请求体不是合法 JSON")
-    if not isinstance(data, dict):
-        return _json_error("请求体必须是对象")
-
-    ok, expires_at, error = _parse_expiry(data.get("expires_at")) if "expires_at" in data else _parse_days(data.get("days"))
-    if not ok:
-        return _json_error(error)
-    ok, quota, error = _parse_quota(data.get("images"))
-    if not ok:
-        return _json_error(error)
-
-    token_id, error = _create_token(
-        str(data.get("token") or ""), str(data.get("label") or ""), link, expires_at, quota
-    )
-    if error:
-        return _json_error(error)
-    return web.json_response({"ok": True, "id": token_id, "link": link, "tokens": _list_tokens()})
-
-
-@routes.patch("/workbench/api/tokens/{tid}")
-async def api_token_update(request: web.Request) -> web.Response:
-    """改令牌额度（有效期 / 张数上限），不动绑定关系。"""
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    token_id = request.match_info["tid"]
-    row = _token_row(token_id)
-    if row is None:
-        return _json_error("令牌不存在", 404)
-    try:
-        data = await request.json()
-    except (ValueError, aiohttp.ContentTypeError):
-        return _json_error("请求体不是合法 JSON")
-    if not isinstance(data, dict):
-        return _json_error("请求体必须是对象")
-
-    expires_at = row["expires_at"]
-    quota = row["quota"]
-    if "expires_at" in data:
-        ok, expires_at, error = _parse_expiry(data.get("expires_at"))
-        if not ok:
-            return _json_error(error)
-    elif "days" in data:
-        ok, expires_at, error = _parse_days(data.get("days"))
-        if not ok:
-            return _json_error(error)
-    if "images" in data:
-        ok, quota, error = _parse_quota(data.get("images"))
-        if not ok:
-            return _json_error(error)
-
-    _update_token_limits(token_id, expires_at, quota)
-    return web.json_response({"ok": True, "tokens": _list_tokens()})
-
-
-@routes.post("/workbench/api/tokens/{tid}/clear-usage")
-async def api_token_clear_usage(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    if not _clear_token_usage(request.match_info["tid"]):
-        return _json_error("令牌不存在", 404)
-    return web.json_response({"ok": True, "tokens": _list_tokens()})
-
-
-@routes.post("/workbench/api/tokens/{tid}/reset")
-async def api_token_reset(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    if not _reset_token(request.match_info["tid"]):
-        return _json_error("令牌不存在", 404)
-    return web.json_response({"ok": True, "tokens": _list_tokens()})
-
-
-@routes.delete("/workbench/api/tokens/{tid}")
-async def api_token_delete(request: web.Request) -> web.Response:
-    """删令牌 = 这个人失去访问权：绑定的设备 + 当初邀请进来但被「重置」解绑的设备一起撤销。"""
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    token_id = request.match_info["tid"]
-    row = _token_row(token_id)
-    if row is None:
-        return _json_error("令牌不存在", 404)
-
-    with closing(_connect()) as conn:
-        targets = [
-            item["id"]
-            for item in conn.execute(
-                "SELECT id FROM devices WHERE id=? OR invite_token=?",
-                (row["device_id"] or "", token_id),
-            )
-        ]
-    revoked: list[str] = []
-    for device_id in targets:
-        device = _device_row(device_id)
-        if device is not None:
-            revoked.append((device["name"] or device_id)[:60])
-        _delete_device(device_id)
-    _delete_token(token_id)
-    LOGGER.info(
-        "workbench: token deleted, revoked %s device(s): %s",
-        len(revoked),
-        ", ".join(revoked) or "-",
-    )
-    return web.json_response({"ok": True, "revoked": "、".join(revoked), "tokens": _list_tokens()})
-
-
-@routes.post("/workbench/api/pair/reapply")
-async def api_pair_reapply(request: web.Request) -> web.Response:
-    """被拒绝过的设备重新排队：rejected -> pending，管理员会在「设备授权」里再看到它。
-
-    注意：只对「被拒绝」生效；试用到期 / 张数用完 / 已被删除的设备不会因为点一下就恢复。
-    """
-    if not _pairing_enabled():
-        return web.json_response({"ok": True, "approved": True, "pairing": False})
-    device_id = _device_key(request)
-    row = _device_row(device_id) if device_id else None
-    if row is None:
-        return web.json_response({
-            "ok": True,
-            "approved": False,
-            "pairing": True,
-            "reapply": True,
-            "blocked_title": "需要重新配对",
-            "blocked": "这台设备的记录不在了，请刷新页面重新配对",
-        })
-    reason = _device_limit_reason(device_id)
-    if reason:
-        return web.json_response({
-            "ok": True,
-            "approved": False,
-            "pairing": True,
-            "blocked": reason,
-            "blocked_title": "试用已结束",
-        })
-    was = row["status"]
-    if was == "rejected":
-        with closing(_connect()) as conn:
-            conn.execute(
-                "UPDATE devices SET status='pending', last_seen=?, last_addr=? WHERE id=?",
-                (time.time(), _request_addr(request), device_id),
-            )
-            conn.commit()
-        LOGGER.info("workbench: device %s re-applied after rejection", device_id)
-    return web.json_response({
-        "ok": True,
-        "approved": was == "approved",
-        "pairing": True,
-        "device": device_id,
-        "name": row["name"],
-        "status": "pending" if was == "rejected" else was,
-        "reapplied": was == "rejected",
-    })
-
-
-@routes.get("/workbench/api/devices")
-async def api_devices(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    return web.json_response({"ok": True, "devices": _list_devices()})
-
-
-@routes.patch("/workbench/api/devices/{did}")
-async def api_device_access(request: web.Request) -> web.Response:
-    """改单台设备能看到什么：管理员开关、可见工作流清单（null = 全部）。"""
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    device_id = request.match_info["did"]
-    try:
-        data = await request.json()
-    except json.JSONDecodeError:
-        return _json_error("请求体不是合法 JSON")
-    if not isinstance(data, dict):
-        return _json_error("请求体必须是对象")
-    if _device_row(device_id) is None:
-        return _json_error("设备不存在", 404)
-
-    if "admin" in data:
-        _set_device_admin(device_id, bool(data.get("admin")))
-    if "templates" in data:
-        templates = data.get("templates")
-        if templates is not None and not isinstance(templates, list):
-            return _json_error("templates 必须是数组或 null")
-        _set_device_templates(device_id, None if templates is None else [str(item) for item in templates])
-
-    device = next((item for item in _list_devices() if item["id"] == device_id), None)
-    return web.json_response({"ok": True, "device": device})
-
-
-@routes.post("/workbench/api/devices/{did}/{action}")
-async def api_device_action(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    device_id = request.match_info["did"]
-    action = request.match_info["action"]
-    if action == "approve":
-        if not _set_device_status(device_id, "approved"):
-            return _json_error("设备不存在", 404)
-        LOGGER.info("workbench: approved device %s", device_id)
-        return web.json_response({"ok": True})
-    if action == "reject":
-        if not _set_device_status(device_id, "rejected"):
-            return _json_error("设备不存在", 404)
-        _unbind_tokens_for_device(device_id)
-        return web.json_response({"ok": True})
-    return _json_error("未知操作", 400)
-
-
-@routes.delete("/workbench/api/devices/{did}")
-async def api_device_delete(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
-    if not _delete_device(request.match_info["did"]):
-        return _json_error("设备不存在", 404)
-    return web.json_response({"ok": True})
 
 
 @routes.get("/workbench/api/prompts")
@@ -3917,7 +3202,6 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         request_owner,
         request_kind,
         shared,
-        dedupe_owner=None if access["admin"] else request_owner,
         category_fragments=category_fragments if request_kind == "positive" and category_fragments else None,
     )
     pid = str(result.get("id") or "")
@@ -3959,29 +3243,11 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         if not text:
             return _json_error("提示词不能为空")
         fields["text"] = text[:8000]
-    # 修改正文/类型前先查重：任一新片段与当前可见范围内的其他提示词重复就拒绝
     if "text" in fields or "kind" in fields:
         new_kind = _prompt_kind(data.get("kind")) if "kind" in data else _prompt_kind(row["kind"])
         new_text = fields.get("text", str(row["text"] or ""))
-        dedupe_owner = None if access["admin"] else _request_owner(request)
-        with closing(_connect()) as conn:
-            existing = _prompt_dedupe_map(conn, dedupe_owner, new_kind, exclude_id=pid)
-        fragments = (
-            _split_positive_prompt(new_text)
-            if new_kind == "positive"
-            else [("", new_text)]
-        )
-        if new_kind == "positive" and not fragments:
+        if new_kind == "positive" and not _split_positive_prompt(new_text):
             return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
-        for _, fragment in fragments:
-            key = _prompt_dedupe_key(fragment)
-            if key and key in existing:
-                return web.json_response({
-                    "ok": False,
-                    "error": "提示词已存在（重复）",
-                    "code": "duplicate",
-                    "existing_id": existing[key],
-                }, status=409)
     if "label" in data:
         fields["label"] = (str(data.get("label") or "").strip())[:60] or None
     if "kind" in data:
@@ -3991,11 +3257,20 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         if shared and not access["admin"]:
             return _json_error("只有管理员能共享提示词", 403)
         fields["shared"] = 1 if shared else 0
-    updated = _update_prompt(pid, fields)
+    try:
+        updated = _update_prompt(pid, fields)
+    except PromptDuplicateError as exc:
+        return web.json_response({
+            "ok": False,
+            "error": "提示词已存在（重复）",
+            "code": "duplicate",
+            "existing_id": exc.existing_id,
+        }, status=409)
     if updated is None:
+        if "text" in fields or "kind" in fields:
+            return _json_error("正向提示词没有可归类的分类片段（提示词库已不含「其他」分类）")
         return _json_error("提示词不存在", 404)
     return web.json_response({"ok": True, "prompt": updated})
-
 
 @routes.delete("/workbench/api/prompts/{pid}")
 async def api_prompt_delete(request: web.Request) -> web.Response:
@@ -4049,39 +3324,74 @@ async def api_prompt_bulk(request: web.Request) -> web.Response:
     updated = 0
     skipped = 0
     with closing(_connect()) as conn:
-        for pid in ids:
-            row = conn.execute("SELECT id, owner FROM prompts WHERE id=?", (pid,)).fetchone()
-            if row is None:
-                skipped += 1
-                continue
-            if owner is not None:
-                raw_owner = row["owner"]
-                if raw_owner is None or str(raw_owner) == "" or str(raw_owner) != owner:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for pid in ids:
+                row = conn.execute(
+                    "SELECT id, owner, kind, text, shared, dedupe_key FROM prompts WHERE id=?",
+                    (pid,),
+                ).fetchone()
+                if row is None:
                     skipped += 1
                     continue
-            if action == "delete":
-                cur = conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
-            elif action == "share":
-                cur = conn.execute("UPDATE prompts SET shared=1, updated_at=? WHERE id=?", (now, pid))
-            elif action == "unshare":
-                cur = conn.execute("UPDATE prompts SET shared=0, updated_at=? WHERE id=?", (now, pid))
-            elif action == "disable":
-                cur = conn.execute("UPDATE prompts SET disabled=1, updated_at=? WHERE id=?", (now, pid))
+                if owner is not None:
+                    raw_owner = row["owner"]
+                    if raw_owner is None or str(raw_owner) == "" or str(raw_owner) != owner:
+                        skipped += 1
+                        continue
+                key = row["dedupe_key"] or _prompt_dedupe_key(row["text"]) or None
+                if action == "share":
+                    if key:
+                        conflict = conn.execute(
+                            "SELECT 1 FROM prompts WHERE shared=1 AND kind=? AND dedupe_key=? AND id<>?",
+                            (row["kind"], key, pid),
+                        ).fetchone()
+                        if conflict is not None:
+                            skipped += 1
+                            continue
+                    cur = conn.execute(
+                        "UPDATE prompts SET shared=1, dedupe_key=?, dedupe_scope='shared', updated_at=?"
+                        " WHERE id=?",
+                        (key, now, pid),
+                    )
+                elif action == "unshare":
+                    scope = _prompt_dedupe_scope(row["owner"], False)
+                    if key:
+                        conflict = conn.execute(
+                            "SELECT 1 FROM prompts WHERE shared=0 AND kind=? AND dedupe_key=?"
+                            " AND dedupe_scope=? AND id<>?",
+                            (row["kind"], key, scope, pid),
+                        ).fetchone()
+                        if conflict is not None:
+                            skipped += 1
+                            continue
+                    cur = conn.execute(
+                        "UPDATE prompts SET shared=0, dedupe_key=?, dedupe_scope=?, updated_at=? WHERE id=?",
+                        (key, scope, now, pid),
+                    )
+                elif action == "delete":
+                    cur = conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+                elif action == "disable":
+                    cur = conn.execute("UPDATE prompts SET disabled=1, updated_at=? WHERE id=?", (now, pid))
+                else:
+                    cur = conn.execute("UPDATE prompts SET disabled=0, updated_at=? WHERE id=?", (now, pid))
+                if cur.rowcount > 0:
+                    updated += 1
+                else:
+                    skipped += 1
+            if updated:
+                conn.commit()
             else:
-                cur = conn.execute("UPDATE prompts SET disabled=0, updated_at=? WHERE id=?", (now, pid))
-            if cur.rowcount > 0:
-                updated += 1
-            else:
-                skipped += 1
-        if updated:
-            conn.commit()
+                conn.rollback()
+        except Exception:
+            conn.rollback()
+            raise
     return web.json_response({
         "ok": True,
         "action": action,
         "updated": updated,
         "skipped": skipped,
     })
-
 
 # --------------------------------------------------------------------------
 # 小黑盒帖子提示词导入
@@ -4103,8 +3413,7 @@ def _xhh_service() -> XhhService:
 
 def _xhh_owner(request: web.Request) -> str | None:
     """小黑盒浏览器配置归属：必须有有效账号或显式开启且已批准的旧设备身份。"""
-    session_cookie = request.cookies.get(SESSION_COOKIE, "")
-    account = _session_account(session_cookie)
+    account = _request_account(request)
     if account is not None:
         # 本机直连管理员继续使用旧的 local 档案，避免升级后丢失已登录的小黑盒状态
         if account["role"] == "admin" and _is_local_direct(request):
@@ -4113,13 +3422,7 @@ def _xhh_owner(request: web.Request) -> str | None:
         if install_owner is not None:
             return install_owner
         # 旧版 App 没带安装身份（或凭据异常）：只按当前会话临时隔离，绝不落到账号共享档案
-        return session_owner_key(account["id"], session_cookie)
-    if session_cookie:
-        return None
-    if _compat_devices_enabled():
-        device = _device_key(request)
-        if device and _device_approved(device) and not _device_limit_reason(device):
-            return device
+        return session_owner_key(account["id"], request.cookies.get(SESSION_COOKIE, ""))
     return None
 
 
@@ -4148,15 +3451,15 @@ async def api_xhh_status(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/xhh/extract")
 async def api_xhh_extract(request: web.Request) -> web.Response:
-    owner = _xhh_owner(request)
-    if owner is None:
-        return _json_error("请先登录工作台", 401)
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体必须是对象")
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
     raw = data.get("input") or data.get("url") or data.get("text") or ""
     try:
         result = await _xhh_run("extract", owner, str(raw))
@@ -4185,9 +3488,6 @@ async def api_xhh_feed(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/xhh/login/qr")
 async def api_xhh_qr_start(request: web.Request) -> web.Response:
-    owner = _xhh_owner(request)
-    if owner is None:
-        return _json_error("请先登录工作台", 401)
     force = False
     if request.can_read_body:
         try:
@@ -4196,6 +3496,9 @@ async def api_xhh_qr_start(request: web.Request) -> web.Response:
                 force = bool(_as_flag(data.get("force", False)))
         except Exception:  # noqa: BLE001 - 无请求体/非 JSON 时按普通登录处理
             force = False
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
     try:
         result = await _xhh_run("qr_start", owner, force)
     except XhhError as exc:
@@ -4217,15 +3520,15 @@ async def api_xhh_qr_poll(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/xhh/login/send_code")
 async def api_xhh_send_code(request: web.Request) -> web.Response:
-    owner = _xhh_owner(request)
-    if owner is None:
-        return _json_error("请先登录工作台", 401)
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体必须是对象")
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
     try:
         result = await _xhh_run(
             "send_code", owner, str(data.get("phone") or ""), bool(_as_flag(data.get("force", False)))
@@ -4237,15 +3540,15 @@ async def api_xhh_send_code(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/xhh/login/code")
 async def api_xhh_verify_code(request: web.Request) -> web.Response:
-    owner = _xhh_owner(request)
-    if owner is None:
-        return _json_error("请先登录工作台", 401)
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体必须是对象")
+    owner = _xhh_owner(request)
+    if owner is None:
+        return _json_error("请先登录工作台", 401)
     try:
         result = await _xhh_run(
             "verify_code",
@@ -4268,6 +3571,8 @@ async def api_login(request: web.Request) -> web.Response:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
     source = _auth_source(request)
@@ -4294,7 +3599,6 @@ async def api_login(request: web.Request) -> web.Response:
         if initial_password:
             _retire_initial_password_file()
             LOGGER.warning("workbench: 管理员初始密码已使用并作废，请立即设置新密码 user=%s", row["username"])
-        _link_device_to_account(request, row["id"])
     response = web.json_response({
         "ok": True,
         "account": _account_public(row),
@@ -4342,7 +3646,7 @@ _ACCOUNT_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-\u4e00-\u9fa5]{2,32}$")
 
 
 def _account_payload(row: sqlite3.Row) -> dict:
-    templates = _parse_device_templates(row["templates"])
+    templates = _parse_account_templates(row["templates"])
     return {
         "id": row["id"],
         "username": row["username"],
@@ -4380,13 +3684,15 @@ async def api_accounts(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/accounts")
 async def api_account_create(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
     username = str(data.get("username") or "").strip()
     password = str(data.get("password") or "")
     role = "admin" if str(data.get("role") or "") == "admin" else "user"
@@ -4394,41 +3700,51 @@ async def api_account_create(request: web.Request) -> web.Response:
         return _json_error("用户名 2~32 位，只能用中英文、数字、下划线、点和横线")
     if len(password) < 4:
         return _json_error("密码至少 4 位")
+    raw_templates = data.get("templates")
+    if role != "admin" and raw_templates is not None and not isinstance(raw_templates, list):
+        return _json_error("templates 必须是数组或 null")
     if _find_account(username) is not None:
         return _json_error("这个用户名已经有了")
-    templates = None if role == "admin" else _parse_device_templates(json.dumps(data.get("templates") or []))
+    templates = None if role == "admin" else _parse_account_templates(
+        json.dumps(raw_templates or [])
+    )
     account_id = uuid.uuid4().hex[:12]
-    with closing(_connect()) as conn:
-        conn.execute(
-            "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled)"
-            " VALUES(?,?,?,?,?,?,0)",
-            (
-                account_id,
-                username,
-                _hash_password(password),
-                role,
-                None if templates is None else json.dumps(sorted(templates)),
-                time.time(),
-            ),
-        )
-        conn.commit()
+    try:
+        with closing(_connect()) as conn:
+            conn.execute(
+                "INSERT INTO accounts(id, username, password_hash, role, templates, created_at, disabled)"
+                " VALUES(?,?,?,?,?,?,0)",
+                (
+                    account_id,
+                    username,
+                    _hash_password(password),
+                    role,
+                    None if templates is None else json.dumps(sorted(templates)),
+                    time.time(),
+                ),
+            )
+            conn.commit()
+    except sqlite3.IntegrityError:
+        return _json_error("这个用户名已经有了")
     LOGGER.info("workbench: 新建账户 %s (%s)", username, role)
     return web.json_response({"ok": True, "account": _account_payload(_account_row_by_id(account_id))})
 
 
 @routes.patch("/workbench/api/accounts/{aid}")
 async def api_account_update(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     account_id = request.match_info["aid"]
-    row = _account_row_by_id(account_id)
-    if row is None:
-        return _json_error("账户不存在", 404)
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    row = _account_row_by_id(account_id)
+    if row is None:
+        return _json_error("账户不存在", 404)
 
     updates: list[str] = []
     params: list = []
@@ -4444,6 +3760,7 @@ async def api_account_update(request: web.Request) -> web.Response:
         updates.append("password_hash=?")
         params.append(_hash_password(password))
         updates.append("password_is_initial=0")
+        updates.append("password_reset_required=0")
         password_changed = True
     new_role = str(row["role"])
     if "role" in data:
@@ -4471,7 +3788,7 @@ async def api_account_update(request: web.Request) -> web.Response:
         params.append(templates_raw)
         templates_changed = True
     if "disabled" in data:
-        disabled = bool(data.get("disabled"))
+        disabled = _as_flag(data.get("disabled"))
         if disabled and row["role"] == "admin" and _admin_accounts(exclude=account_id) == 0:
             return _json_error("至少要留一个管理员账户")
         updates.append("disabled=?")
@@ -4480,7 +3797,6 @@ async def api_account_update(request: web.Request) -> web.Response:
     if not updates:
         return _json_error("没有要改的字段")
     params.append(account_id)
-    revoked_devices: list[str] = []
     old_sessions: list[tuple[str, str]] = []
     old_installs: list[str] = []
     with closing(_connect()) as conn:
@@ -4500,10 +3816,6 @@ async def api_account_update(request: web.Request) -> web.Response:
             ]
             conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
             conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (account_id,))
-        if password_changed or disabled_changed or role_changed:
-            revoked_devices = _revoke_account_devices(conn, account_id)
-        if templates_changed:
-            _sync_account_devices_templates(conn, account_id, templates_raw)
         conn.commit()
     if password_changed or disabled_changed or role_changed:
         _cancel_runs_for_owner(f"acct:{account_id}")
@@ -4512,9 +3824,6 @@ async def api_account_update(request: web.Request) -> web.Response:
             _forget_xhh_owner(install_owner_key(account_id, install_id))
         for aid, token in old_sessions:
             _forget_xhh_owner(session_owner_key(aid, token))
-        for device_id in revoked_devices:
-            _cancel_runs_for_owner(device_id)
-            _forget_xhh_owner(device_id)
         _retire_initial_password_file()
     return web.json_response({"ok": True, "account": _account_payload(_account_row_by_id(account_id))})
 
@@ -4547,7 +3856,6 @@ async def api_account_delete(request: web.Request) -> web.Response:
         ]
         conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
         conn.execute("DELETE FROM xhh_installations WHERE account_id=?", (account_id,))
-        revoked_devices = _revoke_account_devices(conn, account_id)
         conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
         conn.commit()
     _cancel_runs_for_owner(f"acct:{account_id}")
@@ -4556,9 +3864,6 @@ async def api_account_delete(request: web.Request) -> web.Response:
         _forget_xhh_owner(install_owner_key(account_id, install_id))
     for aid, token in old_sessions:
         _forget_xhh_owner(session_owner_key(aid, token))
-    for device_id in revoked_devices:
-        _cancel_runs_for_owner(device_id)
-        _forget_xhh_owner(device_id)
     _retire_initial_password_file()
     LOGGER.info("workbench: 删除账户 %s", row["username"])
     return web.json_response({"ok": True})
@@ -4646,30 +3951,76 @@ async def api_sessions_logout_all(request: web.Request) -> web.Response:
 @routes.get("/workbench/api/me")
 async def api_me(request: web.Request) -> web.Response:
     """手机端用来显示额度/到期提醒：只回自己的情况。"""
-    cookie = request.cookies.get(SESSION_COOKIE, "")
-    if cookie and _session_account(cookie) is None:
-        # 带着过期/被清的会话：明确告诉客户端该重新登录了
-        return _json_error("会话已失效，请重新登录", 401)
     access = _request_access(request)
-    limit = None
-    if not access["admin"]:
-        token_row = _token_for_device(_request_owner(request))
-        if token_row is not None:
-            info = _token_limits(token_row)
-            limit = {
-                "remaining": info["remaining"],
-                "quota": info["quota"],
-                "used": info["used"],
-                "expires_at": info["expires_at"],
-                "expired": info["expired"],
-                "exhausted": info["exhausted"],
-            }
+    account_row = _request_account(request) if access.get("account") is not None else None
     return web.json_response({
         "ok": True,
         "admin": access["admin"],
         "account": access.get("account"),
-        "limit": limit,
+        "limit": None,
+        "password_change_required": bool(account_row and account_row["password_reset_required"]),
     })
+
+
+@routes.post("/workbench/api/me/password")
+async def api_me_password(request: web.Request) -> web.Response:
+    """当前会话修改自己的密码；初始密码登录后的强制改密不需要旧密码。"""
+    account = _request_account(request)
+    if account is None:
+        return _json_error("请先登录", 401)
+    try:
+        data = await request.json()
+    except (ValueError, aiohttp.ContentTypeError):
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    password = str(data.get("password") or "")
+    if len(password) < 4:
+        return _json_error("密码至少 4 位")
+    # 读完请求体后再确认会话仍然有效：防止请求体传输期间被踢下线/改密后仍用旧会话改密。
+    live_account = _session_account(request.cookies.get(SESSION_COOKIE, ""), request)
+    if live_account is None or str(live_account["id"]) != str(account["id"]):
+        return _json_error("会话已失效，请重新登录", 401)
+    row = _account_row_by_id(account["id"])
+    if row is None or row["disabled"]:
+        return _json_error("账号不可用", 401)
+    reset_required = bool(row["password_reset_required"])
+    current_password = str(data.get("current_password") or "")
+    if not reset_required:
+        if not current_password or not _verify_password(current_password, row["password_hash"]):
+            return _json_error("当前密码不对", 403)
+    token = request.cookies.get(SESSION_COOKIE, "")
+    old_sessions: list[tuple[str, str]] = []
+    with closing(_connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE accounts SET password_hash=?, password_reset_required=0,"
+                " password_is_initial=0 WHERE id=?",
+                (_hash_password(password), row["id"]),
+            )
+            if token:
+                old_sessions = [
+                    (str(item["account_id"]), str(item["token"]))
+                    for item in conn.execute(
+                        "SELECT account_id, token FROM sessions WHERE account_id=? AND token<>?",
+                        (row["id"], token),
+                    ).fetchall()
+                ]
+                conn.execute(
+                    "DELETE FROM sessions WHERE account_id=? AND token<>?",
+                    (row["id"], token),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    for account_id, old_token in old_sessions:
+        _forget_xhh_owner(session_owner_key(account_id, old_token))
+    if reset_required:
+        _retire_initial_password_file()
+    LOGGER.info("workbench: 账号 %s 已自行修改密码", row["username"])
+    return web.json_response({"ok": True})
 
 
 @routes.get("/workbench/api/templates")
@@ -4678,23 +4029,13 @@ async def api_templates(request: web.Request) -> web.Response:
     templates = _list_templates()
     if access["templates"] is not None:
         templates = [item for item in templates if item["id"] in access["templates"]]
-    limit = None
-    if not access["admin"]:
-        token_row = _token_for_device(_request_owner(request))
-        if token_row is not None:
-            info = _token_limits(token_row)
-            limit = {
-                "remaining": info["remaining"],
-                "expires_at": info["expires_at"],
-                "expired": info["expired"],
-            }
     return web.json_response({
         "ok": True,
         "server_id": _server_id(),
         "templates": templates,
         "admin": access["admin"],
         "restricted": access["templates"] is not None,
-        "limit": limit,
+        "limit": None,
     })
 
 
@@ -4777,6 +4118,12 @@ async def api_template(request: web.Request) -> web.Response:
 @routes.post("/workbench/api/templates/{tid}/values")
 async def api_template_save_values(request: web.Request) -> web.Response:
     """把手机端当前表单值写回模板，作为下次打开的默认值（只有管理员能改）。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
     blocked = _require_admin(request)
     if blocked is not None:
         return blocked
@@ -4785,10 +4132,6 @@ async def api_template_save_values(request: web.Request) -> web.Response:
         return _json_error("模板不存在", 404)
     if not _template_allowed(_request_access(request), row["id"]):
         return _json_error("没有使用这个模板的权限", 403)
-    try:
-        data = await request.json()
-    except json.JSONDecodeError:
-        return _json_error("请求体不是合法 JSON")
 
     values = data.get("values")
     if not isinstance(values, dict):
@@ -4863,9 +4206,18 @@ def _blank_all_template_prompts() -> None:
     with closing(_connect()) as conn:
         rows = conn.execute("SELECT id, prompt_json, manifest_json FROM templates").fetchall()
         for row in rows:
-            prompt = json.loads(row["prompt_json"])
-            manifest = json.loads(row["manifest_json"])
-            params = manifest.get("params") or []
+            try:
+                prompt = json.loads(row["prompt_json"])
+                manifest = json.loads(row["manifest_json"])
+                if not isinstance(prompt, dict) or not isinstance(manifest, dict):
+                    continue
+                raw_params = manifest.get("params") or []
+                if not isinstance(raw_params, list):
+                    continue
+                params = [spec for spec in raw_params if isinstance(spec, dict)]
+            except (TypeError, ValueError):
+                LOGGER.warning("workbench: skip blanking malformed template %s", row["id"])
+                continue
             if not _blank_text_params(prompt, params):
                 continue
             total += 1
@@ -4891,16 +4243,18 @@ def _auto_sync_enabled() -> bool:
 @routes.post("/workbench/api/templates/{tid}/sync")
 async def api_template_sync(request: web.Request) -> web.Response:
     """画布改动后自动刷新模板：保留原参数清单，只同步新的节点值。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
     blocked = _require_admin(request)
     if blocked is not None:
         return blocked
     row = _get_template(request.match_info["tid"])
     if row is None:
         return _json_error("模板不存在", 404)
-    try:
-        data = await request.json()
-    except json.JSONDecodeError:
-        return _json_error("请求体不是合法 JSON")
 
     prompt = data.get("prompt")
     if not isinstance(prompt, dict) or not prompt:
@@ -4962,13 +4316,15 @@ async def api_template_sync(request: web.Request) -> web.Response:
 
 @routes.patch("/workbench/api/templates/{tid}")
 async def api_template_rename(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
     name = str(data.get("name") or "").strip()[:80]
     if not name:
         return _json_error("模板名不能为空")
@@ -5033,13 +4389,15 @@ def _sanitize_manifest(manifest: Any) -> dict:
 
 @routes.post("/workbench/api/publish")
 async def api_publish(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
 
     name = str(data.get("name") or "未命名模板").strip()[:80] or "未命名模板"
     prompt = data.get("prompt")
@@ -5108,6 +4466,8 @@ async def api_generate(request: web.Request) -> web.Response:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
 
     row = _get_template(str(data.get("template_id") or ""))
     if row is None:
@@ -5119,7 +4479,19 @@ async def api_generate(request: web.Request) -> web.Response:
     values = data.get("params") or {}
     if not isinstance(values, dict):
         return _json_error("params 必须是对象")
-    specs = json.loads(row["manifest_json"]).get("params") or []
+    try:
+        template_prompt = json.loads(row["prompt_json"])
+        template_manifest = json.loads(row["manifest_json"] or "{}")
+    except (TypeError, ValueError):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    if (
+        not isinstance(template_prompt, dict)
+        or not template_prompt
+        or not isinstance(template_manifest, dict)
+        or not isinstance(template_manifest.get("params", []), list)
+    ):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    specs = [spec for spec in (template_manifest.get("params") or []) if isinstance(spec, dict)]
     if not access["admin"]:
         values = _guest_values(specs, values)
     # 参考图参数必须是服务端已知归属的 input 文件名，拒绝路径和别人的文件
@@ -5142,84 +4514,142 @@ async def api_generate(request: web.Request) -> web.Response:
     except (TypeError, ValueError):
         batch = 1
 
+    raw_random_seeds = data.get("random_seeds")
+    random_seed_keys: set[str] | None = None
+    if isinstance(raw_random_seeds, list):
+        random_seed_keys = {
+            str(item or "").strip()
+            for item in raw_random_seeds
+            if str(item or "").strip()
+        }
+
     # 扩写模型可能还占着显存：提交生成前先释放，避免和 ComfyUI 争 8G 显存
     await _ollama_unload()
 
-    # 公网试用设备按令牌算额度：有效期 + 张数上限（单个写事务内原子校验并扣减）
     owner = _request_owner(request)
-    token_row = _token_for_device(owner)
-    if token_row is not None:
-        ok, error = _consume_token_quota(token_row["id"], batch)
-        if not ok:
-            return _json_error(error, 403)
     run_id = _create_run(
         row["id"], row["name"], values, batch, owner,
         addr=_request_addr(request),
-        token_id=(token_row["id"] if token_row is not None else None),
     )
-    task = asyncio.create_task(
-        _run_batch(run_id, dict(row), values, batch, bool(data.get("vary_seed")), owner)
-    )
+    _ACTIVE_RUNS.add(run_id)
+    try:
+        task = asyncio.create_task(
+            _run_batch(
+                run_id,
+                dict(row),
+                values,
+                batch,
+                bool(data.get("vary_seed")),
+                owner,
+                random_seed_keys=random_seed_keys,
+            )
+        )
+    except Exception:
+        _ACTIVE_RUNS.discard(run_id)
+        _CANCEL_RUNS.discard(run_id)
+        raise
     _TASKS.add(task)
-    task.add_done_callback(_TASKS.discard)
+
+    def _finished_task(done_task: asyncio.Task) -> None:
+        _TASKS.discard(done_task)
+        _ACTIVE_RUNS.discard(run_id)
+
+    task.add_done_callback(_finished_task)
     return web.json_response({"ok": True, "run_id": run_id, "batch": batch})
 
 
+def _backup_timestamp(value: Any, default: float) -> float:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(number) or number < 0 or number > 4102444800:
+        return default
+    return number
+
+
 def _export_payload() -> dict:
+    """导出完整备份：模板 + 提示词全部字段（含 disabled/owner/分类）+ 收藏。
+
+    不导出任何登录凭据、访问令牌或设备身份；旧版本备份里的相关字段恢复时直接忽略。
+    """
     with closing(_connect()) as conn:
-        rows = conn.execute("SELECT * FROM templates ORDER BY created_at").fetchall()
+        template_rows = conn.execute("SELECT * FROM templates ORDER BY created_at").fetchall()
+        prompt_rows = conn.execute(
+            "SELECT id, text, label, kind, template, owner, shared, disabled, created_at,"
+            " updated_at, category, parent_id FROM prompts ORDER BY created_at ASC, id ASC"
+        ).fetchall()
+        favorite_rows = conn.execute(
+            "SELECT key, owner, created_at FROM favorites ORDER BY created_at ASC, key ASC"
+        ).fetchall()
     templates = []
-    for row in rows:
+    for row in template_rows:
+        try:
+            prompt = json.loads(row["prompt_json"])
+            manifest = json.loads(row["manifest_json"])
+            if not isinstance(prompt, dict) or not prompt or not isinstance(manifest, dict):
+                raise ValueError("template json is not an object")
+        except (TypeError, ValueError):
+            LOGGER.warning("workbench: skip malformed template %s while exporting backup", row["id"])
+            continue
         templates.append({
             "id": row["id"],
             "name": row["name"],
             "source": row["source"],
-            "prompt": json.loads(row["prompt_json"]),
-            "manifest": json.loads(row["manifest_json"]),
+            "prompt": prompt,
+            "manifest": manifest,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         })
-    payload = {
-        "version": 2,
+    prompts = []
+    for row in prompt_rows:
+        prompts.append({
+            "id": row["id"],
+            "text": row["text"],
+            "label": row["label"],
+            "kind": _prompt_kind(row["kind"]),
+            "template": row["template"],
+            "owner": row["owner"] if row["owner"] is not None else None,
+            "shared": bool(row["shared"]),
+            "disabled": bool(row["disabled"]),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"] or row["created_at"],
+            "category": str(row["category"] or ""),
+            "parent_id": str(row["parent_id"] or ""),
+        })
+    favorites = [
+        {"key": str(row["key"] or ""), "owner": row["owner"] if row["owner"] is not None else "", "created_at": row["created_at"]}
+        for row in favorite_rows
+        if str(row["key"] or "").strip()
+    ]
+    return {
+        "version": 3,
         "exported_at": time.time(),
         "templates": templates,
-        "prompts": _list_prompts(),
-        # 下面三块只做归档参考：恢复时不会自动写回（设备 id / 令牌绑定和本机环境强相关）
-        "devices": [
-            {
-                "id": row["id"],
-                "name": row["name"],
-                "status": row["status"],
-                "is_admin": bool(row["is_admin"]),
-                "templates": row["templates"],
-                "last_addr": row["last_addr"],
-                "created_at": row["created_at"],
-            }
-            for row in _query("SELECT id,name,status,is_admin,templates,last_addr,created_at FROM devices")
-        ],
-        "tokens": [
-            {
-                "token": row["token"],
-                "label": row["label"],
-                "link": row["link"],
-                "expires_at": row["expires_at"],
-                "quota": row["quota"],
-                "used": row["used"],
-            }
-            for row in _query("SELECT token,label,link,expires_at,quota,used FROM access_tokens")
-        ],
-        "favorites": [row["key"] for row in _query("SELECT key FROM favorites")],
+        "prompts": prompts,
+        "favorites": favorites,
     }
-    return payload
 
 
 def _pre_restore_backup() -> str:
     """导入前把当前模板 + 提示词存一份，恢复错了还能退回来。"""
+    payload = _export_payload()
     target_dir = os.path.join(_DATA_DIR, "backups")
     os.makedirs(target_dir, exist_ok=True)
     path = os.path.join(target_dir, "pre-restore-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
-    with open(path, "w", encoding="utf-8") as handle:
-        json.dump(_export_payload(), handle, ensure_ascii=False, indent=2)
+    tmp = path + "." + uuid.uuid4().hex[:6] + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except Exception:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
     stale = sorted(
         (name for name in os.listdir(target_dir) if name.startswith("pre-restore-")),
         reverse=True,
@@ -5248,94 +4678,155 @@ async def api_backup(request: web.Request) -> web.Response:
 
 @routes.post("/workbench/api/backup")
 async def api_backup_restore(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("备份格式不对")
+    raw_version = data.get("version")
+    if raw_version in (None, ""):
+        payload_version = 2
+    else:
+        try:
+            payload_version = int(raw_version)
+        except (TypeError, ValueError):
+            return _json_error("备份版本号不合法")
+    for field in ("templates", "prompts", "favorites"):
+        value = data.get(field)
+        if value is not None and not isinstance(value, list):
+            return _json_error(f"备份字段 {field} 必须是数组")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
 
     try:
         pre_restore = _pre_restore_backup()
-    except OSError as exc:
+    except (OSError, ValueError, sqlite3.Error) as exc:
         return _json_error(f"导入前的自动备份失败：{exc}", 500)
 
     restored = 0
     skipped = 0
     now = time.time()
+    legacy_shared_default = payload_version < 3
     with closing(_connect()) as conn:
-        for template in data.get("templates") or []:
-            if not isinstance(template, dict):
-                skipped += 1
-                continue
-            name = str(template.get("name") or "").strip()[:80]
-            prompt = template.get("prompt")
-            if not name or not isinstance(prompt, dict) or not prompt:
-                skipped += 1
-                continue
-            tid_candidate = str(template.get("id") or "")
-            tid = tid_candidate if _TEMPLATE_ID_RE.fullmatch(tid_candidate) else uuid.uuid4().hex[:12]
-            manifest = _sanitize_manifest(template.get("manifest"))
-            conn.execute(
-                """INSERT INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)
-                   VALUES(?,?,?,?,?,?,?,?)
-                   ON CONFLICT(id) DO UPDATE SET
-                     name=excluded.name,
-                     prompt_json=excluded.prompt_json,
-                     manifest_json=excluded.manifest_json,
-                     updated_at=excluded.updated_at,
-                     source=excluded.source,
-                     sync_hash=excluded.sync_hash""",
-                (
-                    tid,
-                    name,
-                    json.dumps(prompt, ensure_ascii=False),
-                    json.dumps(manifest, ensure_ascii=False),
-                    template.get("created_at") or now,
-                    now,
-                    template.get("source"),
-                    _prompt_hash(prompt),
-                ),
-            )
-            restored += 1
-        for prompt in data.get("prompts") or []:
-            if not isinstance(prompt, dict):
-                skipped += 1
-                continue
-            text = str(prompt.get("text") or "").strip()
-            if not text:
-                skipped += 1
-                continue
-            prompt_id_candidate = str(prompt.get("id") or "")
-            conn.execute(
-                "INSERT OR IGNORE INTO prompts"
-                "(id, text, label, kind, template, owner, shared, created_at, updated_at, category, parent_id)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?)",
-                (
-                    prompt_id_candidate
-                    if _TEMPLATE_ID_RE.fullmatch(prompt_id_candidate)
-                    else uuid.uuid4().hex[:12],
-                    text[:8000],
-                    (prompt.get("label") or "")[:60] or None,
-                    _prompt_kind(prompt.get("kind")),
-                    (prompt.get("template") or "")[:60] or None,
-                    prompt.get("owner") or None,
-                    1 if _as_flag(prompt.get("shared", True)) else 0,
-                    prompt.get("created_at") or now,
-                    prompt.get("updated_at") or prompt.get("created_at") or now,
-                    str(prompt.get("category") or "")[:32],
-                    str(prompt.get("parent_id") or "")[:32] or None,
-                ),
-            )
-            restored += 1
-        conn.commit()
-    _backfill_prompt_categories()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            for template in data.get("templates") or []:
+                if not isinstance(template, dict):
+                    skipped += 1
+                    continue
+                name = str(template.get("name") or "").strip()[:80]
+                prompt = template.get("prompt")
+                if not name or not isinstance(prompt, dict) or not prompt:
+                    skipped += 1
+                    continue
+                tid_candidate = str(template.get("id") or "")
+                tid = tid_candidate if _TEMPLATE_ID_RE.fullmatch(tid_candidate) else uuid.uuid4().hex[:12]
+                manifest = _sanitize_manifest(template.get("manifest"))
+                source_value = str(template.get("source") or "").strip()[:200] or None
+                conn.execute(
+                    """INSERT INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)
+                       VALUES(?,?,?,?,?,?,?,?)
+                       ON CONFLICT(id) DO UPDATE SET
+                         name=excluded.name,
+                         prompt_json=excluded.prompt_json,
+                         manifest_json=excluded.manifest_json,
+                         updated_at=excluded.updated_at,
+                         source=excluded.source,
+                         sync_hash=excluded.sync_hash""",
+                    (
+                        tid,
+                        name,
+                        json.dumps(prompt, ensure_ascii=False),
+                        json.dumps(manifest, ensure_ascii=False),
+                        _backup_timestamp(template.get("created_at"), now),
+                        now,
+                        source_value,
+                        _prompt_hash(prompt),
+                    ),
+                )
+                restored += 1
+            for prompt in data.get("prompts") or []:
+                if not isinstance(prompt, dict):
+                    skipped += 1
+                    continue
+                text = str(prompt.get("text") or "").strip()
+                if not text:
+                    skipped += 1
+                    continue
+                prompt_id_candidate = str(prompt.get("id") or "")
+                raw_owner = prompt.get("owner")
+                if raw_owner is None or str(raw_owner).strip() in ("", "旧设备"):
+                    owner_value = None
+                else:
+                    owner_value = str(raw_owner).strip()[:80]
+                shared = _as_flag(prompt.get("shared", legacy_shared_default))
+                kind = _prompt_kind(prompt.get("kind"))
+                disabled = _as_flag(prompt.get("disabled", False))
+                dedupe_key = _prompt_dedupe_key(text) or None
+                scope = _prompt_dedupe_scope(owner_value, shared)
+                prompt_created = _backup_timestamp(prompt.get("created_at"), now)
+                prompt_updated = _backup_timestamp(prompt.get("updated_at"), prompt_created)
+                cur = conn.execute(
+                    "INSERT OR IGNORE INTO prompts"
+                    "(id, text, label, kind, template, owner, shared, disabled, created_at,"
+                    " updated_at, category, parent_id, dedupe_key, dedupe_scope)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        prompt_id_candidate
+                        if _TEMPLATE_ID_RE.fullmatch(prompt_id_candidate)
+                        else uuid.uuid4().hex[:12],
+                        text[:8000],
+                        str(prompt.get("label") or "").strip()[:60] or None,
+                        kind,
+                        str(prompt.get("template") or "").strip()[:60] or None,
+                        owner_value,
+                        1 if shared else 0,
+                        1 if disabled else 0,
+                        prompt_created,
+                        prompt_updated,
+                        str(prompt.get("category") or "")[:32] if kind == "positive" else "",
+                        str(prompt.get("parent_id") or "")[:32] or None,
+                        dedupe_key,
+                        scope,
+                    ),
+                )
+                if cur.rowcount > 0:
+                    restored += 1
+                else:
+                    skipped += 1
+            for favorite in data.get("favorites") or []:
+                if isinstance(favorite, str):
+                    key = favorite.strip()
+                    owner_value = None
+                    created_at = now
+                elif isinstance(favorite, dict):
+                    key = str(favorite.get("key") or "").strip()
+                    raw_owner = favorite.get("owner")
+                    owner_value = None if raw_owner in (None, "") else str(raw_owner).strip()[:80]
+                    created_at = _backup_timestamp(favorite.get("created_at"), now)
+                else:
+                    skipped += 1
+                    continue
+                if not key:
+                    skipped += 1
+                    continue
+                conn.execute(
+                    "INSERT OR IGNORE INTO favorites(key, created_at, owner) VALUES(?,?,?)",
+                    (key, created_at, owner_value),
+                )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    # 旧备份里可能是完整正向提示词，按新版规则迁移一次；_backfill 现在不会删除无法归类的旧行。
+    _backfill_prompt_categories(force=True)
+    _migrate_prompt_dedupe_keys()
+    _dedupe_prompts(None)
+    _migrate_prompt_dedupe_keys()
 
     return web.json_response({"ok": True, "restored": restored, "skipped": skipped, "pre_restore": pre_restore})
-
 
 _IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 _DISK_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
@@ -5391,6 +4882,22 @@ def _scan_output_groups() -> dict:
     return result
 
 
+def _clear_thumbnail_cache() -> None:
+    """清掉服务端缩略图缓存文件；源图删除/磁盘清理后调用，避免孤立缩略图长期占盘。"""
+    try:
+        if not os.path.isdir(_THUMB_DIR):
+            return
+        for name in os.listdir(_THUMB_DIR):
+            path = os.path.join(_THUMB_DIR, name)
+            if os.path.isfile(path):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+    except OSError:
+        LOGGER.debug("workbench: clear thumbnail cache failed", exc_info=True)
+
+
 def _iter_image_files(base: str, recursive: bool):
     """列出目录里的图片文件；recursive=False 只看这一层（管理页按目录清理时用）。"""
     if recursive:
@@ -5425,15 +4932,15 @@ async def api_disk(request: web.Request) -> web.Response:
 @routes.post("/workbench/api/disk/cleanup")
 async def api_disk_cleanup(request: web.Request) -> web.Response:
     """删除 output 下某个目录里的图（dry_run 只统计），或清理 N 天前的图。"""
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体格式不对")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
 
     root = os.path.realpath(_output_root())
     dry_run = bool(data.get("dry_run"))
@@ -5491,11 +4998,13 @@ async def api_disk_cleanup(request: web.Request) -> web.Response:
             keys.add(f"output/{subfolder}/{name}")
 
     if not dry_run and keys:
+        _DELETED_IMAGE_KEYS.update(keys)
         _prune_runs(keys)
         with closing(_connect()) as conn:
             conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
             conn.commit()
         _DISK_CACHE.update({"at": 0.0, "data": None})
+        _clear_thumbnail_cache()
         for base, recursive in bases:
             if not recursive:
                 try:
@@ -5550,24 +5059,22 @@ async def api_config(request: web.Request) -> web.Response:
         "ok": True,
         "config": {
             "auto_sync": _auto_sync_enabled(),
-            "pair": _pairing_enabled(),
             "lan": bool(config.get("lan", True)),
-            "token_set": bool(_workbench_token()),
         },
     })
 
 
 @routes.patch("/workbench/api/config")
 async def api_config_update(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     try:
         data = await request.json()
     except json.JSONDecodeError:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict) or "auto_sync" not in data:
         return _json_error("只支持修改 auto_sync")
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
     value = bool(data["auto_sync"])
     _save_config_key("auto_sync", value)
     LOGGER.info("workbench: auto_sync -> %s", value)
@@ -5731,12 +5238,16 @@ def _check_template_models() -> list[dict]:
     for row in rows:
         try:
             prompt = json.loads(row["prompt_json"])
-        except ValueError:
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(prompt, dict):
             continue
         for node in prompt.values():
             if not isinstance(node, dict):
                 continue
             inputs = node.get("inputs") or {}
+            if not isinstance(inputs, dict):
+                continue
             for key, value in inputs.items():
                 if key not in MODEL_INPUTS or not isinstance(value, str) or not value.strip():
                     continue
@@ -5838,12 +5349,18 @@ async def api_status(request: web.Request) -> web.Response:
     except Exception:  # noqa: BLE001
         LOGGER.debug("workbench: 读取磁盘失败", exc_info=True)
 
-    status["tailscale"] = _cached("tailscale", 15.0, _tailscale_info)
+    loop = asyncio.get_running_loop()
+    admin = _request_access(request)["admin"]
+    if admin:
+        # Tailscale CLI 是子进程且可能卡 8 秒，必须离开事件循环；普通账号根本不需要这项数据
+        status["tailscale"] = await loop.run_in_executor(
+            None, lambda: _cached("tailscale", 15.0, _tailscale_info)
+        )
     # nvidia-smi 是子进程（50~300ms，GPU 忙时更久），必须离开事件循环，并缓存 2.5 秒
-    status["load"] = await asyncio.get_running_loop().run_in_executor(
+    status["load"] = await loop.run_in_executor(
         None, lambda: _cached("system_load", 2.5, _system_load)
     )
-    if not _request_access(request)["admin"]:
+    if not admin:
         # 普通设备只给性能条需要的数据：隐藏主机指纹（Tailscale 节点名/IP、版本、显卡型号）
         status.pop("tailscale", None)
         system = status.get("system") or {}
@@ -6030,8 +5547,10 @@ async def api_gallery(request: web.Request) -> web.Response:
     with closing(_connect()) as conn:
         for row in conn.execute("SELECT id, manifest_json FROM templates"):
             try:
-                manifests[row["id"]] = json.loads(row["manifest_json"]).get("params") or []
-            except ValueError:
+                manifest = json.loads(row["manifest_json"])
+                params = manifest.get("params") if isinstance(manifest, dict) else []
+                manifests[row["id"]] = [spec for spec in (params or []) if isinstance(spec, dict)]
+            except (TypeError, ValueError):
                 manifests[row["id"]] = []
 
         rows = conn.execute(
@@ -6061,17 +5580,13 @@ async def api_gallery(request: web.Request) -> web.Response:
         return "" if want_negative else fallback
 
     for row in rows:
-        try:
-            run_items = json.loads(row["items_json"])
-        except ValueError:
-            continue
+        run_items = _load_run_items(row["items_json"])
         # 同一张图在多个 batch 里被引用时只算一次（缓存命中会产生这种记录）
         images = _gallery_images(run_items)
         images = [image for image in images if _fav_key(image) not in seen_images]
         if not images:
             continue
         seen_images.update(_fav_key(image) for image in images)
-        _attach_image_facts(images)
 
         try:
             params = json.loads(row["params_json"] or "{}")
@@ -6095,6 +5610,9 @@ async def api_gallery(request: web.Request) -> web.Response:
             "negative": negative_text,
             "params": params,
         })
+    all_images = [image for run in runs for image in run["images"]]
+    if all_images:
+        await asyncio.get_running_loop().run_in_executor(None, _attach_image_facts, all_images)
     return web.json_response({"ok": True, "runs": runs})
 
 
@@ -6123,6 +5641,8 @@ def _dedupe_images(images: list) -> list:
     批量生成里如果种子没变，ComfyUI 会命中缓存把同一份输出返回给每一批，
     items 里就会出现 4 条指向同一个文件的记录；图库/计数按「文件」算才对。
     """
+    if not isinstance(images, (list, tuple)):
+        return []
     seen: set[str] = set()
     out = []
     for image in images:
@@ -6191,11 +5711,8 @@ def _prune_runs(keys: set[str], owner: str | None = None) -> None:
     where = " WHERE owner=?" if owner is not None else ""
     params: tuple = (owner,) if owner is not None else ()
     with closing(_connect()) as conn:
-        for row in conn.execute(f"SELECT id, items_json FROM runs{where}", params).fetchall():
-            try:
-                items = json.loads(row["items_json"])
-            except ValueError:
-                continue
+        for row in conn.execute(f"SELECT id, status, items_json FROM runs{where}", params).fetchall():
+            items = _load_run_items(row["items_json"])
             changed = False
             for item in items:
                 images = item.get("images") or []
@@ -6205,7 +5722,12 @@ def _prune_runs(keys: set[str], owner: str | None = None) -> None:
                     changed = True
             if not changed:
                 continue
-            if any(item.get("images") for item in items):
+            if row["status"] in ("queued", "running") or row["id"] in _ACTIVE_RUNS:
+                conn.execute(
+                    "UPDATE runs SET items_json=? WHERE id=?",
+                    (json.dumps(items, ensure_ascii=False), row["id"]),
+                )
+            elif any(item.get("images") for item in items):
                 conn.execute(
                     "UPDATE runs SET items_json=? WHERE id=?",
                     (json.dumps(items, ensure_ascii=False), row["id"]),
@@ -6229,9 +5751,14 @@ async def api_images_delete(request: web.Request) -> web.Response:
     owner = _view_owner(request)
     if any(not isinstance(item, dict) or not _image_allowed(owner, item) for item in items):
         return _json_error("没有删除这张图片的权限", 403)
-    # 参考图（input）不在图库里显示，也不该被这个接口删掉
-    if any(str(item.get("type") or "output") == "input" for item in items):
-        return _json_error("不能删除上传的参考图", 403)
+    # 参考图（input）和临时文件不在图库里显示；只允许删除 output 下的图片文件
+    for item in items:
+        kind = str(item.get("type") or "output").strip().lower()
+        filename = str(item.get("filename") or "")
+        if kind == "input":
+            return _json_error("不能删除上传的参考图", 403)
+        if kind != "output" or os.path.splitext(filename)[1].lower() not in _IMAGE_EXT:
+            return _json_error("只能删除作品输出目录里的图片文件", 400)
 
     removed = 0
     keys: set[str] = set()
@@ -6249,7 +5776,9 @@ async def api_images_delete(request: web.Request) -> web.Response:
         keys.add(_fav_key(item))
 
     if keys:
+        _DELETED_IMAGE_KEYS.update(keys)
         _prune_runs(keys, _view_owner(request))
+        _clear_thumbnail_cache()
         with closing(_connect()) as conn:
             conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
             conn.commit()
@@ -6298,12 +5827,21 @@ async def api_run_cancel(request: web.Request) -> web.Response:
             return _json_error("没有访问这个任务的权限", 403)
         if row["status"] not in ("queued", "running"):
             return web.json_response({"ok": True, "cancelled": False, "reason": "任务已经结束"})
+        items = _load_run_items(row["items_json"])
+        if rid not in _ACTIVE_RUNS:
+            # 没有活跃协程（典型是服务重启后残留的幽灵任务）：直接落库终态，不再等不存在的轮询。
+            _finalize_cancelled_items(items)
+            final_status = _final_run_status(items, cancelled_by_user=True)
+            _CANCEL_RUNS.discard(rid)
+            _update_run(rid, final_status, items, finished=True)
+            LOGGER.info("workbench: cancelled stale run %s -> %s", rid, final_status)
+            return web.json_response({"ok": True, "cancelled": True, "stale": True})
         _CANCEL_RUNS.add(rid)
-        try:
-            items = json.loads(row["items_json"] or "[]")
-        except ValueError:
-            items = []
-        prompt_ids = [item.get("prompt_id") for item in items if item.get("prompt_id")]
+        prompt_ids = [
+            item.get("prompt_id")
+            for item in items
+            if isinstance(item, dict) and item.get("prompt_id")
+        ]
 
     timeout = aiohttp.ClientTimeout(total=15, connect=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -6318,10 +5856,12 @@ async def api_run(request: web.Request) -> web.Response:
         return _json_error("任务不存在", 404)
     if not _run_visible(row, _view_owner(request)):
         return _json_error("没有访问这个任务的权限", 403)
-    items = json.loads(row["items_json"])
+    items = _load_run_items(row["items_json"])
     for item in items:
         item["images"] = _dedupe_images(item.get("images") or [])
-        _attach_image_facts(item["images"])
+    all_images = [image for item in items for image in item.get("images") or []]
+    if all_images:
+        await asyncio.get_running_loop().run_in_executor(None, _attach_image_facts, all_images)
     try:
         params = json.loads(row["params_json"] or "{}")
     except (TypeError, ValueError):
@@ -6342,7 +5882,6 @@ async def api_run(request: web.Request) -> web.Response:
             "created_at": row["created_at"],
             "finished_at": row["finished_at"],
             "addr": row["addr"] or "",
-            "token": _token_display(row["token_id"]),
         },
     })
 
@@ -6956,6 +6495,7 @@ def _thumbnail_path(query: dict, width: int) -> str:
 
 
 def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
+    tmp = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
         import io
 
@@ -6984,12 +6524,28 @@ def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             if _thumb_format() == "webp":
                 # method=2：编码快 5 倍，体积只差一点点
-                image.save(path, "WEBP", quality=75, method=2)
+                image.save(tmp, "WEBP", quality=75, method=2)
             else:
-                image.save(path, "JPEG", quality=80 if width >= 1024 else 78, optimize=True)
+                image.save(tmp, "JPEG", quality=80 if width >= 1024 else 78, optimize=True)
+        # 先写唯一临时文件再原子替换：并发请求不会读/写半截缓存，也不会互相覆盖。
+        os.replace(tmp, path)
         return True
     except Exception:  # noqa: BLE001 - 缩略图失败就回退原图
         LOGGER.exception("workbench: thumbnail failed")
+        try:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        except OSError:
+            pass
+        return False
+
+
+def _thumbnail_is_current(path: str, source: str | None) -> bool:
+    if not os.path.isfile(path):
+        return False
+    try:
+        return source is None or os.path.getmtime(path) >= os.path.getmtime(source)
+    except OSError:
         return False
 
 
@@ -7004,14 +6560,8 @@ def _read_file(path: str) -> bytes | None:
 async def _ensure_thumbnail(query: dict, width: int) -> str | None:
     path = _thumbnail_path(query, width)
     source = _image_source_path(query)
-    if os.path.isfile(path):
-        # 源图比缓存新（同名文件被重写过）就重新生成，避免预览和大图对不上
-        try:
-            stale = source is None or os.path.getmtime(path) < os.path.getmtime(source)
-        except OSError:
-            stale = False
-        if not stale:
-            return path
+    if _thumbnail_is_current(path, source):
+        return path
 
     loop = asyncio.get_running_loop()
     # 本地文件直接读：省掉一次到 ComfyUI /view 的 HTTP 往返，也让并发缩略图快很多
@@ -7027,6 +6577,8 @@ async def _ensure_thumbnail(query: dict, width: int) -> str | None:
 
     # 同时最多渲染 2 张缩略图，避免并发上传+请求把内存/CPU 打满
     async with _THUMB_RENDER_LIMIT:
+        if _thumbnail_is_current(path, source):
+            return path
         ok = await loop.run_in_executor(None, _render_thumbnail, data, path, width)
     return path if ok and os.path.isfile(path) else None
 
@@ -7103,6 +6655,8 @@ async def api_info(request: web.Request) -> web.Response:
     access = _request_access(request)
     if not access["admin"] and access.get("account") is None:
         return _json_error("需要登录", 403)
+    loop = asyncio.get_running_loop()
+    tailscale_ip = await loop.run_in_executor(None, _tailscale_ip)
     return web.json_response({
         "ok": True,
         "server_id": _server_id(),
@@ -7110,9 +6664,8 @@ async def api_info(request: web.Request) -> web.Response:
         "lan_port": LAN_PORT,
         "lan_scheme": "https",
         "comfy_port": getattr(PromptServer.instance, "port", None) or 8188,
-        "token_enabled": bool(_workbench_token()),
         "auto_sync": _auto_sync_enabled(),
-        "tailscale_ip": _tailscale_ip(),
+        "tailscale_ip": tailscale_ip,
     })
 
 
@@ -7143,7 +6696,7 @@ def _lan_enabled() -> bool:
     if not os.path.exists(path):
         try:
             os.makedirs(_DATA_DIR, exist_ok=True)
-            _atomic_write_json(path, {"lan": True, "lan_port": LAN_PORT, "token": ""})
+            _atomic_write_json(path, {"lan": True, "lan_port": LAN_PORT})
         except OSError:
             LOGGER.warning("workbench: 创建默认 config.json 失败", exc_info=True)
         return True
@@ -7168,10 +6721,6 @@ def _lan_enabled() -> bool:
         except OSError:
             LOGGER.warning("workbench: 合并 config.json 失败", exc_info=True)
     return bool(data.get("lan", True))
-
-
-def _workbench_token() -> str:
-    return str(_workbench_config().get("token") or "").strip()
 
 
 def _public_port() -> int:
@@ -7215,16 +6764,18 @@ p.tip{color:#9a9aa6;font-size:12px;margin:12px 0 0}
 
 def _safe_login_next_path(value: str | None) -> str:
     raw = (value or "").strip()
+    if raw == "/workbench":
+        raw = "/workbench/"
     if re.fullmatch(r"/workbench(?:[/?#][^\r\n\\]*)?", raw or ""):
         return raw
-    return "/workbench"
+    return "/workbench/"
 
 
 def _login_page(message: str = "", next_path: str = "") -> str:
     error = f'<p class="err">{message}</p>' if message else ""
     html = _LOGIN_PAGE_HEAD.replace("{error}", error)
     safe_next = _safe_login_next_path(next_path)
-    if safe_next != "/workbench":
+    if safe_next != "/workbench/":
         html = html.replace(
             'action="/workbench/_auth"',
             f'action="/workbench/_auth?next={quote(safe_next, safe="/")}"',
@@ -7280,7 +6831,6 @@ async def _handle_login_form(request: web.Request) -> web.Response:
         if initial_password:
             _retire_initial_password_file()
             LOGGER.warning("workbench: 管理员初始密码已使用并作废，请立即设置新密码 user=%s", row["username"])
-        _link_device_to_account(request, row["id"])
     cookie_secure = _login_cookie_secure(request)
     response = _redirect(next_path, secure=cookie_secure)
     response.set_cookie(
@@ -7311,13 +6861,8 @@ p{color:#9a9aa6;font-size:13px;margin:0}
 </div></body></html>"""
 
 
-def _redirect(location: str, token: str = "", secure: bool = False) -> web.Response:
-    response = web.Response(status=302, headers={"Location": location})
-    if token:
-        response.set_cookie(
-            "wb_token", token, max_age=30 * 24 * 3600, httponly=True, samesite="Lax", secure=secure
-        )
-    return response
+def _redirect(location: str, secure: bool = False) -> web.Response:
+    return web.Response(status=302, headers={"Location": location})
 
 
 # 口令门限流：失败按 (来源, 用户名) 与用户名独立计数，成功只清当前用户名对应桶。
@@ -7602,7 +7147,7 @@ _UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
 
 def _cross_site(request: web.Request) -> bool:
-    """跨站表单/脚本不能盲打「批准设备」「开关公网」这类接口。
+    """跨站表单/脚本不能盲打工作台的登录态/管理/公网开关等接口。
 
     只在 8189 / 8186 这两个入口判断（那里看得到浏览器原始的 Host 和 Origin）；
     转发到 8188 之后 Host 已经变成 127.0.0.1，再比会全部误杀。
@@ -7623,44 +7168,41 @@ def _cross_site(request: web.Request) -> bool:
     return parsed.authority.lower() != host
 
 
-async def _workbench_gate(
-    request: web.Request, trust_loopback: bool, public: bool = False
-) -> web.Response | None:
-    """密码会话 + 显式开启的旧设备授权。返回响应表示拦下，None 表示放行。
-
-    所有入口（本机 8188、局域网 8189、公网 8186/隧道）都必须有有效账号会话；
-    本机 8188 直连只额外允许走 HTTP 完成登录（回环流量不出网卡）。
-    """
+async def _workbench_gate(request: web.Request) -> web.Response | None:
+    """账号会话闸门；返回响应表示拦下，None 表示放行。"""
     # 账户登录表单：必须走 HTTPS（本机直连回环允许 HTTP）
     if request.path == "/workbench/_auth" and request.method == "POST":
         return await _handle_login_form(request)
 
     session_cookie = request.cookies.get(SESSION_COOKIE, "")
     account = _session_account(session_cookie, request)
-    compat = _compat_devices_enabled()
-    legacy_ok = False
-    if compat and account is None and not session_cookie:
-        device_id = _device_key(request, public=public)
-        legacy_ok = (
-            bool(device_id)
-            and _device_approved(device_id)
-            and not _device_limit_reason(device_id)
-        )
-    device_ok = account is not None or legacy_ok
     is_api = request.path.startswith("/workbench/api/")
-    is_static = request.path.startswith("/workbench/static/")
+    is_static = request.path.startswith("/workbench/static/") or request.path.startswith("/workbench/icon/")
     is_page = request.method == "GET" and not is_api
-
     is_login_api = request.path in ("/workbench/api/login", "/workbench/api/logout")
-    if not request.path.startswith("/workbench") or device_ok:
+
+    if not request.path.startswith("/workbench"):
+        return None
+    if account is not None:
+        if is_api and bool(account["password_reset_required"]):
+            allowed_reset = {
+                "/workbench/api/me",
+                "/workbench/api/me/password",
+                "/workbench/api/logout",
+                "/workbench/api/health",
+            }
+            if request.path not in allowed_reset:
+                return web.json_response(
+                    {"ok": False, "error": "请先设置新密码", "code": "password_change_required"},
+                    status=403,
+                )
         return None
 
     allow_unpaired = (
         is_static
-        or request.path == "/workbench/_pair"
-        or request.path.startswith("/workbench/api/pair")
-        or request.path.startswith("/workbench/api/me")
+        or request.path in ("/workbench/sw.js", "/workbench/manifest.webmanifest")
         or request.path == "/workbench/api/health"
+        or request.path.startswith("/workbench/api/me")
         or is_login_api
     )
     if allow_unpaired:
@@ -7674,9 +7216,12 @@ async def _workbench_gate(
 
 @web.middleware
 async def _workbench_middleware(request: web.Request, handler):
+    # 只治理工作台路由：不要影响 ComfyUI 自身的 API/扩展请求
+    if not request.path.startswith("/workbench"):
+        return await handler(request)
     if request.method in _UNSAFE_METHODS and _cross_site(request):
         return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
-    blocked = await _workbench_gate(request, trust_loopback=True)
+    blocked = await _workbench_gate(request)
     if blocked is not None:
         return blocked
     response = await handler(request)
@@ -7702,8 +7247,8 @@ if getattr(PromptServer.instance, "app", None) is not None:
     PromptServer.instance.app.middlewares.append(_workbench_middleware)
 
 
-def _core_headers(request: web.Request, device: str, addr: str | None = None) -> dict:
-    """转发给 ComfyUI 本体的请求头：清掉客户端自带的身份，必要时补上真实设备身份。"""
+def _core_headers(request: web.Request, addr: str | None = None) -> dict:
+    """转发给 ComfyUI 本体的请求头：清掉客户端自带的身份头，补上真实客户端地址。"""
     headers = {
         key: value
         for key, value in request.headers.items()
@@ -7721,8 +7266,6 @@ def _core_headers(request: web.Request, device: str, addr: str | None = None) ->
         headers["Origin"] = loopback
     if "Referer" in headers:
         headers["Referer"] = f"{loopback}/"
-    if device:
-        headers["X-Workbench-Device"] = device
     # 代理转发的来源永远是回环，把真实客户端地址带给核心（队列页要显示/限流）
     headers["X-Workbench-Addr"] = (addr if addr is not None else (request.remote or "")).strip()
     if getattr(request, "secure", False) or bool(request.get("_wb_https")):
@@ -7801,7 +7344,6 @@ _WORKBENCH_EXACT_PATHS = {
     "/workbench/admin",
     "/workbench/sw.js",
     "/workbench/manifest.webmanifest",
-    "/workbench/_pair",
     "/workbench/_auth",
 }
 _WORKBENCH_PATH_PREFIXES = ("/workbench/api/", "/workbench/static/", "/workbench/icon/")
@@ -7832,12 +7374,11 @@ async def _lan_proxy(request: web.Request) -> web.Response:
     if request.method in _UNSAFE_METHODS and _cross_site(request):
         return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
 
-    blocked = await _workbench_gate(request, trust_loopback=False)
+    blocked = await _workbench_gate(request)
     if blocked is not None:
         return blocked
     # 8189 来的所有请求（含本机浏览器）都显式标记为代理，绝不让核心当成本机超管
-    device = _device_key(request) or "anon"
-    headers = _core_headers(request, device)
+    headers = _core_headers(request)
     headers["X-Workbench-Proxied"] = "1"
     return await _forward_to_core(request, headers)
 
@@ -7851,14 +7392,12 @@ async def _public_proxy(request: web.Request) -> web.Response:
     if request.method in _UNSAFE_METHODS and _cross_site(request):
         return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
 
-    blocked = await _workbench_gate(request, trust_loopback=False, public=True)
+    blocked = await _workbench_gate(request)
     if blocked is not None:
         return blocked
 
-    # 访客只能通过服务端签发、不可猜测的 secret 识别设备；没有身份就显式标 public
-    device = _device_key(request, public=True) or "public"
     client_addr = _public_client_addr(request)
-    headers = _core_headers(request, device, addr=client_addr)
+    headers = _core_headers(request, addr=client_addr)
     headers["X-Workbench-Proxied"] = "1"
     headers["X-Workbench-Public"] = "1"
     headers["X-Workbench-Https"] = "1"
@@ -8400,20 +7939,20 @@ async def api_remote(request: web.Request) -> web.Response:
     blocked = _require_admin(request)
     if blocked is not None:
         return blocked
+    tailnet_host = await asyncio.get_running_loop().run_in_executor(
+        None, lambda: _cached("tailnet_dns", 15.0, _tailnet_dns_name)
+    )
     return web.json_response({
         "ok": True,
         "remote": _remote_snapshot(),
         "public_port": _public_port(),
         "provider": str(_remote_config().get("provider") or "auto"),
-        "tailnet_host": _tailnet_dns_name(),
+        "tailnet_host": tailnet_host,
     })
 
 
 @routes.post("/workbench/api/remote/start")
 async def api_remote_start(request: web.Request) -> web.Response:
-    blocked = _require_admin(request)
-    if blocked is not None:
-        return blocked
     provider = ""
     try:
         data = await request.json()
@@ -8421,6 +7960,9 @@ async def api_remote_start(request: web.Request) -> web.Response:
         data = {}
     if isinstance(data, dict):
         provider = str(data.get("provider") or "").strip()
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
     if provider in ("auto", "tailscale", "cloudflare", "localhost-run"):
         _set_remote_provider(provider)
     else:
@@ -8687,6 +8229,7 @@ _start_public_server()
 _start_progress_listener()
 _backfill_prompt_categories()
 _dedupe_prompts(None)
+_migrate_prompt_dedupe_keys()
 _blank_all_template_prompts()
 _restore_tailscale_state()
 _start_remote()

@@ -58,6 +58,8 @@ object RunMonitor {
     private var lastSuccessAt = 0L
     @Volatile
     private var failureCount = 0
+    @Volatile
+    private var generation = 0L
 
     fun init(context: Context, settings: Settings = Settings(context.applicationContext)) {
         synchronized(lock) {
@@ -102,6 +104,7 @@ object RunMonitor {
     /** 退出登录 / 切换账号 / 换服务器时清空状态并停掉轮询。 */
     fun reset() {
         synchronized(lock) {
+            generation += 1
             loopJob?.cancel()
             loopJob = null
             lastPersistSignature = ""
@@ -118,15 +121,18 @@ object RunMonitor {
      * @param minIntervalMs > 0 时，若刚成功刷新过则直接复用当前快照，避免多个页面/启动流程重复打同一接口。
      */
     suspend fun refreshNow(minIntervalMs: Long = 0L): List<QueueRun>? {
+        val expectedGeneration = generation
+        val expectedEpoch = WorkbenchStore.epoch
         // 在 fetchLock 内再判断一次新鲜度：两个页面同时冷启动刷新时，后到的那个直接复用前一个结果。
         val (fetched, result) = fetchSliding(minIntervalMs)
+        if (expectedGeneration != generation || expectedEpoch != WorkbenchStore.epoch) return null
         val runs = result.getOrNull()
         if (!fetched) {
             if (runs?.any { it.isActive } == true) ensureLoopIfAllowed()
             return runs
         }
         if (runs != null) {
-            apply(runs)
+            apply(runs, expectedGeneration, expectedEpoch)
             if (runs.any { it.isActive }) ensureLoopIfAllowed()
         } else {
             noteFailure(result.exceptionOrNull())
@@ -191,26 +197,31 @@ object RunMonitor {
         _state.update { snapshot -> snapshot?.copy(reconnecting = true) }
     }
 
-    private fun apply(runs: List<QueueRun>) {
+    private fun apply(
+        runs: List<QueueRun>,
+        expectedGeneration: Long = generation,
+        expectedEpoch: Long = WorkbenchStore.epoch,
+    ) {
+        // 网络返回与落盘之间若发生退出登录/换账号，旧账号快照必须丢弃。
+        if (expectedGeneration != generation || expectedEpoch != WorkbenchStore.epoch) return
         val now = System.currentTimeMillis()
         lastSuccessAt = now
         failureCount = 0
         val previous = _state.value
-        // 同一进行中任务的进度只增不减，避免进度条先退回去再涨上来（25%→0%→25%）。
-        val stable = mergeQueueProgress(previous?.runs, runs)
-        _state.value = Snapshot(stable, now, false, lastSuccessAt, false)
+        // 进度如实使用服务端返回值：阶段加权后可能回落，不再做客户端只增不减合并。
+        _state.value = Snapshot(runs, now, false, lastSuccessAt, false)
         // 进度步数每秒都在变，不能每步都写盘；状态/剩余张数变化立即落盘，纯进度变化最多 5 秒写一次。
-        val signature = stable.joinToString("|") {
+        val signature = runs.joinToString("|") {
             "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}"
         }
         val persist = signature != lastPersistSignature ||
             now - lastPersistAt > 5000L ||
-            previous?.runs?.map { it.id } != stable.map { it.id }
+            previous?.runs?.map { it.id } != runs.map { it.id }
         if (persist) {
             lastPersistSignature = signature
             lastPersistAt = now
         }
-        WorkbenchStore.saveQueue(stable, persist)
+        WorkbenchStore.saveQueue(runs, persist)
     }
 
     private suspend fun fetchOnce(): Result<List<QueueRun>> = fetchLock.withLock {
@@ -254,10 +265,13 @@ object RunMonitor {
         try {
             while (currentCoroutineContext().isActive) {
                 if (!canLoop()) break
+                val expectedGeneration = generation
+                val expectedEpoch = WorkbenchStore.epoch
                 val result = fetchOnce()
+                if (expectedGeneration != generation || expectedEpoch != WorkbenchStore.epoch) break
                 val runs = result.getOrNull()
                 if (runs != null) {
-                    apply(runs)
+                    apply(runs, expectedGeneration, expectedEpoch)
                     if (runs.none { it.isActive }) break
                     delay(POLL_ACTIVE_MS)
                 } else {

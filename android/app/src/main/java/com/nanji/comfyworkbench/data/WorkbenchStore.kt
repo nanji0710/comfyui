@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 正在轮询的生成任务（按模板 id 记一条）。
@@ -55,60 +57,72 @@ object WorkbenchStore {
     var epoch: Long = 0L
         private set
 
+    @Volatile
     var templates: List<TemplateInfo>? = null
         private set
+    @Volatile
     var templatesAdmin: Boolean = false
         private set
+    @Volatile
     var templatesAt: Long = 0L
         private set
 
-    private val details = HashMap<String, TemplateDetail>()
+    private val details = ConcurrentHashMap<String, TemplateDetail>()
 
+    @Volatile
     var prompts: List<PromptItem>? = null
         private set
+    @Volatile
     var promptsAt: Long = 0L
         private set
 
+    @Volatile
     var gallery: List<GalleryRun>? = null
         private set
+    @Volatile
     var galleryAt: Long = 0L
         private set
+    @Volatile
     var favorites: Set<String>? = null
         private set
 
+    @Volatile
     var queue: List<QueueRun>? = null
         private set
+    @Volatile
     var queueAt: Long = 0L
         private set
 
     /** 模板 id -> 正在跟踪的 run。和模板/队列缓存一起落盘，冷启动也能恢复。 */
+    @Volatile
     var activeRuns: Map<String, ActiveRun> = emptyMap()
         private set
 
     /** 模板 id -> 表单草稿（参数值 / 随机种子开关 / 张数 / 专业模式），进程被杀后回来不丢输入。 */
-    private val drafts = HashMap<String, JSONObject>()
+    private val drafts = ConcurrentHashMap<String, JSONObject>()
 
+    @Volatile
     var me: Me? = null
         private set
+    @Volatile
     var meAt: Long = 0L
         private set
 
-    var devices: List<DeviceInfo>? = null
-        private set
-    var tokens: List<TokenInfo>? = null
-        private set
-    var inviteLink: String = ""
-        private set
+    @Volatile
     var adminTemplates: List<TemplateInfo>? = null
         private set
+    @Volatile
     var adminRuns: List<QueueRun>? = null
         private set
+    @Volatile
     var remote: RemoteInfo? = null
         private set
+    @Volatile
     var adminAt: Long = 0L
         private set
 
     /** PC 运行状态（/api/status 原始 JSON，只在内存里，3 秒刷一次）。 */
+    @Volatile
     var status: org.json.JSONObject? = null
 
     val templatesScroll = LazyListState()
@@ -116,6 +130,26 @@ object WorkbenchStore {
     val queueScroll = LazyListState()
     val adminScroll = LazyListState()
     val promptScroll = LazyListState()
+
+    data class LoadTicket(val key: String, val epoch: Long, val seq: Long)
+
+    private val loadSeq = AtomicLong(0L)
+    private val loadTickets = ConcurrentHashMap<String, Long>()
+
+    /**
+     * 按 (scope, 资源键) 领取请求票据：同一页面/调用方内的后发请求会让更早的票据失效，
+     * 配合 epoch 保证旧账号/旧页面的迟到响应不会覆盖新响应。
+     * scope 必须按页面/数据所有者隔离，否则 AppRoot 与首页会互相作废对方的模板/me 结果。
+     */
+    fun beginLoad(scope: String, key: String): LoadTicket {
+        val mapKey = "$scope\u0000$key"
+        val ticket = LoadTicket(mapKey, epoch, loadSeq.incrementAndGet())
+        loadTickets[mapKey] = ticket.seq
+        return ticket
+    }
+
+    fun acceptLoad(ticket: LoadTicket): Boolean =
+        ticket.epoch == epoch && loadTickets[ticket.key] == ticket.seq
 
     fun isStale(at: Long, ttl: Long): Boolean =
         at <= 0L || System.currentTimeMillis() - at > ttl
@@ -125,6 +159,7 @@ object WorkbenchStore {
     /* ───────────────── 读取磁盘缓存 ───────────────── */
 
     /** 在 Activity 启动、setContent 之前调用：把上次的数据装回内存，界面可以立刻渲染。 */
+    @Synchronized
     fun load(context: Context, server: String) {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = sp
@@ -151,6 +186,7 @@ object WorkbenchStore {
                     expired = obj.optBoolean("expired"),
                     accountRole = obj.optString("account_role").takeIf { it.isNotBlank() },
                     accountUsername = obj.optString("account_username").takeIf { it.isNotBlank() },
+                    passwordChangeRequired = obj.optBoolean("password_change_required"),
                 )
                 meAt = obj.optLong("at")
             }
@@ -217,6 +253,7 @@ object WorkbenchStore {
     }
 
     /** 换服务器后调用：缓存已清，但把新地址记下来，下次启动不会又按“换了服务器”清一遍。 */
+    @Synchronized
     fun setServer(value: String) {
         server = value
         prefs?.edit()?.putString(KEY_SERVER, value)?.apply()
@@ -224,6 +261,7 @@ object WorkbenchStore {
 
     /* ───────────────── 写入 ───────────────── */
 
+    @Synchronized
     fun saveTemplates(list: List<TemplateInfo>, admin: Boolean) {
         templates = list
         templatesAdmin = admin
@@ -235,6 +273,7 @@ object WorkbenchStore {
         })
     }
 
+    @Synchronized
     fun saveDetail(detail: TemplateDetail) {
         details[detail.id] = detail
         val all = JSONObject()
@@ -242,6 +281,7 @@ object WorkbenchStore {
         persist("details", all)
     }
 
+    @Synchronized
     fun savePrompts(list: List<PromptItem>) {
         prompts = list
         promptsAt = System.currentTimeMillis()
@@ -251,6 +291,7 @@ object WorkbenchStore {
         })
     }
 
+    @Synchronized
     fun saveGallery(list: List<GalleryRun>, favs: Set<String>?) {
         gallery = list
         galleryAt = System.currentTimeMillis()
@@ -262,6 +303,19 @@ object WorkbenchStore {
         })
     }
 
+    /** 只更新收藏，绝不改写/清空作品列表缓存（gallery 为空时只更新内存收藏，不落盘覆盖旧作品）。 */
+    @Synchronized
+    fun updateFavorites(updated: Set<String>) {
+        favorites = updated
+        val current = gallery ?: return
+        persist("gallery", JSONObject().apply {
+            put("at", galleryAt)
+            put("list", galleryJson(current))
+            put("favorites", JSONArray(updated.toList()))
+        })
+    }
+
+    @Synchronized
     fun saveQueue(list: List<QueueRun>, persistToDisk: Boolean = true) {
         queue = list
         queueAt = System.currentTimeMillis()
@@ -276,8 +330,10 @@ object WorkbenchStore {
 
     /* ───────────────── 表单草稿 ───────────────── */
 
+    @Synchronized
     fun draft(templateId: String): JSONObject? = drafts[templateId]?.let { JSONObject(it.toString()) }
 
+    @Synchronized
     fun saveDraft(
         templateId: String,
         values: Map<String, Any?>,
@@ -310,6 +366,7 @@ object WorkbenchStore {
         persist("drafts", all)
     }
 
+    @Synchronized
     fun clearDraft(templateId: String) {
         if (drafts.remove(templateId) == null) return
         val all = JSONObject()
@@ -318,6 +375,7 @@ object WorkbenchStore {
     }
 
     /** 提交成功后立刻落盘：页面被销毁 / App 被杀，重新进模板还能接着轮询。 */
+    @Synchronized
     fun saveActiveRun(
         runId: String,
         templateId: String,
@@ -328,6 +386,7 @@ object WorkbenchStore {
         persistActiveRuns()
     }
 
+    @Synchronized
     fun clearActiveRun(templateId: String) {
         if (!activeRuns.containsKey(templateId)) return
         activeRuns = activeRuns - templateId
@@ -347,6 +406,7 @@ object WorkbenchStore {
         })
     }
 
+    @Synchronized
     fun saveMe(value: Me) {
         me = value
         meAt = System.currentTimeMillis()
@@ -357,26 +417,23 @@ object WorkbenchStore {
             put("expired", value.expired)
             put("account_role", value.accountRole ?: "")
             put("account_username", value.accountUsername ?: "")
+            put("password_change_required", value.passwordChangeRequired)
         })
     }
 
+    @Synchronized
     fun saveAdmin(
-        devices: List<DeviceInfo>,
-        tokens: List<TokenInfo>,
-        inviteLink: String,
         templates: List<TemplateInfo>,
         runs: List<QueueRun>,
         remote: RemoteInfo?,
     ) {
-        this.devices = devices
-        this.tokens = tokens
-        this.inviteLink = inviteLink
         this.adminTemplates = templates
         this.adminRuns = runs
         this.remote = remote
         adminAt = System.currentTimeMillis()
     }
 
+    @Synchronized
     private fun resetMemory() {
         templates = null
         templatesAdmin = false
@@ -393,16 +450,15 @@ object WorkbenchStore {
         drafts.clear()
         me = null
         meAt = 0
-        devices = null
-        tokens = null
-        inviteLink = ""
         adminTemplates = null
         adminRuns = null
         remote = null
         adminAt = 0
         status = null
+        loadTickets.clear()
     }
 
+    @Synchronized
     fun clear() {
         epoch += 1
         resetMemory()
@@ -543,7 +599,6 @@ object WorkbenchStore {
                 put("progress", r.progress)
                 put("error", r.error ?: JSONObject.NULL)
                 put("addr", r.addr)
-                put("token", r.token)
             })
         }
     }
@@ -561,7 +616,6 @@ object WorkbenchStore {
             batch = o.optInt("batch", 0),
             error = if (o.isNull("error")) null else o.optString("error"),
             addr = o.optString("addr"),
-            token = o.optString("token"),
             remaining = o.optInt("remaining", -1),
             executing = o.optBoolean("executing", true),
             progress = o.optInt("progress", -1),

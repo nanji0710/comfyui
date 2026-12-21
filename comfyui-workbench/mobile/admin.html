@@ -262,14 +262,11 @@
     ol.params .mono { color: var(--accent-2); font-size: 11.5px; margin-left: 6px; }
     .actions { display: flex; gap: 7px; justify-content: flex-end; flex-wrap: wrap; }
     .actions button { min-height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
-    .dev-name { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .dev-addr { display: block; color: var(--muted); font-size: 11px; margin-top: 2px; font-family: var(--mono); word-break: break-all; }
     .owner-name { display: block; font-size: 12px; }
     .cell-err { min-width: 0; }
     .run-err { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #ff9d9d; font-size: 12px; cursor: help; }
     .runs-table { min-width: 0; table-layout: fixed; }
-    .dev-table { min-width: 620px; }
-    .tok-table { min-width: 640px; }
     .lib-table { min-width: 760px; }
     .disk-path { font-family: var(--mono); font-size: 11.5px; word-break: break-all; }
     .disk-nowrap { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -499,13 +496,7 @@
     .wb-modal-body { white-space: pre-line; font-size: 13px; line-height: 1.7; margin: 0 0 16px; color: var(--text-2); }
     .wb-modal-field { margin-bottom: 10px !important; }
     .wb-modal-actions { justify-content: flex-end; margin: 16px 0 0 !important; }
-
-    /* ── 隐藏的旧设备/令牌卡片仍需保留 DOM 供 admin.js 使用 ───────── */
-    .legacy-hidden { display: none !important; }
-    .perm-list { display: flex; flex-direction: column; gap: 5px; padding: 8px 0 2px 2px; }
-    .perm-list label { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--muted); }
-    .perm-cell input[type=checkbox] { accent-color: var(--accent); }
-    .tok { font-family: var(--mono); color: var(--accent-2); word-break: break-all; }
+    #wb-pw-modal { z-index: 450; }
 
     /* ── 手机布局 ────────────────────────────────────────────────── */
     @media (max-width: 1160px) {
@@ -972,62 +963,6 @@
         </div>
       </section>
 
-      <!-- 旧版设备授权 / 公网令牌卡片：DOM 保留供 admin.js 使用，界面不再展示 -->
-      <div class="legacy-hidden" hidden>
-        <section class="card">
-          <div class="card-head">
-            <h2>设备授权 <span class="badge" id="dev-count">0</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="devices" hidden>读取失败</span>
-              <span class="upd" data-upd="devices">更新于 --:--:--</span>
-            </div>
-          </div>
-          <div class="filters"><input id="dev-filter" class="input" type="search" placeholder="搜索设备名 / IP / 状态" aria-label="搜索设备" autocomplete="off" spellcheck="false" /></div>
-          <table class="dev-table">
-            <thead><tr><th scope="col">设备</th><th scope="col" style="width:84px">状态</th><th scope="col" style="width:200px">权限</th><th scope="col" style="width:132px">首次请求</th><th scope="col" style="width:136px"></th></tr></thead>
-            <tbody id="dev-body"></tbody>
-          </table>
-          <div class="empty" id="dev-empty" hidden>暂无设备</div>
-        </section>
-
-        <section class="card">
-          <div class="card-head">
-            <h2>公网邀请令牌 <span class="badge" id="tok-count">0</span></h2>
-            <div class="card-meta">
-              <span class="card-err" data-err="tokens" hidden>读取失败</span>
-              <span class="upd" data-upd="tokens">更新于 --:--:--</span>
-            </div>
-          </div>
-          <p class="note">当前公网地址：<span class="tok" id="tok-link">未开启</span></p>
-          <div class="row">
-            <span class="label">新建</span>
-            <input id="tok-new" class="input" maxlength="60" placeholder="自定义令牌" autocomplete="off" spellcheck="false" aria-label="邀请令牌内容" />
-            <input id="tok-label" class="input" maxlength="40" placeholder="备注（可空）" aria-label="邀请令牌备注" />
-            <button class="primary" id="tok-add" type="button">添加</button>
-          </div>
-          <div class="row">
-            <span class="label">有效期</span>
-            <input id="tok-expires" class="input" type="datetime-local" aria-label="邀请令牌有效期" />
-            <span class="note" style="margin:0">留空 = 永久有效</span>
-          </div>
-          <div class="row">
-            <span class="label">张数</span>
-            <input id="tok-images" class="input" type="number" min="0" max="100000" placeholder="最多生成多少张" aria-label="邀请令牌可生成张数" />
-            <span class="note" style="margin:0">留空 = 不限</span>
-          </div>
-          <div class="row">
-            <button id="tok-clear" type="button">清空失效令牌</button>
-            <span class="note" id="tok-hint" style="margin:0">令牌和当前公网链接绑定。</span>
-          </div>
-          <div class="err" id="tok-err"></div>
-          <div class="filters"><input id="tok-filter" class="input" type="search" placeholder="搜索令牌 / 备注 / 状态" aria-label="搜索邀请令牌" autocomplete="off" spellcheck="false" /></div>
-          <table class="tok-table">
-            <thead><tr><th scope="col" style="width:140px">令牌</th><th scope="col" style="width:80px">备注</th><th scope="col" style="width:112px">状态</th><th scope="col" style="width:112px">额度</th><th scope="col" style="width:196px"></th></tr></thead>
-            <tbody id="tok-body"></tbody>
-          </table>
-          <div class="empty" id="tok-empty" hidden>还没有令牌</div>
-        </section>
-      </div>
     </main>
   </div>
 
@@ -1048,27 +983,25 @@
     </div>
   </div>
 
-  <div class="modal" id="tok-edit" hidden role="dialog" aria-modal="true" aria-labelledby="tok-edit-title">
+  <div class="modal" id="wb-pw-modal" hidden role="dialog" aria-modal="true" aria-labelledby="wb-pw-title">
     <div class="modal-card">
-      <h3 id="tok-edit-title">改限额</h3>
-      <div class="row">
-        <span class="label">有效期</span>
-        <input id="tok-edit-expires" class="input" type="datetime-local" aria-label="有效期" />
-        <span class="note" style="margin:0">留空 = 永久</span>
+      <h3 id="wb-pw-title">设置新密码</h3>
+      <p class="wb-modal-body">首次登录必须设置新密码后才能继续使用管理页。</p>
+      <div class="row wb-modal-field">
+        <span class="label">新密码</span>
+        <input id="wb-pw-new" class="input" type="password" minlength="4" maxlength="64" autocomplete="new-password" placeholder="至少 4 位" aria-label="新密码" />
       </div>
-      <div class="row">
-        <span class="label">张数</span>
-        <input id="tok-edit-images" class="input" type="number" min="0" max="100000" aria-label="可生成张数" />
-        <span class="note" style="margin:0">留空 = 不限</span>
+      <div class="row wb-modal-field">
+        <span class="label">确认</span>
+        <input id="wb-pw-confirm" class="input" type="password" minlength="4" maxlength="64" autocomplete="new-password" placeholder="再输入一次" aria-label="确认新密码" />
       </div>
-      <p class="err" id="tok-edit-err" hidden></p>
+      <p class="err" id="wb-pw-err" hidden></p>
       <div class="row wb-modal-actions">
-        <button id="tok-edit-cancel" type="button">取消</button>
-        <button class="primary" id="tok-edit-save" type="button">保存</button>
+        <button class="primary" id="wb-pw-save" type="button">保存并继续</button>
       </div>
     </div>
   </div>
 
-  <script src="/workbench/static/admin.js"></script>
+  <script src="/workbench/static/admin.js?v=8"></script>
 </body>
 </html>

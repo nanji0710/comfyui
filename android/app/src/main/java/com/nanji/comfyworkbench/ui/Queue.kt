@@ -126,7 +126,7 @@ fun QueueScreen(
     api: WorkbenchApi,
     onGoGenerate: () -> Unit,
     onOpenGallery: () -> Unit = {},
-    onOpenTemplate: (String) -> Unit = {},
+    onOpenTemplate: (String, String) -> Unit = { _, _ -> },
 ) {
     val monitorState by RunMonitor.state.collectAsState()
     val runs = monitorState?.runs ?: WorkbenchStore.queue
@@ -304,7 +304,7 @@ private fun TaskCard(
     run: QueueRun,
     onCancel: () -> Unit,
     onOpenGallery: () -> Unit,
-    onOpenTemplate: (String) -> Unit,
+    onOpenTemplate: (String, String) -> Unit,
 ) {
     val displayStatus = run.displayStatus
     val look = statusLook(displayStatus)
@@ -318,10 +318,7 @@ private fun TaskCard(
             delay(1000)
         }
     }
-    val source = listOfNotNull(
-        run.addr.takeIf { it.isNotBlank() },
-        run.token.takeIf { it.isNotBlank() }?.let { "令牌 $it" },
-    ).joinToString(" · ").ifBlank { "本机管理" }
+    val source = run.addr.takeIf { it.isNotBlank() } ?: "本机管理"
     val totalCount = run.totalCount
     val subtitle = when {
         run.status == "error" && !run.error.isNullOrBlank() -> run.error.orEmpty()
@@ -417,7 +414,7 @@ private fun TaskCard(
                             label = "查看",
                             color = GlassColors.BlueDeep,
                             background = GlassColors.BlueSoft,
-                            onClick = { onOpenTemplate(run.templateName) },
+                            onClick = { onOpenTemplate(run.templateId, run.templateName) },
                         )
                         MiniButton(
                             label = "取消",
@@ -439,7 +436,7 @@ private fun TaskCard(
                             label = if (run.status == "error") "调整参数" else "重新生成",
                             color = GlassColors.BlueDeep,
                             background = GlassColors.BlueSoft,
-                            onClick = { onOpenTemplate(run.templateName) },
+                            onClick = { onOpenTemplate(run.templateId, run.templateName) },
                         )
                     }
                 }

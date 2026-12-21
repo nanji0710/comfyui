@@ -134,14 +134,14 @@ internal fun GalleryScreen(
     // 不再因为「缓存还没过期」而跳过刷新导致新图一直不出现。
     LaunchedEffect(reload, liveRefresh) {
         loading = true
-        val epoch = WorkbenchStore.epoch
+        val ticket = WorkbenchStore.beginLoad("gallery", "gallery")
         try {
             coroutineScope {
                 val galleryDeferred = async { runCatching { api.gallery(GALLERY_FETCH_LIMIT) } }
                 val favDeferred = async { runCatching { api.favorites() } }
                 val gallery = galleryDeferred.await()
                 val favs = favDeferred.await().getOrNull()
-                if (epoch == WorkbenchStore.epoch) {
+                if (WorkbenchStore.acceptLoad(ticket)) {
                     favs?.let { favorites = it }
                     gallery.onSuccess {
                         WorkbenchStore.saveGallery(it, favs)
@@ -252,13 +252,19 @@ internal fun GalleryScreen(
         scope.launch {
             val epoch = WorkbenchStore.epoch
             var ok = 0
+            val succeeded = mutableSetOf<String>()
             for (image in images) {
                 runCatching { api.toggleFavorite(image, true) }
-                    .onSuccess { if (it) ok += 1 }
+                    .onSuccess {
+                        if (it) {
+                            ok += 1
+                            succeeded.add(favKey(image))
+                        }
+                    }
             }
-            if (ok > 0 && epoch == WorkbenchStore.epoch) {
-                favorites = favorites + images.map { favKey(it) }
-                WorkbenchStore.saveGallery(runs.orEmpty(), favorites)
+            if (epoch == WorkbenchStore.epoch && succeeded.isNotEmpty()) {
+                favorites = favorites + succeeded
+                WorkbenchStore.updateFavorites(favorites)
             }
             batchBusy = false
             selecting = false
@@ -574,7 +580,7 @@ internal fun GalleryScreen(
                 filteredItems.indexOf(item).takeIf { it >= 0 } ?: allItems.indexOf(item).coerceAtLeast(0)
             },
             favorites = favorites,
-            onFavorites = { favorites = it },
+            onFavorites = { favorites = it; WorkbenchStore.updateFavorites(it) },
             onClose = { viewer = null },
             onDelete = { image -> confirmDelete = listOf(image) },
         )
@@ -588,45 +594,6 @@ internal fun GalleryScreen(
             danger = true,
             onConfirm = { applyDelete(images) },
             onDismiss = { confirmDelete = null },
-        )
-    }
-}
-
-@Composable
-private fun SelectAction(
-    icon: GlassIcon,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    danger: Boolean = false,
-    enabled: Boolean = true,
-) {
-    Column(
-        modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(13.dp))
-            .clickable(
-                enabled = enabled,
-                interactionSource = null,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        GlassIconView(
-            icon,
-            Modifier.size(19.dp),
-            tint = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
-        )
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-            fontWeight = FontWeight.Medium,
-            color = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
-            maxLines = 1,
         )
     }
 }
@@ -664,6 +631,9 @@ internal fun GalleryViewer(
 
     val imageLoader = LocalContext.current.imageLoader
     val prefetched = remember { mutableSetOf<String>() }
+    val latestFavorites = rememberUpdatedState(favorites)
+    val latestOnFavorites = rememberUpdatedState(onFavorites)
+    val pendingFavoriteKeys = remember { mutableSetOf<String>() }
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }.collect { settled ->
             listOfNotNull(items.getOrNull(settled - 2), items.getOrNull(settled + 2)).forEach { target ->
@@ -698,19 +668,27 @@ internal fun GalleryViewer(
     }
 
     fun toggleFavorite() {
-        val want = key !in favorites
-        val prev = favorites
-        onFavorites(if (want) favorites + key else favorites - key)
+        val currentKey = key
+        if (!pendingFavoriteKeys.add(currentKey)) return
+        val currentFavorites = latestFavorites.value
+        val want = currentKey !in currentFavorites
+        latestOnFavorites.value(if (want) currentFavorites + currentKey else currentFavorites - currentKey)
         scope.launch {
-            runCatching { api.toggleFavorite(image, want) }
-                .onSuccess { on ->
-                    onFavorites(if (on) prev + key else prev - key)
-                    toast(if (on) "已收藏" else "已取消收藏")
-                }
-                .onFailure { e ->
-                    onFavorites(prev)
-                    toast("收藏失败：${e.message}")
-                }
+            try {
+                val on = api.toggleFavorite(image, want)
+                val latest = latestFavorites.value
+                latestOnFavorites.value(if (on) latest + currentKey else latest - currentKey)
+                toast(if (on) "已收藏" else "已取消收藏")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 只回滚当前这张图：按最新集合做函数式更新，避免旧闭包覆盖期间对其它图的收藏。
+                val latest = latestFavorites.value
+                latestOnFavorites.value(if (want) latest - currentKey else latest + currentKey)
+                toast("收藏失败：${e.message}")
+            } finally {
+                pendingFavoriteKeys.remove(currentKey)
+            }
         }
     }
 

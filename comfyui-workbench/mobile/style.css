@@ -1475,3 +1475,59 @@ body.has-tabs .view { padding-bottom: 90px; }
   .viewer-caption,
   .viewer-info { max-width: 840px; margin-left: auto; margin-right: auto; }
 }
+
+/* ---------- 首次登录强制改密 ---------- */
+body.pw-locked { overflow: hidden; }
+
+.pw-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 500;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: rgba(6, 6, 12, .88);
+  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(14px);
+}
+
+.pw-card {
+  width: min(100%, 420px);
+  padding: 22px 20px 20px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: #171724;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, .55);
+}
+
+.pw-card h2 { margin: 0 0 8px; font-size: 18px; }
+.pw-desc { margin: 0 0 16px; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.pw-field { display: block; margin-bottom: 12px; }
+.pw-field > span { display: block; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+
+.pw-field input {
+  width: 100%;
+  padding: 11px 12px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, .04);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+  outline: none;
+}
+
+.pw-field input:focus {
+  border-color: var(--accent);
+  background: rgba(123, 140, 255, .08);
+}
+
+.pw-err { margin: 0 0 12px; color: var(--danger); font-size: 12.5px; line-height: 1.5; }
+
+.pw-submit {
+  width: 100%;
+  height: 44px;
+  margin-top: 2px;
+  cursor: pointer;
+}

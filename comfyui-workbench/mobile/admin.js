@@ -3,10 +3,10 @@
 /* ==========================================================================
  * 工作台 PC 管理页
  *  - 自绘 toast / 确认框 / 输入框（不再用浏览器原生弹层）
- *  - 5 个高频轮询：页面隐藏时暂停，回来立刻补一次；每张卡片显示更新时间
+ *  - 轮询统一纳入 POLLERS：页面隐藏时暂停，回来刷新高优数据；每张卡片显示更新时间
  *  - 按钮请求期间禁用 + 「处理中…」，防连点
  *  - 最近运行：30 条 + 归属列 + 模板/状态/关键字筛选
- *  - 新增磁盘清理、日志卡片；设备 / 令牌 / 模板支持前端搜索
+ *  - 新增磁盘清理、日志卡片；模板 / 提示词支持前端搜索
  * ========================================================================== */
 
 const el = (id) => document.getElementById(id);
@@ -14,24 +14,18 @@ const el = (id) => document.getElementById(id);
 const state = {
   info: null,
   templates: [],
-  devices: [],
   remoteUrl: "",
-  tokens: [],
-  publicLink: "",
   runs: [],
   disk: null,
 };
 
 let templatesSignature = "";
-let devicesSignature = "";
-let tokensSignature = "";
 let runFilterSignature = "";
-let editingTokenId = "";
-const openPerms = new Set();
+let passwordChangeRequired = false;
+let passwordChangeBusy = false;
 const inFlight = new Set();
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
-const TOKEN_FORM_IDS = ["tok-add", "tok-new", "tok-label", "tok-expires", "tok-images", "tok-clear"];
 
 const REMOTE_LABEL = {
   off: "关闭",
@@ -67,11 +61,32 @@ function escapeHtml(value) {
   }[ch]));
 }
 
+function makeApiError(response, data) {
+  const error = new Error((data && data.error) || `HTTP ${response.status}`);
+  error.status = response ? response.status : 0;
+  error.code = (data && data.code) || "";
+  return error;
+}
+
+function redirectToLoginOnce() {
+  if (!navigator.onLine || window.__wbKicked) return;
+  window.__wbKicked = true;
+  location.href = "/workbench/";
+}
+
 async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
+  if (response.status === 401) redirectToLoginOnce();
+  if (
+    (data && data.code === "password_change_required") ||
+    (data && data.password_change_required === true) ||
+    (response.status === 403 && data && data.error === "请先设置新密码")
+  ) {
+    showPasswordModal();
+  }
   if (!response.ok || data.ok === false) {
-    throw new Error(data.error || `HTTP ${response.status}`);
+    throw makeApiError(response, data);
   }
   return data;
 }
@@ -533,7 +548,6 @@ function runSearchText(run) {
     run.template_id,
     run.owner_name,
     run.addr,
-    run.token,
     run.error,
     run.status,
     RUN_STATUS[run.status] || "",
@@ -584,7 +598,6 @@ function runRow(run) {
   const ownerName = run.owner_name || (run.owner ? "未知设备" : "本机");
   const ownerBits = [
     run.addr ? `<span class="dev-addr">${escapeHtml(run.addr)}</span>` : "",
-    run.token ? `<span class="dev-addr">令牌：${escapeHtml(run.token)}</span>` : "",
   ].join("");
   const errorCell = error
     ? `<span class="run-err" title="${escapeHtml(error)}" aria-label="${escapeHtml(error)}">${escapeHtml(error)}</span>`
@@ -815,467 +828,6 @@ async function cleanOldImages(button) {
 }
 
 /* ==========================================================================
- * 设备授权
- * ========================================================================== */
-
-function devicesSignatureOf(devices) {
-  return JSON.stringify(
-    devices.map((item) => [item.id, item.name, item.status, item.admin, item.templates, item.addr, item.invite, item.created_at]),
-  );
-}
-
-function permCell(device) {
-  const admin = !!device.admin;
-  // 后端还没重启时没有这两个字段，按「全部」显示，别把整张表搞崩
-  const listed = Array.isArray(device.templates) ? device.templates : null;
-  const all = listed === null;
-  const count = all ? state.templates.length : listed.length;
-  const summary = admin ? "全部（管理员）" : all ? "全部工作流" : count ? `${count} 个工作流` : "无";
-  const boxes = state.templates
-    .map((template) => {
-      const checked = all || listed.includes(template.id);
-      return `<label><input type="checkbox" data-dev-tpl="${escapeHtml(device.id)}" value="${escapeHtml(template.id)}"${checked ? " checked" : ""}${admin ? " disabled" : ""} /> ${escapeHtml(template.name)}</label>`;
-    })
-    .join("");
-  return `<label class="chk"><input type="checkbox" data-dev-admin="${escapeHtml(device.id)}"${admin ? " checked" : ""} /> 管理员</label>
-      <details class="perm" data-perm="${escapeHtml(device.id)}"${openPerms.has(device.id) ? " open" : ""}>
-        <summary>可见工作流：${escapeHtml(summary)}</summary>
-        <div class="perm-list">
-          <label class="all"><input type="checkbox" data-dev-all="${escapeHtml(device.id)}"${all && !admin ? " checked" : ""}${admin ? " disabled" : ""} /> 全部（新发布的自动可见）</label>
-          ${boxes || '<span class="note">还没有发布任何模板</span>'}
-        </div>
-      </details>`;
-}
-
-function deviceSearchText(device) {
-  const statusText = device.status === "approved" ? "已授权" : "待确认";
-  return [device.name, device.addr, device.invite, device.status, statusText].filter(Boolean).join(" ").toLowerCase();
-}
-
-function deviceRow(device) {
-  const statusText = device.status === "approved" ? "已授权" : "待确认";
-  const name = escapeHtml(device.name);
-  const actions =
-    device.status === "approved"
-      ? `<button class="danger" type="button" data-revoke="${escapeHtml(device.id)}" aria-label="撤销设备 ${name}">撤销</button>`
-      : `<button class="primary" type="button" data-approve="${escapeHtml(device.id)}" aria-label="允许设备 ${name}">允许</button>
-         <button type="button" data-reject="${escapeHtml(device.id)}" aria-label="拒绝设备 ${name}">拒绝</button>`;
-  return `
-      <tr>
-        <td data-label="设备"><span class="dev-name" title="${escapeHtml(device.name)}">${escapeHtml(device.name)}</span>${device.addr ? `<span class="dev-addr" title="${escapeHtml(device.addr)}">${escapeHtml(device.addr)}</span>` : ""}${device.invite ? `<span class="dev-addr">🔑 ${escapeHtml(device.invite)}</span>` : ""}</td>
-        <td data-label="状态"><span class="badge ${device.status === "approved" ? "ok" : ""}">${statusText}</span></td>
-        <td data-label="权限" class="perm-cell">${permCell(device)}</td>
-        <td data-label="首次请求">${fmtTime(device.created_at)}</td>
-        <td class="actions">${actions}</td>
-      </tr>`;
-}
-
-function renderDevices() {
-  const devices = state.devices;
-  el("dev-count").textContent = devices.filter((item) => item.status === "pending").length;
-
-  const query = (el("dev-filter").value || "").trim().toLowerCase();
-  const visible = query ? devices.filter((device) => deviceSearchText(device).includes(query)) : devices;
-
-  const body = el("dev-body");
-  const empty = el("dev-empty");
-  if (!visible.length) {
-    body.innerHTML = "";
-    empty.hidden = false;
-    empty.textContent = devices.length ? "没有匹配的设备" : "暂无设备";
-    return;
-  }
-  empty.hidden = true;
-  body.innerHTML = visible.map(deviceRow).join("");
-}
-
-async function loadDevices(force = false) {
-  try {
-    const data = await api("/workbench/api/devices");
-    const devices = Array.isArray(data.devices) ? data.devices : [];
-    state.devices = devices;
-    const signature = devicesSignatureOf(devices);
-    if (force || signature !== devicesSignature) {
-      devicesSignature = signature;
-      renderDevices();
-    } else {
-      el("dev-count").textContent = devices.filter((item) => item.status === "pending").length;
-    }
-    markUpdated("devices");
-    return true;
-  } catch (error) {
-    markFailed("devices", error);
-    return false;
-  }
-}
-
-async function saveDevice(id, patch) {
-  const key = `device:${id}`;
-  if (inFlight.has(key)) return;
-  inFlight.add(key);
-  try {
-    const data = await api(`/workbench/api/devices/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      headers: JSON_HEADERS,
-      body: JSON.stringify(patch),
-    });
-    const device = state.devices.find((item) => item.id === id);
-    if (device && data.device) Object.assign(device, data.device);
-    devicesSignature = devicesSignatureOf(state.devices);
-    renderDevices();
-    markUpdated("devices");
-  } catch (error) {
-    wbNotify(`保存权限失败：${error.message}`, "bad");
-    await loadDevices(true);
-  } finally {
-    inFlight.delete(key);
-  }
-}
-
-async function approveDevice(button, id) {
-  const device = state.devices.find((item) => item.id === id);
-  if (device && !device.admin && Array.isArray(device.templates) && device.templates.length === 0) {
-    const ok = await wbConfirm({
-      title: "允许这台设备？",
-      body: `「${device.name}」还没有勾选任何工作流，允许后它只能看到空页面。仍然允许？`,
-      confirmText: "仍然允许",
-    });
-    if (!ok) return;
-  }
-  await action(
-    button,
-    `approve:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/devices/${encodeURIComponent(id)}/approve`, { method: "POST" });
-      await loadDevices(true);
-      wbNotify("已允许这台设备", "ok");
-      return true;
-    },
-    "允许失败",
-  );
-}
-
-async function rejectDevice(button, id) {
-  await action(
-    button,
-    `reject:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/devices/${encodeURIComponent(id)}/reject`, { method: "POST" });
-      await loadDevices(true);
-      wbNotify("已拒绝这台设备", "ok");
-      return true;
-    },
-    "拒绝失败",
-  );
-}
-
-async function revokeDevice(button, id) {
-  const ok = await wbConfirm({
-    title: "撤销这台设备？",
-    body: "撤销后这台设备需要重新确认才能继续使用，继续？",
-    danger: true,
-    confirmText: "撤销",
-  });
-  if (!ok) return;
-  await action(
-    button,
-    `revoke:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/devices/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await loadDevices(true);
-      await loadTokens();
-      wbNotify("已撤销这台设备", "ok");
-      return true;
-    },
-    "撤销失败",
-  );
-}
-
-/* ==========================================================================
- * 公网邀请令牌
- * ========================================================================== */
-
-function syncTokenForm() {
-  const disabled = !state.publicLink;
-  for (const id of TOKEN_FORM_IDS) {
-    const node = el(id);
-    if (node) node.disabled = disabled;
-  }
-}
-
-function tokenStatus(item, currentHost) {
-  if (item.expired) return { text: "已过期", cls: "bad" };
-  if (!item.active) {
-    if (!state.publicLink) {
-      return item.device_id
-        ? { text: `已绑定 ${item.device_name || item.device_id}（公网未开）`, cls: "bad" }
-        : { text: "待用（公网未开）", cls: "" };
-    }
-    return { text: "失效（链接变了）", cls: "bad" };
-  }
-  if (item.device_id) return { text: `已绑定 ${item.device_name || item.device_id}`, cls: "ok" };
-  if (item.exhausted) return { text: "已用完", cls: "bad" };
-  return { text: "未使用", cls: "" };
-}
-
-function tokenSearchText(item, currentHost) {
-  const status = tokenStatus(item, currentHost);
-  return [item.token, item.label, item.link_host, status.text, item.device_name].filter(Boolean).join(" ").toLowerCase();
-}
-
-function renderTokens() {
-  const tokens = state.tokens;
-  const currentHost = (state.publicLink || "").replace(/^https?:\/\//, "").replace(/\/$/, "");
-  const query = (el("tok-filter").value || "").trim().toLowerCase();
-  const visible = query ? tokens.filter((item) => tokenSearchText(item, currentHost).includes(query)) : tokens;
-
-  el("tok-count").textContent = tokens.length;
-  const body = el("tok-body");
-  const empty = el("tok-empty");
-  if (!visible.length) {
-    body.innerHTML = "";
-    empty.hidden = false;
-    empty.textContent = tokens.length ? "没有匹配的令牌" : "还没有令牌";
-    return;
-  }
-  empty.hidden = true;
-  body.innerHTML = visible
-    .map((item) => {
-      const status = tokenStatus(item, currentHost);
-      const quota = item.quota == null ? "不限张数" : `${item.used || 0} / ${item.quota} 张`;
-      const expiry = item.expires_at ? `${fmtTime(item.expires_at)} 到期` : "永久有效";
-      const linkHint =
-        item.link_host && item.link_host !== currentHost ? `<span class="dev-addr">${escapeHtml(item.link_host)}</span>` : "";
-      return `<tr>
-        <td data-label="令牌"><span class="tok">${escapeHtml(item.token)}</span>${linkHint}</td>
-        <td data-label="备注">${escapeHtml(item.label || "-")}</td>
-        <td data-label="状态"><span class="badge ${status.cls}">${escapeHtml(status.text)}</span><span class="dev-addr">最近使用 ${fmtTime(item.last_used)}</span></td>
-        <td data-label="额度">${escapeHtml(quota)}<span class="dev-addr">${escapeHtml(expiry)}</span></td>
-        <td class="actions">
-          <button type="button" data-tok-invite="${escapeHtml(item.id)}" aria-label="复制令牌 ${escapeHtml(item.token)} 的邀请信息">复制邀请</button>
-          <button type="button" data-tok-limit="${escapeHtml(item.id)}" aria-label="修改令牌 ${escapeHtml(item.token)} 的限额">改限额</button>
-          ${item.used ? `<button type="button" data-tok-usage="${escapeHtml(item.id)}" aria-label="把令牌 ${escapeHtml(item.token)} 的已用张数清零">清零</button>` : ""}
-          ${item.device_id ? `<button type="button" data-tok-reset="${escapeHtml(item.id)}" aria-label="重置令牌 ${escapeHtml(item.token)} 的绑定">重置</button>` : ""}
-          <button class="danger" type="button" data-tok-del="${escapeHtml(item.id)}" data-tok-name="${escapeHtml(item.token)}" aria-label="删除令牌 ${escapeHtml(item.token)}">删除</button>
-        </td>
-      </tr>`;
-    })
-    .join("");
-}
-
-async function loadTokens() {
-  try {
-    const data = await api("/workbench/api/tokens");
-    const tokens = Array.isArray(data.tokens) ? data.tokens : [];
-    state.tokens = tokens;
-    state.publicLink = data.link || "";
-
-    el("tok-link").textContent = state.publicLink
-      ? state.publicLink.replace(/^https?:\/\//, "")
-      : "未开启（先在「公网试用」里点开启）";
-    syncTokenForm();
-
-    const signature = JSON.stringify([tokens, state.publicLink]);
-    if (signature !== tokensSignature) {
-      tokensSignature = signature;
-      renderTokens();
-    } else {
-      el("tok-count").textContent = tokens.length;
-    }
-    markUpdated("tokens");
-    return true;
-  } catch (error) {
-    markFailed("tokens", error);
-    return false;
-  }
-}
-
-function inviteText(item) {
-  const link = item.link ? `${item.link.replace(/\/$/, "")}/workbench` : "（链接已失效，重新开启公网后再建一个令牌）";
-  const bits = [];
-  if (item.quota != null) bits.push(`最多 ${item.quota} 张`);
-  if (item.expires_at) bits.push(`${fmtTime(item.expires_at)} 前有效`);
-  const extra = bits.length ? `\n额度：${bits.join("，")}` : "";
-  return `ComfyUI 工作台（临时试用）\n地址：${link}\n邀请令牌：${item.token}${extra}\n打开后输入这个邀请令牌，我在电脑上点「允许」后你就能用。`;
-}
-
-function openTokenEdit(id) {
-  const item = state.tokens.find((token) => token.id === id);
-  if (!item) return;
-  editingTokenId = id;
-  el("tok-edit-expires").value = toLocalInput(item.expires_at);
-  el("tok-edit-images").value = item.quota == null ? "" : String(item.quota);
-  const errorBox = el("tok-edit-err");
-  errorBox.hidden = true;
-  errorBox.textContent = "";
-  el("tok-edit").hidden = false;
-  el("tok-edit-expires").focus();
-}
-
-function closeTokenEdit() {
-  editingTokenId = "";
-  el("tok-edit").hidden = true;
-}
-
-async function addToken() {
-  const input = el("tok-new");
-  const token = input.value.trim();
-  if (!token) {
-    input.focus();
-    wbNotify("先填邀请令牌内容", "warn");
-    return;
-  }
-  await action(
-    el("tok-add"),
-    "token:add",
-    "添加中…",
-    async () => {
-      el("tok-err").textContent = "";
-      await api("/workbench/api/tokens", {
-        method: "POST",
-        headers: JSON_HEADERS,
-        body: JSON.stringify({
-          token,
-          label: el("tok-label").value.trim(),
-          expires_at: el("tok-expires").value,
-          images: el("tok-images").value.trim(),
-        }),
-      });
-      input.value = "";
-      el("tok-label").value = "";
-      el("tok-expires").value = "";
-      el("tok-images").value = "";
-      await loadTokens();
-      wbNotify(`邀请令牌「${token}」已添加`, "ok");
-      return true;
-    },
-    "添加失败",
-  );
-  syncTokenForm();
-}
-
-async function copyTokenInvite(button, id) {
-  const item = state.tokens.find((token) => token.id === id);
-  if (!item) return;
-  const ok = await copyText(inviteText(item));
-  button.textContent = ok ? "已复制" : "复制失败";
-  window.setTimeout(() => {
-    button.textContent = "复制邀请";
-  }, 1200);
-  if (!ok) wbNotify("复制失败，可以手动选中令牌复制", "bad");
-}
-
-async function clearTokenUsage(button, id) {
-  const item = state.tokens.find((token) => token.id === id);
-  if (!item) return;
-  const ok = await wbConfirm({
-    title: "清零已用张数",
-    body: `把令牌「${item.token}」的已用张数清零？额度会重新算满。`,
-    confirmText: "清零",
-  });
-  if (!ok) return;
-  await action(
-    button,
-    `token-usage:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/tokens/${encodeURIComponent(id)}/clear-usage`, { method: "POST" });
-      await loadTokens();
-      wbNotify("已用张数已清零", "ok");
-      return true;
-    },
-    "清零失败",
-  );
-}
-
-async function resetToken(button, id) {
-  const item = state.tokens.find((token) => token.id === id);
-  if (!item) return;
-  const ok = await wbConfirm({
-    title: "重置令牌绑定",
-    body: `重置后这个邀请令牌可以再绑一台新设备，当前那台不受影响。\n\n对象：${item.token}`,
-    confirmText: "重置",
-  });
-  if (!ok) return;
-  await action(
-    button,
-    `token-reset:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/tokens/${encodeURIComponent(id)}/reset`, { method: "POST" });
-      await loadTokens();
-      await loadDevices(true);
-      wbNotify("令牌已解绑，可以重新绑定设备", "ok");
-      return true;
-    },
-    "重置失败",
-  );
-}
-
-async function deleteToken(button, id, name) {
-  const ok = await wbConfirm({
-    title: "删除邀请令牌",
-    body: `删除令牌「${name}」？\n\n通过这个令牌进来的设备（包括被「重置」解绑过的那台）都会被撤销授权，对方立刻不能访问。\n如果只是想换设备用，请点「重置」。`,
-    danger: true,
-    confirmText: "删除",
-  });
-  if (!ok) return;
-  await action(
-    button,
-    `token-del:${id}`,
-    "处理中…",
-    async () => {
-      await api(`/workbench/api/tokens/${encodeURIComponent(id)}`, { method: "DELETE" });
-      await loadTokens();
-      await loadDevices(true);
-      wbNotify(`令牌「${name}」已删除`, "ok");
-      return true;
-    },
-    "删除失败",
-  );
-}
-
-async function clearStaleTokens() {
-  const stale = (state.tokens || []).filter((item) => !item.active && !item.device_id);
-  if (!stale.length) {
-    wbNotify("没有失效的令牌", "info");
-    return;
-  }
-  const ok = await wbConfirm({
-    title: "清空失效令牌",
-    body: `将删除 ${stale.length} 个失效令牌，不影响正在使用的令牌。`,
-    danger: true,
-    confirmText: "清空",
-  });
-  if (!ok) return;
-  await action(
-    el("tok-clear"),
-    "token:clear",
-    "处理中…",
-    async () => {
-      let failed = 0;
-      for (const item of stale) {
-        try {
-          await api(`/workbench/api/tokens/${encodeURIComponent(item.id)}`, { method: "DELETE" });
-        } catch {
-          failed += 1;
-        }
-      }
-      await loadTokens();
-      await loadDevices(true);
-      if (failed) wbNotify(`有 ${failed} 个令牌删除失败，稍后可重试`, "warn");
-      else wbNotify(`已清空 ${stale.length} 个失效令牌`, "ok");
-      return true;
-    },
-    "清空失败",
-  );
-  syncTokenForm();
-}
-
-/* ==========================================================================
  * 已发布模板
  * ========================================================================== */
 
@@ -1320,8 +872,6 @@ async function loadTemplates() {
     if (signature !== templatesSignature) {
       templatesSignature = signature;
       renderTemplates();
-      // 模板增删会改变「可见工作流」的选项，设备表跟着重画
-      if (state.devices.length) renderDevices();
     } else {
       el("tpl-count").textContent = templates.length;
     }
@@ -1523,10 +1073,10 @@ const POLLERS = [
   { key: "status", ms: 3000, run: loadStatus, high: true },
   { key: "runs", ms: 8000, run: loadRuns, high: true },
   { key: "remote", ms: 5000, run: loadRemote, high: true },
-  { key: "devices", ms: 5000, run: () => loadDevices(), high: true },
-  { key: "tokens", ms: 15000, run: loadTokens, high: true },
+  { key: "accounts", ms: 15000, run: loadAccounts, high: true },
   { key: "models", ms: 30000, run: loadModels, high: false },
   { key: "templates", ms: 30000, run: loadTemplates, high: false },
+  { key: "prompts", ms: 20000, run: loadPrompts, high: false },
   { key: "disk", ms: 30000, run: loadDisk, high: false },
 ];
 
@@ -1537,6 +1087,7 @@ function startPoller(poller) {
   pollTimers.set(
     poller.key,
     window.setInterval(() => {
+      if (passwordChangeRequired || document.hidden) return;
       poller.run();
     }, poller.ms),
   );
@@ -1557,27 +1108,30 @@ function startPollers(highOnly) {
   }
 }
 
-function stopHighPollers() {
-  for (const poller of POLLERS) {
-    if (poller.high) stopPoller(poller);
-  }
+function stopAllPollers() {
+  for (const poller of POLLERS) stopPoller(poller);
 }
 
-function setPollState(paused) {
+function setPollState(paused, text) {
   const label = el("poll-state");
   if (!label) return;
-  label.textContent = paused ? "页面在后台，已暂停自动刷新" : "自动刷新中";
+  label.textContent = text || (paused ? "页面在后台，已暂停自动刷新" : "自动刷新中");
   label.classList.toggle("paused", paused);
 }
 
 function handleVisibilityChange() {
+  if (passwordChangeRequired) {
+    stopAllPollers();
+    setPollState(true, "请先设置新密码");
+    return;
+  }
   if (document.hidden) {
-    stopHighPollers();
+    stopAllPollers();
     setPollState(true);
     return;
   }
   setPollState(false);
-  startPollers(true);
+  startPollers(false);
   for (const poller of POLLERS) {
     if (poller.high) poller.run();
   }
@@ -1600,9 +1154,8 @@ async function refreshAll(silent) {
         loadRuns(),
         loadModels(),
         loadDisk(),
-        loadDevices(true),
-        loadTokens(),
         loadTemplates(),
+        loadAccounts(),
         loadPrompts(),
         loadLog(),
       ]);
@@ -1641,46 +1194,7 @@ function bindDialog() {
     if (!el("wb-modal").hidden) {
       event.preventDefault();
       dialogFinish(false);
-      return;
     }
-    if (!el("tok-edit").hidden) {
-      event.preventDefault();
-      closeTokenEdit();
-    }
-  });
-
-  el("tok-edit-cancel").addEventListener("click", closeTokenEdit);
-  el("tok-edit").addEventListener("click", (event) => {
-    if (event.target === el("tok-edit")) closeTokenEdit();
-  });
-  el("tok-edit-save").addEventListener("click", async () => {
-    if (!editingTokenId) return;
-    const images = el("tok-edit-images").value.trim();
-    if (images !== "" && (!/^\d+$/.test(images) || Number(images) > 100000)) {
-      const errorBox = el("tok-edit-err");
-      errorBox.textContent = "张数要填 0~100000 的整数，留空表示不限";
-      errorBox.hidden = false;
-      el("tok-edit-images").focus();
-      return;
-    }
-    const targetId = editingTokenId;
-    await action(
-      el("tok-edit-save"),
-      `token-edit:${targetId}`,
-      "保存中…",
-      async () => {
-        await api(`/workbench/api/tokens/${encodeURIComponent(targetId)}`, {
-          method: "PATCH",
-          headers: JSON_HEADERS,
-          body: JSON.stringify({ expires_at: el("tok-edit-expires").value, images }),
-        });
-        closeTokenEdit();
-        await loadTokens();
-        wbNotify("令牌额度已更新", "ok");
-        return true;
-      },
-      "改限额失败",
-    );
   });
 }
 
@@ -1704,7 +1218,6 @@ function bindStaticEvents() {
       "开启失败",
     );
     await loadRemote();
-    await loadTokens();
   });
 
   el("remote-stop").addEventListener("click", async () => {
@@ -1720,7 +1233,6 @@ function bindStaticEvents() {
       "关闭失败",
     );
     await loadRemote();
-    await loadTokens();
   });
 
   el("remote-copy").addEventListener("click", async () => {
@@ -1735,15 +1247,6 @@ function bindStaticEvents() {
   el("remote-open").addEventListener("click", () => {
     if (state.remoteUrl) window.open(state.remoteUrl, "_blank");
   });
-
-  el("tok-add").addEventListener("click", addToken);
-  el("tok-new").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") addToken();
-  });
-  el("tok-label").addEventListener("keydown", (event) => {
-    if (event.key === "Enter") addToken();
-  });
-  el("tok-clear").addEventListener("click", clearStaleTokens);
 
   el("log-box").addEventListener("toggle", () => {
     if (el("log-box").open) loadLog();
@@ -1795,8 +1298,6 @@ function bindFilters() {
   el("run-tpl-filter").addEventListener("change", renderRuns);
   el("run-status-filter").addEventListener("change", renderRuns);
   el("run-search").addEventListener("input", renderRuns);
-  el("dev-filter").addEventListener("input", renderDevices);
-  el("tok-filter").addEventListener("input", renderTokens);
   el("tpl-filter").addEventListener("input", renderTemplates);
 }
 
@@ -1833,40 +1334,6 @@ function bindDelegatedClicks() {
       return;
     }
 
-    if (data.approve) {
-      await approveDevice(button, data.approve);
-      return;
-    }
-    if (data.reject) {
-      await rejectDevice(button, data.reject);
-      return;
-    }
-    if (data.revoke) {
-      await revokeDevice(button, data.revoke);
-      return;
-    }
-
-    if (data.tokInvite) {
-      await copyTokenInvite(button, data.tokInvite);
-      return;
-    }
-    if (data.tokLimit) {
-      openTokenEdit(data.tokLimit);
-      return;
-    }
-    if (data.tokUsage) {
-      await clearTokenUsage(button, data.tokUsage);
-      return;
-    }
-    if (data.tokReset) {
-      await resetToken(button, data.tokReset);
-      return;
-    }
-    if (data.tokDel) {
-      await deleteToken(button, data.tokDel, data.tokName || "");
-      return;
-    }
-
     if (data.rename) {
       await renameTemplate(button, data.rename, data.name || "");
       return;
@@ -1878,39 +1345,6 @@ function bindDelegatedClicks() {
 
     if (data.diskClean) {
       await cleanDiskGroup(button, data.diskClean);
-    }
-  });
-}
-
-function bindDeviceChanges() {
-  document.addEventListener("toggle", (event) => {
-    const id = event.target && event.target.dataset ? event.target.dataset.perm : "";
-    if (!id) return;
-    if (event.target.open) openPerms.add(id);
-    else openPerms.delete(id);
-  }, true);
-
-  document.addEventListener("change", async (event) => {
-    const target = event.target;
-    if (!(target instanceof Element)) return;
-
-    const adminId = target.dataset ? target.dataset.devAdmin : "";
-    if (adminId) {
-      await saveDevice(adminId, { admin: target.checked });
-      return;
-    }
-
-    const allId = target.dataset ? target.dataset.devAll : "";
-    if (allId) {
-      await saveDevice(allId, { templates: target.checked ? null : [] });
-      return;
-    }
-
-    const devId = target.dataset ? target.dataset.devTpl : "";
-    if (devId) {
-      const boxes = [...document.querySelectorAll(`[data-dev-tpl="${devId}"]`)];
-      const picked = boxes.filter((box) => box.checked).map((box) => box.value);
-      await saveDevice(devId, { templates: picked.length === boxes.length ? null : picked });
     }
   });
 }
@@ -1958,13 +1392,163 @@ function bindPanelNav() {
   fromHash();
 }
 
-function init() {
+function setPasswordError(message) {
+  const box = el("wb-pw-err");
+  if (!box) return;
+  box.textContent = message || "";
+  box.hidden = !message;
+}
+
+function showPasswordModal() {
+  passwordChangeRequired = true;
+  stopAllPollers();
+  if (!document.hidden) setPollState(true, "请先设置新密码");
+  const modal = el("wb-pw-modal");
+  if (!modal) return;
+  if (!modal.hidden) return;
+  modal.hidden = false;
+  setPasswordError("");
+  const input = el("wb-pw-new");
+  const confirmInput = el("wb-pw-confirm");
+  if (input) input.value = "";
+  if (confirmInput) confirmInput.value = "";
+  if (input) window.setTimeout(() => input.focus(), 0);
+}
+
+async function checkPasswordRequirement() {
+  try {
+    const response = await fetch("/workbench/api/me");
+    const data = await response.json().catch(() => ({}));
+    if (response.status === 401) {
+      redirectToLoginOnce();
+      return true;
+    }
+    if (
+      (data && data.password_change_required === true) ||
+      (response.status === 403 && data && data.code === "password_change_required")
+    ) {
+      showPasswordModal();
+      return true;
+    }
+  } catch {
+    /* 网络异常交给后续列表请求的失败提示，不要静默卡住 */
+  }
+  return false;
+}
+
+async function submitPasswordChange() {
+  if (passwordChangeBusy) return;
+  const newInput = el("wb-pw-new");
+  const confirmInput = el("wb-pw-confirm");
+  const button = el("wb-pw-save");
+  const next = newInput ? newInput.value : "";
+  const again = confirmInput ? confirmInput.value : "";
+  if (next.length < 4) {
+    setPasswordError("新密码至少 4 位");
+    if (newInput) newInput.focus();
+    return;
+  }
+  if (next !== again) {
+    setPasswordError("两次输入的新密码不一致");
+    if (confirmInput) confirmInput.focus();
+    return;
+  }
+
+  passwordChangeBusy = true;
+  const originalText = button ? button.textContent : "";
+  if (button) {
+    button.disabled = true;
+    button.textContent = "保存中…";
+  }
+  setPasswordError("");
+  try {
+    await api("/workbench/api/me/password", {
+      method: "POST",
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ password: next }),
+    });
+    passwordChangeRequired = false;
+    const modal = el("wb-pw-modal");
+    if (modal) modal.hidden = true;
+    if (newInput) newInput.value = "";
+    if (confirmInput) confirmInput.value = "";
+    wbNotify("新密码已设置", "ok");
+    if (document.hidden) {
+      setPollState(true);
+    } else {
+      setPollState(false);
+      startPollers(false);
+    }
+    await refreshAll(true);
+  } catch (error) {
+    if (error && error.status === 401) {
+      setPasswordError("会话已失效，请重新登录");
+      return;
+    }
+    // 另一个标签页可能已经完成改密：重新确认服务端状态，已完成就关闭弹窗并恢复刷新。
+    try {
+      const response = await fetch("/workbench/api/me");
+      if (response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (data.password_change_required !== true) {
+          passwordChangeRequired = false;
+          const modal = el("wb-pw-modal");
+          if (modal) modal.hidden = true;
+          if (newInput) newInput.value = "";
+          if (confirmInput) confirmInput.value = "";
+          wbNotify("密码已在其它页面设置", "ok");
+          if (document.hidden) {
+            setPollState(true);
+          } else {
+            setPollState(false);
+            startPollers(false);
+          }
+          await refreshAll(true);
+          return;
+        }
+      } else if (response.status === 401) {
+        setPasswordError("会话已失效，请重新登录");
+        redirectToLoginOnce();
+        return;
+      }
+    } catch {
+      /* 网络异常按普通错误提示 */
+    }
+    setPasswordError(`设置失败：${error.message}`);
+  } finally {
+    passwordChangeBusy = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = originalText;
+    }
+  }
+}
+
+function bindPasswordModal() {
+  const modal = el("wb-pw-modal");
+  if (!modal) return;
+  const save = el("wb-pw-save");
+  if (save) save.addEventListener("click", submitPasswordChange);
+  for (const id of ["wb-pw-new", "wb-pw-confirm"]) {
+    const input = el(id);
+    if (!input) continue;
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        submitPasswordChange();
+      }
+    });
+  }
+}
+
+async function init() {
   bindDialog();
   bindStaticEvents();
   bindFilters();
   bindDelegatedClicks();
-  bindDeviceChanges();
   bindPanelNav();
+  bindPasswordModal();
+  bindPromptEvents();
 
   document.addEventListener("click", async (event) => {
     const menu = event.target instanceof Element ? event.target.closest("details.action-menu") : null;
@@ -1974,24 +1558,19 @@ function init() {
   });
 
   document.addEventListener("visibilitychange", handleVisibilityChange);
-  startPollers(false);
-  if (document.hidden) {
-    stopHighPollers();
-    setPollState(true);
-  } else {
-    setPollState(false);
-  }
 
   markUpdated("backup");
   markUpdated("log");
   syncDiskDaysButton();
-  refreshAll(true);
-}
 
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", init);
-} else {
-  init();
+  if (await checkPasswordRequirement()) return;
+  if (document.hidden) {
+    setPollState(true);
+  } else {
+    setPollState(false);
+    startPollers(false);
+  }
+  await refreshAll(true);
 }
 
 /* ───────────────────────── 账号（权限完全由账号决定） ───────────────────────── */
@@ -2102,9 +1681,11 @@ async function loadAccounts() {
     renderAccounts();
     // 提示词库的「归属」列要用账号名，账号读完重画一次
     if (typeof renderPrompts === "function") renderPrompts();
-    if (typeof markUpdated === "function") markUpdated("acc");
+    markUpdated("acc");
+    return true;
   } catch (error) {
-    if (typeof markFailed === "function") markFailed("acc", error.message);
+    markFailed("acc", error);
+    return false;
   }
 }
 
@@ -2266,12 +1847,7 @@ document.addEventListener("change", async (event) => {
   }
 });
 
-document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) loadAccounts();
-});
-
-loadAccounts();
-setInterval(loadAccounts, 15000);
+/* 账号列表已纳入 POLLERS（15 秒）并跟随页面可见性暂停/恢复 */
 
 /* ───────────────────────── 提示词库（正向 / 反向 + 共享） ───────────────────────── */
 
@@ -2336,8 +1912,10 @@ async function loadPrompts() {
     libState.list = data.prompts || [];
     renderPrompts();
     markUpdated("prompts");
+    return true;
   } catch (error) {
-    markFailed("prompts", error.message);
+    markFailed("prompts", error);
+    return false;
   }
 }
 
@@ -2468,6 +2046,10 @@ function bindPromptEvents() {
   });
 }
 
-bindPromptEvents();
-loadPrompts();
-setInterval(loadPrompts, 20000);
+/* 提示词库轮询已纳入 POLLERS（20 秒）并跟随页面可见性暂停/恢复 */
+
+if (document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", init);
+} else {
+  init();
+}

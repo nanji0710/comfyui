@@ -93,7 +93,6 @@ data class QueueRun(
     val batch: Int = 0,
     val error: String?,
     val addr: String = "",
-    val token: String = "",
     /** 服务端实时计算的剩余待生成张数；-1 表示旧服务端未返回，按 batch - imageCount 兜底。 */
     val remaining: Int = -1,
     /** 是否真的有 prompt 在 ComfyUI 的 queue_running 中执行；旧服务端未返回时按 running 兜底。 */
@@ -150,6 +149,8 @@ data class PromptItem(
     val categoryLabel: String = "",
     /** 兼容旧接口保留的字段；现在正向提示词只保存分类片段，不再保留完整原文。 */
     val parentId: String = "",
+    /** 当前登录账号能否编辑/删除/批量操作这条提示词（服务端按 owner/admin 计算）。 */
+    val canManage: Boolean? = null,
 ) {
     val title: String
         get() = label.ifBlank { text.replace("\n", " ").take(14) }
@@ -210,6 +211,8 @@ data class Me(
     /** 账号本身的角色（admin / user）：管理权限只由账号角色决定，与线路无关。 */
     val accountRole: String? = null,
     val accountUsername: String? = null,
+    /** 首次登录（初始管理员密码）必须改密后才能使用其它接口。 */
+    val passwordChangeRequired: Boolean = false,
 ) {
     val isAdminAccount: Boolean
         get() = admin || accountRole.equals("admin", ignoreCase = true)
@@ -225,27 +228,10 @@ data class AccountInfo(
     val sessions: Int = 0,
 )
 
-data class DeviceInfo(
-    val id: String,
-    val name: String,
-    val status: String,
-    val admin: Boolean,
-    val addr: String,
-    val templates: List<String>?,
-)
 
-data class TokenInfo(
-    val id: String,
-    val token: String,
-    val label: String,
-    val deviceId: String?,
-    val deviceName: String,
-    val quota: Int?,
-    val used: Int,
-    val expiresAt: Double?,
-    val expired: Boolean,
-    val exhausted: Boolean,
-    val active: Boolean,
+data class LoginResult(
+    val account: JSONObject?,
+    val passwordChangeRequired: Boolean = false,
 )
 
 data class RemoteInfo(
@@ -421,7 +407,6 @@ class WorkbenchApi(private val settings: Settings) {
             conn.headerFields.entries.firstOrNull { it.key.equals("Set-Cookie", ignoreCase = true) }
                 ?.value
                 ?.forEach { header ->
-                    Regex("wb_device=([0-9a-fA-F]{16,64})").find(header)?.let { settings.deviceCookie = it.groupValues[1] }
                     Regex("wb_session=([0-9a-fA-F]+)").find(header)?.let { settings.sessionToken = it.groupValues[1] }
                 }
         }
@@ -429,8 +414,8 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     /**
-     * 统一请求入口：当前线路（局域网 / Tailscale）网络出错时自动回退到主地址并重试一次。
-     * 只对 GET 重试，避免 POST（生成 / 删除）被重复执行。
+     * 统一请求入口：当前线路网络出错时只对其它已验证线路重试（仅 GET，避免 POST 重复执行）。
+     * 不在失败时静默切公网兜底：交给 resolve / 后台 15s 轮询重新选路，避免打破手动路线模式。
      */
     private suspend fun call(
         path: String,
@@ -456,6 +441,7 @@ class WorkbenchApi(private val settings: Settings) {
         } catch (e: IOException) {
             // 只对 GET 重试（POST 不能重复执行）：主地址 → 备用公网地址
             if (method != "GET") throw e
+            var retryApiError: ApiException? = null
             for (target in Endpoints.retryBases(settings)) {
                 try {
                     val result = readJson(
@@ -466,12 +452,14 @@ class WorkbenchApi(private val settings: Settings) {
                     return result
                 } catch (e2: ApiException) {
                     if (e2.errorCode == "stale_epoch") throw e2
+                    // 重试线路收到 HTTP 错误（尤其 401）：优先把真实 HTTP 结果交回调用方，
+                    // 不能被原始网络异常吞掉导致会话失效被误判成断网。
+                    retryApiError = e2
                 } catch (e2: IOException) {
                     // 这条也不通，试下一条
                 }
             }
-            // 都失败：如果配了公网兜底，直接把当前线路切过去，后续请求不用再等超时
-            Endpoints.useFallback(settings)
+            if (retryApiError != null) throw retryApiError!!
             throw e
         }
     }
@@ -482,7 +470,7 @@ class WorkbenchApi(private val settings: Settings) {
         password: String,
         connectTimeoutMs: Int = 8000,
         readTimeoutMs: Int = 20000,
-    ) = withContext(Dispatchers.IO) {
+    ): LoginResult = withContext(Dispatchers.IO) {
         val body = JSONObject().put("username", username).put("password", password).toString()
         val json = call(
             "/workbench/api/login",
@@ -499,7 +487,10 @@ class WorkbenchApi(private val settings: Settings) {
             }
             if (pinned.isBlank()) settings.serverId = serverId
         }
-        json.optJSONObject("account")
+        LoginResult(
+            account = json.optJSONObject("account"),
+            passwordChangeRequired = json.optBoolean("password_change_required", false),
+        )
     }
 
     /**
@@ -570,6 +561,7 @@ class WorkbenchApi(private val settings: Settings) {
         params: Map<String, Any?>,
         batch: Int,
         varySeed: Boolean = false,
+        randomSeeds: Set<String>? = null,
     ): String =
         withContext(Dispatchers.IO) {
             val body = JSONObject().apply {
@@ -577,6 +569,8 @@ class WorkbenchApi(private val settings: Settings) {
                 put("batch", batch)
                 // 「按这条再来一张」用它强制换种子，否则 ComfyUI 会直接命中缓存返回同一张
                 put("vary_seed", varySeed)
+                // 显式指定本次要随机的 key：其余 random 参数即使等于 default 也按传入值保留
+                if (randomSeeds != null) put("random_seeds", JSONArray(randomSeeds.toList()))
                 put("params", JSONObject(params.mapValues { it.value ?: "" }))
             }
             call("/workbench/api/generate", "POST", body.toString()).optString("run_id")
@@ -666,7 +660,6 @@ class WorkbenchApi(private val settings: Settings) {
                 batch = run.optInt("batch", 0),
                 error = run.optString("error").takeIf { it.isNotBlank() && it != "null" },
                 addr = run.optString("addr").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
-                token = run.optString("token").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
                 remaining = run.optInt("remaining", -1),
                 executing = run.optBoolean("executing", true),
                 progress = run.optInt("progress", -1),
@@ -892,6 +885,7 @@ class WorkbenchApi(private val settings: Settings) {
             category = item.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             categoryLabel = item.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             parentId = item.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            canManage = if (item.has("can_manage")) item.optBoolean("can_manage", false) else null,
         )
     }
 
@@ -905,7 +899,15 @@ class WorkbenchApi(private val settings: Settings) {
             expired = limit?.optBoolean("expired") ?: false,
             accountRole = account?.optString("role")?.takeIf { it.isNotBlank() },
             accountUsername = account?.optString("username")?.takeIf { it.isNotBlank() },
+            passwordChangeRequired = json.optBoolean("password_change_required", false),
         )
+    }
+
+    /** 修改自己的密码：首次强制改密时无需旧密码，当前会话即可。 */
+    suspend fun changeOwnPassword(password: String) = withContext(Dispatchers.IO) {
+        val body = JSONObject().put("password", password).toString()
+        call("/workbench/api/me/password", "POST", body)
+        Unit
     }
 
     suspend fun status(): JSONObject = withContext(Dispatchers.IO) {
@@ -985,98 +987,6 @@ class WorkbenchApi(private val settings: Settings) {
         call("/workbench/api/accounts/logout-all", "POST", "{}").optInt("revoked", 0)
     }
 
-    suspend fun devices(): List<DeviceInfo> = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/devices")
-        val list = json.optJSONArray("devices") ?: JSONArray()
-        (0 until list.length()).map { i ->
-            val item = list.getJSONObject(i)
-            val templates = item.optJSONArray("templates")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } }
-            DeviceInfo(
-                id = item.optString("id"),
-                name = item.optString("name"),
-                status = item.optString("status"),
-                admin = item.optBoolean("admin"),
-                addr = item.optString("addr"),
-                templates = templates,
-            )
-        }
-    }
-
-    suspend fun deviceAction(id: String, action: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/devices/$id/$action", "POST", "{}")
-        Unit
-    }
-
-    suspend fun updateDevice(
-        id: String,
-        admin: Boolean? = null,
-        templates: List<String>? = null,
-        allTemplates: Boolean = false,
-    ) = withContext(Dispatchers.IO) {
-        val body = JSONObject()
-        if (admin != null) body.put("admin", admin)
-        // allTemplates 必须显式发 null，否则后端认为“这个字段没改”
-        when {
-            allTemplates -> body.put("templates", JSONObject.NULL)
-            templates != null -> body.put("templates", JSONArray(templates))
-        }
-        call("/workbench/api/devices/$id", "PATCH", body.toString())
-        Unit
-    }
-
-    suspend fun deleteDevice(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/devices/$id", "DELETE")
-        Unit
-    }
-
-    suspend fun tokens(): Pair<List<TokenInfo>, String> = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/tokens")
-        val list = json.optJSONArray("tokens") ?: JSONArray()
-        val tokens = (0 until list.length()).map { i ->
-            val item = list.getJSONObject(i)
-            TokenInfo(
-                id = item.optString("id"),
-                token = item.optString("token"),
-                label = item.text("label"),
-                deviceId = item.text("device_id").takeIf { it.isNotBlank() },
-                deviceName = item.text("device_name"),
-                quota = item.optInt("quota", -1).takeIf { it >= 0 },
-                used = item.optInt("used"),
-                expiresAt = item.optDouble("expires_at", 0.0).takeIf { it > 0 },
-                expired = item.optBoolean("expired"),
-                exhausted = item.optBoolean("exhausted"),
-                active = item.optBoolean("active"),
-            )
-        }
-        tokens to json.text("link")
-    }
-
-    suspend fun createToken(token: String, label: String, days: Int?, images: Int?) = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply {
-            put("token", token)
-            put("label", label)
-            if (days != null) put("days", days)
-            if (images != null) put("images", images)
-        }
-        call("/workbench/api/tokens", "POST", body.toString())
-        Unit
-    }
-
-    suspend fun resetToken(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/tokens/$id/reset", "POST", "{}")
-        Unit
-    }
-
-    suspend fun clearTokenUsage(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/tokens/$id/clear-usage", "POST", "{}")
-        Unit
-    }
-
-    suspend fun deleteToken(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/tokens/$id", "DELETE")
-        Unit
-    }
-
     suspend fun remote(): RemoteInfo = withContext(Dispatchers.IO) {
         val json = call("/workbench/api/remote")
         val remote = json.optJSONObject("remote") ?: JSONObject()
@@ -1111,32 +1021,6 @@ class WorkbenchApi(private val settings: Settings) {
 
     suspend fun health(): Boolean = withContext(Dispatchers.IO) {
         runCatching { call("/workbench/api/health") }.isSuccess
-    }
-
-    data class PairState(
-        val approved: Boolean,
-        val blocked: String?,
-        val name: String?,
-        val needToken: Boolean,
-        val reapply: Boolean = false,
-    )
-
-    private fun parsePair(json: JSONObject) = PairState(
-        approved = json.optBoolean("approved"),
-        blocked = json.optString("blocked").takeIf { it.isNotBlank() } ?: json.optString("error").takeIf { it.isNotBlank() },
-        name = json.optString("name").takeIf { it.isNotBlank() },
-        needToken = json.optBoolean("need_token"),
-        reapply = json.optBoolean("reapply"),
-    )
-
-    suspend fun pair(access: String? = null): PairState = withContext(Dispatchers.IO) {
-        val body = JSONObject().apply { if (!access.isNullOrBlank()) put("access", access) }
-        parsePair(call("/workbench/api/pair", "POST", body.toString()))
-    }
-
-    /** 被管理员拒绝过的设备重新排队（rejected -> pending），管理员会在设备授权里重新看到它。 */
-    suspend fun reapplyPair(): PairState = withContext(Dispatchers.IO) {
-        parsePair(call("/workbench/api/pair/reapply", "POST", "{}"))
     }
 
     suspend fun favorites(): Set<String> = withContext(Dispatchers.IO) {
@@ -1254,11 +1138,9 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     /** 加载图片时也要带的身份头：图片接口和 JSON 接口一样要鉴权。 */
-    /** 账户会话 + 旧设备 cookie 一起带上（服务端只认会话） */
-    private fun cookieHeader(): String? = buildList {
-        if (settings.sessionToken.isNotBlank()) add("wb_session=${settings.sessionToken}")
-        if (settings.deviceCookie.isNotBlank()) add("wb_device=${settings.deviceCookie}")
-    }.takeIf { it.isNotEmpty() }?.joinToString("; ")
+    /** 账户会话 Cookie；所有鉴权只认账号会话。 */
+    private fun cookieHeader(): String? =
+        if (settings.sessionToken.isNotBlank()) "wb_session=${settings.sessionToken}" else null
 
     fun authHeaders(): Map<String, String> = buildMap {
         // 只有调用方即将访问的线路已经通过 server_id 验证时才附带凭据
@@ -1274,7 +1156,7 @@ class WorkbenchApi(private val settings: Settings) {
      */
     fun requestIdentity(): String {
         val target = Endpoints.activeBase(settings)
-        return "$target|${settings.serverId}|${settings.sessionToken.hashCode()}|${settings.deviceCookie}"
+        return "$target|${settings.serverId}|${settings.sessionToken.hashCode()}"
     }
 
     fun imageUrl(image: ImageRef, width: Int? = null): String {

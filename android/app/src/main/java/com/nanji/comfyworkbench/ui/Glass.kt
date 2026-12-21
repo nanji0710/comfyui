@@ -832,6 +832,48 @@ fun GlassDialogSurface(
     }
 }
 
+/* ───────────────────────── 批量选择操作栏按钮 ───────────────────────── */
+
+/** 底部批量操作栏按钮（图库 / 提示词库共用同一套样式）。 */
+@Composable
+fun SelectAction(
+    icon: GlassIcon,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    danger: Boolean = false,
+    enabled: Boolean = true,
+) {
+    Column(
+        modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(13.dp))
+            .clickable(
+                enabled = enabled,
+                interactionSource = null,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick,
+            )
+            .padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        GlassIconView(
+            icon,
+            Modifier.size(19.dp),
+            tint = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+        )
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            fontWeight = FontWeight.Medium,
+            color = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            maxLines = 1,
+        )
+    }
+}
+
 /* ───────────────────────── 小文字 ───────────────────────── */
 
 @Composable

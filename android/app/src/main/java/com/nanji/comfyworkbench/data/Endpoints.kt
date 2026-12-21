@@ -24,7 +24,7 @@ import javax.net.ssl.HttpsURLConnection
  * 安全不变量：
  * 1. 只有凭据无关的 `/workbench/api/health` 验证 `server_id` 与已固定值一致后，候选线路才会被标成
  *    verified；探测、发现 LAN、配对都不会提前把会话/设备 Cookie 发给候选地址；
- * 2. 任何携带 wb_session / wb_device 的请求（含 GET 重试、fallback、上传下载、图片）只能发往
+ * 2. 任何携带 wb_session 的请求（含 GET 重试、上传下载、图片）只能发往
  *    verified 线路；没有验证线路时直接拒绝，不退回未验证的 baseUrl/fallbackUrl；
  * 3. `settings.serverId` 为空时绝不采用 fallback/LAN 探测返回的 server_id，必须先在主地址上
  *    通过健康检查固定身份（登录流程完成）；
@@ -51,12 +51,7 @@ object Endpoints {
     var lastLanProbeOk: Boolean = false
         private set
 
-    /** 局域网设备还没被电脑批准（App 已经自动建了待批准记录，等管理员点「允许」）。 */
-    @Volatile
-    var lanPairPending: Boolean = false
-        private set
-
-    /** 局域网探测返回 401：多半是 App 里存的访问口令和电脑上的不一致。 */
+    /** 局域网探测返回 401：多半是 App 里存的会话失效或未登录。 */
     @Volatile
     var lanAuthRequired: Boolean = false
         private set
@@ -87,10 +82,12 @@ object Endpoints {
     private var verifiedRoutes: Map<String, Long> = emptyMap()
 
     /** 线路选好之前，页面里的第一次请求先等一下（最多 1.5s），避免先打到慢线路上。 */
-    private val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+    @Volatile
+    private var ready = kotlinx.coroutines.CompletableDeferred<Unit>()
 
     suspend fun awaitReady() {
-        kotlinx.coroutines.withTimeoutOrNull(1500) { ready.await() }
+        val gate = ready
+        kotlinx.coroutines.withTimeoutOrNull(1500) { gate.await() }
     }
 
     private fun norm(base: String): String = UrlPolicy.normalize(base).trimEnd('/')
@@ -107,6 +104,8 @@ object Endpoints {
                 verifiedRoutes = emptyMap()
             }
             verifiedRoutes = verifiedRoutes + (target to System.currentTimeMillis())
+            // 已有明确验证过的线路：首次启动的 awaitReady 闸门可以放行，登录后改密等请求不必白等 1.5s。
+            ready.complete(Unit)
         }
     }
 
@@ -123,6 +122,7 @@ object Endpoints {
         synchronized(routesLock) {
             verifiedForId = ""
             verifiedRoutes = emptyMap()
+            ready = kotlinx.coroutines.CompletableDeferred()
         }
         activeUrl = ""
         activeIsFallback = false
@@ -144,7 +144,14 @@ object Endpoints {
      */
     fun activeBase(settings: Settings): String {
         val primary = norm(settings.baseUrl)
-        val selected = activeUrl.ifBlank { primary }
+        val fallback = norm(settings.fallbackUrl)
+        val selected = activeUrl.ifBlank {
+            if (settings.routeMode == "fallback" && fallback.isNotBlank() && isVerifiedTarget(fallback, settings)) {
+                fallback
+            } else {
+                primary
+            }
+        }
         return if (isVerifiedTarget(selected, settings)) selected else ""
     }
 
@@ -272,10 +279,11 @@ object Endpoints {
     }.getOrDefault(false)
 
     suspend fun resolve(context: Context, settings: Settings): Boolean = withContext(Dispatchers.IO) {
+        val gate = ready
         try {
             resolveLocked(context, settings)
         } finally {
-            if (!ready.isCompleted) ready.complete(Unit)
+            if (!gate.isCompleted) gate.complete(Unit)
         }
     }
 
@@ -337,7 +345,6 @@ object Endpoints {
                 activeIsFallback = false
                 activeLatencyMs = -1
                 lastLanProbeOk = false
-                lanPairPending = false
                 lanAuthRequired = false
                 lastResolvedAt = System.currentTimeMillis()
                 return@withLock false
@@ -415,21 +422,8 @@ object Endpoints {
                 }
             }
 
-            if (autoRoute && onWifi && lanResult != null && lanResult.probe == null &&
-                lanResult.code == 403 && lanResult.url.isNotBlank()
-            ) {
-                pairLan(lanResult.url, settings)
-                lanPairPending = true
-                lanAuthRequired = false
-            } else if (autoRoute && onWifi && lanResult?.probe != null) {
-                lanPairPending = false
-                lanAuthRequired = false
-            } else if (autoRoute && onWifi && lanResult != null && lanResult.code == 401) {
-                lanAuthRequired = true
-            } else {
-                lanPairPending = false
-                lanAuthRequired = false
-            }
+            // 旧设备配对已移除：局域网探测只有 401 表示会话/认证未通过。
+            lanAuthRequired = autoRoute && onWifi && lanResult?.probe == null && lanResult?.code == 401
             lastLanProbeOk = lanUsable
 
             val primary = results.firstOrNull { it.url == primaryBase }
@@ -468,12 +462,18 @@ object Endpoints {
             fallback,
         ).filter { it.isNotBlank() && UrlPolicy.isHttps(it) }
             .distinct()
+        // 发现流程在 resolve 持锁期间运行：给整体设时间预算，避免多个候选轮流超时长时间阻塞选路。
+        val deadline = System.currentTimeMillis() + 6000L
         for (base in candidates) {
-            val timeoutMs = when (base) {
+            val remaining = deadline - System.currentTimeMillis()
+            if (remaining < 600L) break
+            val configured = when (base) {
                 fallback -> FALLBACK_TIMEOUT_MS
                 norm(settings.lanUrl) -> LAN_TIMEOUT_MS
                 else -> PROBE_TIMEOUT_MS
             }
+            // fetchInfo 内会做 health + info 两次请求，单次超时按剩余预算的一半分配。
+            val timeoutMs = minOf(configured.toLong(), (remaining / 2).coerceAtLeast(400L)).toInt()
             val info = runCatching { fetchInfo(base, settings, pinnedId, timeoutMs) }.getOrNull() ?: continue
             val reportedId = info.optString("server_id").trim()
             if (reportedId.isBlank() || reportedId != pinnedId) continue
@@ -533,34 +533,9 @@ object Endpoints {
         val identityOk: Boolean = false,
     )
 
-    /** pairing 前必须已验证身份；连接函数内部再次校验，绝不把 Cookie 发给未验证地址。 */
-    private fun pairLan(base: String, settings: Settings) {
-        val target = norm(base)
-        if (!UrlPolicy.isHttps(target) || !isVerifiedTarget(target, settings)) return
-        runCatching {
-            val conn = connect(
-                target, "/workbench/api/pair", "POST", "{}", settings, LAN_TIMEOUT_MS,
-                withCredentials = true,
-            )
-            try {
-                if (conn.responseCode !in 200..299) return@runCatching
-                conn.headerFields.entries
-                    .filter { it.key?.equals("Set-Cookie", ignoreCase = true) == true }
-                    .flatMap { it.value.orEmpty() }
-                    .forEach { header ->
-                        Regex("wb_device=([0-9a-fA-F]{16,64})").find(header)?.let {
-                            settings.deviceCookie = it.groupValues[1]
-                        }
-                    }
-            } finally {
-                conn.disconnect()
-            }
-        }
-    }
-
     /**
      * 两阶段探测：先用无凭据 /api/health 比对 pinned server_id；一致才标记 verified 并带凭据
-     * 调 /api/templates 检查登录/配对状态。期间绝不向未验证主机发送 Cookie。
+     * 调 /api/templates 检查登录状态。期间绝不向未验证主机发送 Cookie。
      */
     private fun probe(base: String, settings: Settings, timeoutMs: Int = PROBE_TIMEOUT_MS): ProbeResult {
         val target = norm(base)
@@ -674,7 +649,6 @@ object Endpoints {
             }
             val cookies = buildList {
                 if (settings.sessionToken.isNotBlank()) add("wb_session=${settings.sessionToken}")
-                if (settings.deviceCookie.isNotBlank()) add("wb_device=${settings.deviceCookie}")
             }
             if (cookies.isNotEmpty()) conn.setRequestProperty("Cookie", cookies.joinToString("; "))
         }
