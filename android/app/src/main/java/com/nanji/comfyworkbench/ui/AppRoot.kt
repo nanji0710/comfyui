@@ -257,7 +257,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         val changed = nextAdmin != isAdmin || (nextRole.isNotBlank() && nextRole != accountRole)
         isAdmin = nextAdmin
         if (nextRole.isNotBlank()) accountRole = nextRole
-        if (persist && (changed || WorkbenchStore.me == null)) WorkbenchStore.saveMe(me)
+        // 剩余额度也要跟着刷新：首页服务卡和模板表单页都读 WorkbenchStore.me?.remaining
+        val quotaChanged = WorkbenchStore.me?.remaining != me.remaining || WorkbenchStore.me?.expired != me.expired
+        if (persist && (changed || quotaChanged || WorkbenchStore.me == null)) WorkbenchStore.saveMe(me)
     }
 
     fun refreshAccountRole() {
@@ -527,6 +529,12 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     LaunchedEffect(monitorSnapshot?.updatedAt) {
         if (RunMonitor.hasFreshActive()) {
             GenerationIslandService.ensureStarted(context)
+        }
+    }
+    // 后台轮询发现会话失效（401）：立即回登录页，不再等 15 秒一次的 /api/me 巡检。
+    LaunchedEffect(monitorSnapshot?.sessionExpired) {
+        if (monitorSnapshot?.sessionExpired == true && !pairGate) {
+            dropSession("登录已过期，或已在其他设备登录/被停用，请重新登录")
         }
     }
 
@@ -999,7 +1007,7 @@ private fun LoginScreen(
             .fillMaxSize()
             .background(
                 Brush.linearGradient(
-                    listOf(Color(0xFFFBFBFD), Color(0xFFF0F2F8)),
+                    listOf(GlassColors.PageTop, GlassColors.Bg),
                 )
             ),
     ) {
@@ -1193,7 +1201,7 @@ private fun LoginScreen(
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .background(Color.White.copy(alpha = 0.78f), RoundedCornerShape(15.dp))
+                        .background(GlassColors.Surface.copy(alpha = 0.78f), RoundedCornerShape(15.dp))
                         .border(1.dp, GlassColors.Line.copy(alpha = 0.55f), RoundedCornerShape(15.dp))
                         .padding(start = 13.dp, end = 8.dp, top = 7.dp, bottom = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1201,14 +1209,14 @@ private fun LoginScreen(
                     GlassIconView(
                         GlassIcon.Wifi,
                         Modifier.size(18.dp),
-                        tint = if (vpnOn) Color(0xFF1B9E4B) else GlassColors.InkSoft,
+                        tint = if (vpnOn) GlassColors.OkInk else GlassColors.InkSoft,
                     )
                     Spacer(Modifier.width(9.dp))
                     Text(
                         if (vpnOn) "Tailscale 已连接" else "Tailscale 未连接",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (vpnOn) Color(0xFF238C4A) else GlassColors.InkSoft,
+                        color = if (vpnOn) GlassColors.OkInk else GlassColors.InkSoft,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -1227,7 +1235,7 @@ private fun LoginScreen(
                             if (vpnOn) "已连接" else "打开",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = if (vpnOn) GlassColors.InkSoft else Color(0xFF187F3E),
+                            color = if (vpnOn) GlassColors.InkSoft else GlassColors.OkInk,
                         )
                     }
                 }
@@ -1305,7 +1313,7 @@ private fun LoginField(
                     Text(
                         placeholder,
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
-                        color = Color(0xFFA0A0A8),
+                        color = GlassColors.Placeholder,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1354,12 +1362,12 @@ private fun RouteSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {
@@ -1381,7 +1389,7 @@ private fun RouteSheet(
             Spacer(Modifier.height(12.dp))
             RouteOption(
                 icon = GlassIcon.Wifi,
-                iconTint = Color(0xFF168C42),
+                iconTint = GlassColors.OkInk,
                 iconBg = GlassColors.GreenSoft,
                 title = "自动选路",
                 subtitle = "同 Wi-Fi 优先局域网",

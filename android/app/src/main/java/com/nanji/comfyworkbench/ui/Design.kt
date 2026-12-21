@@ -58,49 +58,102 @@ import kotlinx.coroutines.launch
 /* ───────────────────────── 颜色 ───────────────────────── */
 
 /**
- * 方案 B「秩序与轻盈」统一色板（iOS 原生浅色分组）。
+ * 方案 B「秩序与轻盈」统一色板（iOS 原生分组），支持浅色 / 深色两套语义色。
+ *
+ * 浅色值保持原样；深色值由 [setDark] 切换，所有属性都是 getter，Compose 读取时会
+ * 订阅内部状态并在切换主题时自动重组。
  *
  * 旧字段（Mint / MintDeep / PageTop…）保留为语义别名，降低旧调用点迁移成本；
  * 新界面优先用 Blue / Surface / Bg / Label 这套明确命名。
  */
 object GlassColors {
-    val Ink = Color(0xFF111114)
-    val InkSoft = Color(0xFF62626A)
-    val InkFaint = Color(0xFF92929A)
+    private val darkState = androidx.compose.runtime.mutableStateOf(false)
+    val isDark: Boolean get() = darkState.value
 
-    val Blue = Color(0xFF0A7CFF)
-    val BlueDeep = Color(0xFF0067E6)
-    val BlueSoft = Color(0xFFE9F3FF)
+    fun setDark(dark: Boolean) {
+        if (darkState.value != dark) darkState.value = dark
+    }
+
+    private fun pick(light: Color, dark: Color): Color = if (isDark) dark else light
+
+    val Ink: Color get() = pick(Color(0xFF111114), Color(0xFFF2F2F7))
+    val InkSoft: Color get() = pick(Color(0xFF62626A), Color(0xFFA1A1AA))
+    val InkFaint: Color get() = pick(Color(0xFF92929A), Color(0xFF7C7C86))
+
+    val Blue: Color get() = pick(Color(0xFF0A7CFF), Color(0xFF3D9BFF))
+    val BlueDeep: Color get() = pick(Color(0xFF0067E6), Color(0xFF66B6FF))
+    val BlueSoft: Color get() = pick(Color(0xFFE9F3FF), Color(0xFF152A44))
 
     /** 旧绿色主色字段统一映射到蓝色主色。 */
-    val Mint = Blue
-    val MintDeep = BlueDeep
-    val MintLight = Color(0xFF66B6FF)
-    val Cyan = Color(0xFF55B5F2)
-    val Peach = Color(0xFFFFB46B)
+    val Mint: Color get() = Blue
+    val MintDeep: Color get() = BlueDeep
+    val MintLight: Color get() = Color(0xFF66B6FF)
+    val Cyan: Color get() = Color(0xFF55B5F2)
+    val Peach: Color get() = Color(0xFFFFB46B)
 
-    val Green = Color(0xFF2DB65C)
-    val GreenSoft = Color(0xFFE9F8EE)
-    val Danger = Color(0xFFFF453A)
-    val RedSoft = Color(0xFFFFF0EF)
-    val Ok = Green
-    val Warn = Color(0xFFF08B21)
-    val OrangeSoft = Color(0xFFFFF3E5)
-    val Info = Blue
-    val Purple = Color(0xFF625BF6)
-    val PurpleSoft = Color(0xFFEEEDFF)
+    val Green: Color get() = pick(Color(0xFF2DB65C), Color(0xFF34C759))
+    val GreenSoft: Color get() = pick(Color(0xFFE9F8EE), Color(0xFF17331F))
+    val Danger: Color get() = pick(Color(0xFFFF453A), Color(0xFFFF5B50))
+    val RedSoft: Color get() = pick(Color(0xFFFFF0EF), Color(0xFF3A1E1C))
+    val Ok: Color get() = Green
+    val Warn: Color get() = pick(Color(0xFFF08B21), Color(0xFFFF9F0A))
+    val OrangeSoft: Color get() = pick(Color(0xFFFFF3E5), Color(0xFF3A2A16))
+    val Info: Color get() = Blue
+    val Purple: Color get() = pick(Color(0xFF625BF6), Color(0xFF8B85FF))
+    val PurpleSoft: Color get() = pick(Color(0xFFEEEDFF), Color(0xFF24224A))
 
-    val Surface = Color(0xFFFFFFFF)
-    val Surface2 = Color(0xFFF7F7FA)
-    val Surface3 = Color(0xFFECECF0)
-    val Bg = Color(0xFFF2F2F7)
-    val Line = Color(0x243C3C43)
-    val LineStrong = Color(0x383C3C43)
+    val Surface: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF1C1C1E))
+    val Surface2: Color get() = pick(Color(0xFFF7F7FA), Color(0xFF242428))
+    val Surface3: Color get() = pick(Color(0xFFECECF0), Color(0xFF303036))
+    val Bg: Color get() = pick(Color(0xFFF2F2F7), Color(0xFF0F0F12))
+    val Line: Color get() = pick(Color(0x243C3C43), Color(0x2EFFFFFF))
+    val LineStrong: Color get() = pick(Color(0x383C3C43), Color(0x47FFFFFF))
 
     /** 页面底色（和 Background.kt 保持一致）。 */
-    val PageTop = Color(0xFFF7F7FB)
-    val PageMid = Bg
-    val PageBottom = Bg
+    val PageTop: Color get() = pick(Color(0xFFF8F8FC), Color(0xFF17171B))
+    val PageMid: Color get() = Bg
+    val PageBottom: Color get() = Bg
+
+    /* ── 语义补充：替代原先散落在页面里的硬编码色值 ── */
+
+    /** 中性按钮/图标底（原 #EFEFF3）。 */
+    val Fill: Color get() = pick(Color(0xFFEFEFF3), Color(0xFF2E2E33))
+    val FillStrong: Color get() = pick(Color(0xFFE9E9EE), Color(0xFF35353B))
+
+    /** 底部弹层（ModalBottomSheet）底色 / 遮罩 / 拖拽条。 */
+    val Sheet: Color get() = pick(Color(0xFFF8F8FB), Color(0xFF1C1C20))
+    val Scrim: Color get() = pick(Color(0x61101218), Color(0x99000000))
+    val Handle: Color get() = pick(Color(0xFFC7C7CC), Color(0xFF4A4A52))
+
+    /** 深灰正文（原 #383840 / #44444C）。 */
+    val TextStrong: Color get() = pick(Color(0xFF383840), Color(0xFFE5E5EA))
+
+    /** 进度条轨道（原 #E8EDF5 / #E4E4E9）。 */
+    val Track: Color get() = pick(Color(0xFFE8EDF5), Color(0xFF2E3038))
+
+    /** 输入框占位符（原 #A0A0A8）。 */
+    val Placeholder: Color get() = pick(Color(0xFFA0A0A8), Color(0xFF7E7E88))
+
+    /** 选中胶囊底（原黑底白字，深色下反转为浅底深字）。 */
+    val ChipSelectedBg: Color get() = pick(Color(0xFF111114), Color(0xFFE5E5EA))
+    val ChipSelectedFg: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF111114))
+
+    /** 分段控件滑块（原纯白）。 */
+    val SegmentPill: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF3A3A40))
+
+    /** 开关关闭轨道（原 #D1D1D6）。 */
+    val SwitchOff: Color get() = pick(Color(0xFFD1D1D6), Color(0xFF3A3A40))
+
+    /** 玻璃磨砂表面渐变（浅色近白，深色近表面灰）。 */
+    val FrostTop: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF232327))
+    val FrostBottom: Color get() = pick(Color(0xFFFDFDFF), Color(0xFF1C1C20))
+
+    /** 彩色语义文字（浅色深字，深色亮字）。 */
+    val WarnInk: Color get() = pick(Color(0xFF91530D), Color(0xFFFFB454))
+    val OkInk: Color get() = pick(Color(0xFF167C3B), Color(0xFF4CD97B))
+    val DangerInk: Color get() = pick(Color(0xFFC62D25), Color(0xFFFF6961))
+    val PurpleInk: Color get() = pick(Color(0xFF5149D2), Color(0xFFA9A4FF))
+    val BlueInk: Color get() = pick(Color(0xFF174B96), Color(0xFF8CC4FF))
 }
 
 /** 玻璃的“口味”：只影响表面染色，结构/高光/描边全部统一。 */
@@ -153,8 +206,8 @@ fun Modifier.liquidGlass(
     // 保留函数签名（很多公共组件仍在调用），只替换表面材质。
     val surfaceBrush = when (tone) {
         GlassTone.Frost -> Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.99f * bodyAlpha),
-            1f to Color(0xFFFDFDFF).copy(alpha = 0.99f * bodyAlpha),
+            0f to GlassColors.FrostTop.copy(alpha = 0.99f * bodyAlpha),
+            1f to GlassColors.FrostBottom.copy(alpha = 0.99f * bodyAlpha),
         )
         GlassTone.Clear -> Brush.verticalGradient(
             0f to GlassColors.Surface2.copy(alpha = bodyAlpha),

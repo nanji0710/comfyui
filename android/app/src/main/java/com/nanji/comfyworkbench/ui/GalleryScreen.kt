@@ -77,6 +77,7 @@ import com.nanji.comfyworkbench.data.ImageRef
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
+import com.nanji.comfyworkbench.data.withoutSeeds
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -110,6 +111,7 @@ internal fun GalleryScreen(
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDelete by remember { mutableStateOf<List<ImageRef>?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
+    var batchProgress by remember { mutableStateOf<Pair<Int, Int>?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val gridState = WorkbenchStore.galleryScroll
@@ -269,19 +271,32 @@ internal fun GalleryScreen(
         val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
         if (images.isEmpty() || batchBusy) return
         batchBusy = true
+        batchProgress = 0 to images.size
         scope.launch {
             var ok = 0
             var lastError: String? = null
-            for (image in images) {
-                try {
-                    val bytes = api.download(image)
-                    saveImageToGallery(context, bytes, image.filename)
-                    ok += 1
-                } catch (e: Exception) {
-                    lastError = e.message
+            try {
+                for ((index, image) in images.withIndex()) {
+                    try {
+                        val bytes = api.download(image)
+                        saveImageToGallery(context, bytes, image.filename)
+                        ok += 1
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e.message
+                    }
+                    batchProgress = (index + 1) to images.size
                 }
+            } finally {
+                batchBusy = false
+                batchProgress = null
             }
-            batchBusy = false
+            // 批量保存结束后退出选择态（与批量收藏一致），避免底部操作栏一直占着
+            if (ok > 0) {
+                selected = emptySet()
+                selecting = false
+            }
             Toast.makeText(
                 context,
                 if (ok > 0) "已保存 $ok 张到相册" + (lastError?.let { "，${images.size - ok} 张失败" } ?: "")
@@ -521,7 +536,7 @@ internal fun GalleryScreen(
                 )
                 SelectAction(
                     icon = GlassIcon.Download,
-                    label = "保存",
+                    label = batchProgress?.let { (done, total) -> "保存 $done/$total" } ?: "保存",
                     modifier = Modifier.weight(1f),
                     enabled = selected.isNotEmpty() && !batchBusy,
                     onClick = { batchDownload() },
@@ -963,7 +978,7 @@ internal fun GalleryViewer(
                         .fillMaxWidth()
                         .heightIn(min = 46.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(Color.White)
+                        .background(GlassColors.Surface)
                         .clickable(enabled = !busy && run.templateId.isNotBlank()) {
                             if (!busy && run.templateId.isNotBlank()) {
                                 busy = true
@@ -971,6 +986,7 @@ internal fun GalleryViewer(
                                     try {
                                         val startedAt = System.currentTimeMillis()
                                         val newRunId = api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
+                                        WorkbenchStore.saveActiveRun(newRunId, run.templateId, startedAt, run.prompt)
                                         GenerationIslandService.startForRun(
                                             context,
                                             newRunId,
@@ -978,6 +994,7 @@ internal fun GalleryViewer(
                                             startedAt,
                                             1,
                                         )
+                                        runCatching { RunMonitor.refreshNow() }
                                         toast("已提交 1 张")
                                     } catch (e: Exception) {
                                         toast("提交失败：${e.message}")

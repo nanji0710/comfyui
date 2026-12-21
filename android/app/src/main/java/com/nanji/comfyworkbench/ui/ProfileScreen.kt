@@ -58,13 +58,19 @@ import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.UrlPolicy
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
+import coil.annotation.ExperimentalCoilApi
+import coil.imageLoader
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 import org.json.JSONObject
 
 /**
  * 方案 B 的「我的」页：账号卡 + 管理中心入口（管理员）/公网提示 + 资源/连接/账号分组。
  */
+@OptIn(ExperimentalCoilApi::class)
 @Composable
 internal fun ProfileScreen(
     api: WorkbenchApi,
@@ -102,7 +108,17 @@ internal fun ProfileScreen(
     var showSwitch by remember { mutableStateOf(false) }
     var switchAccounts by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var showThemeSheet by remember { mutableStateOf(false) }
+    var themeMode by remember { mutableStateOf(ThemeState.mode) }
+    var cacheSizeText by remember { mutableStateOf("…") }
+    var clearingCache by remember { mutableStateOf(false) }
     val username = settings.savedUsername
+
+    LaunchedEffect(Unit) {
+        cacheSizeText = formatBytes(withContext(Dispatchers.IO) {
+            runCatching { context.imageLoader.diskCache?.size ?: 0L }.getOrDefault(0L)
+        })
+    }
 
     LaunchedEffect(isAdmin, refreshKey, permissionRevision) {
         val epoch = WorkbenchStore.epoch
@@ -192,7 +208,7 @@ internal fun ProfileScreen(
                     Text(
                         accountSubtitle,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = if (adminAccount && !isAdmin) Color(0xFFB8640D) else GlassColors.InkSoft,
+                        color = if (adminAccount && !isAdmin) GlassColors.WarnInk else GlassColors.InkSoft,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -202,7 +218,7 @@ internal fun ProfileScreen(
                     Modifier
                         .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFEFEFF3))
+                        .background(GlassColors.Fill)
                         .clickable(interactionSource = null, indication = null, role = Role.Button) {
                             switchAccounts = null
                             showSwitch = true
@@ -214,7 +230,7 @@ internal fun ProfileScreen(
                         "切换账号",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = Color(0xFF44444C),
+                        color = GlassColors.TextStrong,
                         maxLines = 1,
                     )
                 }
@@ -288,19 +304,19 @@ internal fun ProfileScreen(
                             "需要允许「本地网络」权限",
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFF91530D),
+                            color = GlassColors.WarnInk,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "未授权时无法访问局域网。",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-                            color = Color(0xFF91530D),
+                            color = GlassColors.WarnInk,
                         )
                     }
                     MiniButton(
                         label = "允许本地网络",
-                        color = Color(0xFF91530D),
-                        background = Color.White.copy(alpha = 0.62f),
+                        color = GlassColors.WarnInk,
+                        background = GlassColors.Surface.copy(alpha = 0.62f),
                         onClick = {
                             localNetPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
                         },
@@ -339,6 +355,60 @@ internal fun ProfileScreen(
                         )
                     },
                 )
+                SettingsDivider()
+                SettingsRow(
+                    icon = GlassIcon.Trash,
+                    title = "清除图片缓存",
+                    subtitle = "已缓存 $cacheSizeText",
+                    iconTint = GlassColors.Warn,
+                    iconBg = GlassColors.OrangeSoft,
+                    onClick = {
+                        if (!clearingCache) {
+                            clearingCache = true
+                            scope.launch {
+                                withContext(Dispatchers.IO) {
+                                    runCatching {
+                                        context.imageLoader.memoryCache?.clear()
+                                        context.imageLoader.diskCache?.clear()
+                                    }
+                                }
+                                cacheSizeText = formatBytes(withContext(Dispatchers.IO) {
+                                    runCatching { context.imageLoader.diskCache?.size ?: 0L }.getOrDefault(0L)
+                                })
+                                clearingCache = false
+                                Toast.makeText(context, "图片缓存已清除", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    trailing = {
+                        if (clearingCache) {
+                            Text("清理中…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = GlassColors.InkFaint)
+                        }
+                    },
+                )
+            }
+
+            ProfileSectionLabel("外观")
+            SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
+                SettingsRow(
+                    icon = GlassIcon.Image,
+                    title = "主题",
+                    subtitle = "跟随系统 / 浅色 / 深色",
+                    iconTint = GlassColors.Purple,
+                    iconBg = GlassColors.PurpleSoft,
+                    onClick = { showThemeSheet = true },
+                    trailing = {
+                        Text(
+                            when (themeMode) {
+                                "light" -> "浅色"
+                                "dark" -> "深色"
+                                else -> "跟随系统"
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = GlassColors.InkFaint,
+                        )
+                    },
+                )
             }
 
             ProfileSectionLabel("连接")
@@ -347,7 +417,7 @@ internal fun ProfileScreen(
                     icon = GlassIcon.Wifi,
                     title = "线路与连接",
                     subtitle = "$routeLabel · $host",
-                    iconTint = Color(0xFF168C42),
+                    iconTint = GlassColors.OkInk,
                     iconBg = GlassColors.GreenSoft,
                     onClick = onOpenRoute,
                     trailing = {
@@ -374,8 +444,8 @@ internal fun ProfileScreen(
                     trailing = {
                         IosPill(
                             if (vpnOn) "已连接" else "未连接",
-                            if (vpnOn) Color(0xFF167C3B) else GlassColors.InkSoft,
-                            if (vpnOn) GlassColors.GreenSoft else Color(0xFFEFEFF3),
+                            if (vpnOn) GlassColors.OkInk else GlassColors.InkSoft,
+                            if (vpnOn) GlassColors.GreenSoft else GlassColors.Fill,
                         )
                     },
                 )
@@ -384,7 +454,7 @@ internal fun ProfileScreen(
                     icon = GlassIcon.Terminal,
                     title = "运行诊断",
                     iconTint = GlassColors.InkSoft,
-                    iconBg = Color(0xFFEFEFF3),
+                    iconBg = GlassColors.Fill,
                     onClick = onOpenConnection,
                 )
             }
@@ -396,7 +466,7 @@ internal fun ProfileScreen(
                     title = "全部下线",
                     subtitle = "保留本机登录",
                     iconTint = GlassColors.InkSoft,
-                    iconBg = Color(0xFFEFEFF3),
+                    iconBg = GlassColors.Fill,
                     onClick = {
                         scope.launch {
                             runCatching { api.logoutAll() }
@@ -476,6 +546,32 @@ internal fun ProfileScreen(
         )
     }
 
+    if (showThemeSheet) {
+        val labels = listOf("跟随系统", "浅色", "深色")
+        val currentLabel = when (themeMode) {
+            "light" -> "浅色"
+            "dark" -> "深色"
+            else -> "跟随系统"
+        }
+        OptionSheet(
+            title = "主题",
+            options = labels,
+            selected = currentLabel,
+            onSelect = { label ->
+                val mode = when (label) {
+                    "浅色" -> "light"
+                    "深色" -> "dark"
+                    else -> "system"
+                }
+                themeMode = mode
+                settings.themeMode = mode
+                ThemeState.mode = mode
+                showThemeSheet = false
+            },
+            onDismiss = { showThemeSheet = false },
+        )
+    }
+
     if (confirmLogout) {
         GlassDialog(
             title = "退出登录？",
@@ -488,6 +584,16 @@ internal fun ProfileScreen(
             },
             onDismiss = { confirmLogout = false },
         )
+    }
+}
+
+private fun formatBytes(bytes: Long): String {
+    val b = bytes.coerceAtLeast(0L)
+    return when {
+        b >= 1_073_741_824L -> String.format(Locale.US, "%.2f GB", b / 1_073_741_824.0)
+        b >= 1_048_576L -> String.format(Locale.US, "%.1f MB", b / 1_048_576.0)
+        b >= 1024L -> String.format(Locale.US, "%.0f KB", b / 1024.0)
+        else -> "$b B"
     }
 }
 
@@ -592,9 +698,9 @@ private fun SwitchAccountSheet(
                         IosPill(
                             if (role == "admin") "管理员" else "普通账号",
                             if (role == "admin") GlassColors.BlueDeep else GlassColors.InkSoft,
-                            if (role == "admin") GlassColors.BlueSoft else Color(0xFFEFEFF3),
+                            if (role == "admin") GlassColors.BlueSoft else GlassColors.Fill,
                         )
-                        if (isCurrent) IosPill("当前", Color(0xFF167C3B), GlassColors.GreenSoft)
+                        if (isCurrent) IosPill("当前", GlassColors.OkInk, GlassColors.GreenSoft)
                     }
                 }
                 if (!isCurrent) GlassChevron(Modifier.size(16.dp))
@@ -636,7 +742,7 @@ internal fun ConnectionScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var crashText by remember { mutableStateOf(CrashLog.lastCrash(context)) }
+    var crashHistory by remember { mutableStateOf(CrashLog.history(context)) }
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
     var autoRoute by remember { mutableStateOf(settings.autoRoute) }
     var routeMode by remember { mutableStateOf(settings.routeMode) }
@@ -870,19 +976,19 @@ internal fun ConnectionScreen(
                                 "需要「本地网络」权限",
                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = Color(0xFF91530D),
+                                color = GlassColors.WarnInk,
                             )
                             Text(
                                 "Android 17 需要此权限才能访问局域网。",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = Color(0xFF91530D),
+                                color = GlassColors.WarnInk,
                                 lineHeight = 14.sp,
                             )
                         }
                         MiniButton(
                             label = "去授权",
-                            color = Color(0xFF91530D),
-                            background = Color.White.copy(alpha = 0.65f),
+                            color = GlassColors.WarnInk,
+                            background = GlassColors.Surface.copy(alpha = 0.65f),
                             onClick = { LocalNetworkPermission.openSettings(context) },
                         )
                     }
@@ -1014,29 +1120,40 @@ internal fun ConnectionScreen(
                     label = "清空崩溃日志",
                     onClick = {
                         CrashLog.clear(context)
-                        crashText = null
+                        crashHistory = emptyList()
                     },
                 )
             }
-            crashText?.let { log ->
+            if (crashHistory.isNotEmpty()) {
                 Spacer(Modifier.height(12.dp))
                 GlassCard(Modifier.fillMaxWidth()) {
-                    Text("上次崩溃", style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            "崩溃记录（最近 ${crashHistory.size} 份）",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = GlassColors.Danger,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiniButton(
+                            label = "复制最新",
+                            color = GlassColors.BlueDeep,
+                            background = GlassColors.BlueSoft,
+                            onClick = {
+                                crashHistory.firstOrNull()?.second?.let { clipboard.setText(AnnotatedString(it)) }
+                            },
+                        )
+                    }
                     Spacer(Modifier.height(6.dp))
-                    Text(
-                        log.lineSequence().take(8).joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                        color = GlassColors.InkSoft,
-                        maxLines = 8,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    MiniButton(
-                        label = "复制日志",
-                        color = GlassColors.BlueDeep,
-                        background = GlassColors.BlueSoft,
-                        onClick = { clipboard.setText(AnnotatedString(log)) },
-                    )
+                    crashHistory.forEachIndexed { index, (name, log) ->
+                        if (index > 0) Spacer(Modifier.height(8.dp))
+                        Text(
+                            "$name · " + log.lineSequence().take(3).joinToString(" / "),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            color = GlassColors.InkSoft,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }

@@ -24,8 +24,8 @@ android {
         applicationId = "com.nanji.comfyworkbench"
         minSdk = 31
         targetSdk = 36
-        versionCode = 105
-        versionName = "1.0.25"
+        versionCode = 106
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -86,4 +86,5 @@ dependencies {
     // （Android 14 + Adreno 750）采样正常但 blur/vibrancy/lens/highlight 全部静默失效，
     // 玻璃改用「graphicsLayer 截层 + 系统 RenderEffect 模糊 + 渐变材质」（见 ui/LiquidGlass.kt）。
     debugImplementation("androidx.compose.ui:ui-tooling")
+    testImplementation("junit:junit:4.13.2")
 }

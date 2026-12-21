@@ -220,7 +220,3 @@ internal fun dayLabel(ts: Double): String {
 
 internal fun favKey(image: ImageRef): String =
     "${image.type.ifBlank { "output" }}/${image.subfolder.replace("\\", "/")}/${image.filename}"
-
-/** 去掉种子类参数：交给服务端重新随机（「再来一张」必须这样，否则命中缓存返回同一张）。 */
-internal fun Map<String, Any?>.withoutSeeds(): Map<String, Any?> =
-    filterKeys { key -> !key.substringAfterLast('.').lowercase().contains("seed") }

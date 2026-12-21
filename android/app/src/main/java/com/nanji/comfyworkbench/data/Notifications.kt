@@ -63,8 +63,8 @@ object Notifications {
     /**
      * 发一条生成结果通知。
      *
-     * @param status done / error / cancelled
-     * @param error 失败摘要（error 时用，截断到 80 字，避免通知被撑爆）
+     * @param status done / partial / error / cancelled
+     * @param error 失败摘要（error/partial 时用，截断到 80 字，避免通知被撑爆）
      */
     @SuppressLint("MissingPermission")
     fun notifyRunFinished(
@@ -87,6 +87,7 @@ object Notifications {
         val name = templateName.ifBlank { "工作流" }
         val title = when (status) {
             "done" -> "$name 生成完成"
+            "partial" -> "$name 部分完成"
             "error" -> "$name 生成失败"
             "cancelled" -> "$name 已取消"
             else -> return
@@ -99,6 +100,10 @@ object Notifications {
         val body = when (status) {
             "done" -> "$imageCount 张 · 耗时 $cost"
             "cancelled" -> "已取消 · 耗时 $cost"
+            "partial" -> {
+                val reason = error?.trim()?.take(80).orEmpty().ifBlank { "部分图片生成失败" }
+                "已出 $imageCount 张 · $reason · 耗时 $cost"
+            }
             else -> {
                 val reason = error?.trim()?.take(80).orEmpty().ifBlank { "生成过程中出错" }
                 "$reason · 耗时 $cost"

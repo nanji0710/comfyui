@@ -71,6 +71,7 @@ private fun sentClock(seconds: Double): String =
 
 private fun statusLabel(status: String): String = when (status) {
     "done" -> "已完成"
+    "partial" -> "部分完成"
     "running" -> "正在生成"
     "queued" -> "排队中"
     "error" -> "失败"
@@ -90,23 +91,26 @@ private data class StatusLook(val tint: Color, val bg: Color, val icon: GlassIco
 private fun statusLook(status: String): StatusLook = when (status) {
     "running" -> StatusLook(GlassColors.Blue, GlassColors.BlueSoft, GlassIcon.Sparkles)
     "queued" -> StatusLook(GlassColors.Warn, GlassColors.OrangeSoft, GlassIcon.Clock)
-    "done" -> StatusLook(Color(0xFF168C42), GlassColors.GreenSoft, GlassIcon.Check)
+    "done" -> StatusLook(GlassColors.OkInk, GlassColors.GreenSoft, GlassIcon.Check)
+    "partial" -> StatusLook(GlassColors.Warn, GlassColors.OrangeSoft, GlassIcon.Check)
     "error" -> StatusLook(GlassColors.Danger, GlassColors.RedSoft, GlassIcon.Info)
-    "cancelled" -> StatusLook(GlassColors.InkSoft, Color(0xFFEFEFF3), GlassIcon.Close)
-    else -> StatusLook(GlassColors.InkSoft, Color(0xFFEFEFF3), GlassIcon.Clock)
+    "cancelled" -> StatusLook(GlassColors.InkSoft, GlassColors.Fill, GlassIcon.Close)
+    else -> StatusLook(GlassColors.InkSoft, GlassColors.Fill, GlassIcon.Clock)
 }
 
 private fun statusPillBg(status: String): Color = when (status) {
     "running", "queued" -> GlassColors.BlueSoft
     "done" -> GlassColors.GreenSoft
+    "partial" -> GlassColors.OrangeSoft
     "error" -> GlassColors.RedSoft
-    else -> Color(0xFFEFEFF3)
+    else -> GlassColors.Fill
 }
 
 private fun statusPillFg(status: String): Color = when (status) {
     "running", "queued" -> GlassColors.BlueDeep
-    "done" -> Color(0xFF167C3B)
-    "error" -> Color(0xFFC62D25)
+    "done" -> GlassColors.OkInk
+    "partial" -> GlassColors.WarnInk
+    "error" -> GlassColors.DangerInk
     else -> GlassColors.InkSoft
 }
 
@@ -128,6 +132,7 @@ fun QueueScreen(
     val runs = monitorState?.runs ?: WorkbenchStore.queue
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var pendingCancel by remember { mutableStateOf<QueueRun?>(null) }
     val updatedAt = monitorState?.updatedAt?.takeIf { it > 0 } ?: WorkbenchStore.queueAt
     var tick by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(QUEUE_PAGE) }
@@ -237,28 +242,7 @@ fun QueueScreen(
                     items(visibleRuns, key = { it.id }) { run ->
                         TaskCard(
                             run = run,
-                            onCancel = {
-                                scope.launch {
-                                    runCatching { api.cancel(run.id) }
-                                        .onSuccess { cancelled ->
-                                            Toast.makeText(
-                                                context,
-                                                if (cancelled) "已取消" else "任务已经结束",
-                                                Toast.LENGTH_SHORT,
-                                            ).show()
-                                            tick += 1
-                                        }
-                                        .onFailure {
-                                            val code = (it as? com.nanji.comfyworkbench.data.ApiException)?.code
-                                            Toast.makeText(
-                                                context,
-                                                if (code == 404) "任务已经结束" else "取消失败：${it.message}",
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                            tick += 1
-                                        }
-                                }
-                            },
+                            onCancel = { pendingCancel = run },
                             onOpenGallery = onOpenGallery,
                             onOpenTemplate = onOpenTemplate,
                         )
@@ -280,6 +264,38 @@ fun QueueScreen(
                 }
             }
         }
+    }
+    pendingCancel?.let { run ->
+        GlassDialog(
+            title = "取消生成？",
+            message = "「${run.templateName.ifBlank { "未命名工作流" }}」正在生成，取消后本次进度将丢失，需要重新提交。",
+            confirmLabel = "取消生成",
+            danger = true,
+            onConfirm = {
+                pendingCancel = null
+                scope.launch {
+                    runCatching { api.cancel(run.id) }
+                        .onSuccess { cancelled ->
+                            Toast.makeText(
+                                context,
+                                if (cancelled) "已取消" else "任务已经结束",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                            tick += 1
+                        }
+                        .onFailure {
+                            val code = (it as? com.nanji.comfyworkbench.data.ApiException)?.code
+                            Toast.makeText(
+                                context,
+                                if (code == 404) "任务已经结束" else "取消失败：${it.message}",
+                                Toast.LENGTH_LONG,
+                            ).show()
+                            tick += 1
+                        }
+                }
+            },
+            onDismiss = { pendingCancel = null },
+        )
     }
 }
 
@@ -309,6 +325,11 @@ private fun TaskCard(
     val totalCount = run.totalCount
     val subtitle = when {
         run.status == "error" && !run.error.isNullOrBlank() -> run.error.orEmpty()
+        run.status == "partial" -> listOfNotNull(
+            run.error?.trim()?.takeIf { it.isNotBlank() } ?: "部分图片生成失败",
+            "$totalCount 张",
+            source,
+        ).joinToString(" · ")
         active -> "剩余 ${run.remainingCount} 张 / 共 $totalCount 张 · ${activeStatusText(run)} · $source"
         else -> "$totalCount 张 · $source"
     }
@@ -400,12 +421,12 @@ private fun TaskCard(
                         )
                         MiniButton(
                             label = "取消",
-                            color = Color(0xFFC62D25),
+                            color = GlassColors.DangerInk,
                             background = GlassColors.RedSoft,
                             onClick = onCancel,
                         )
                     }
-                    run.status == "done" -> {
+                    run.status == "done" || run.status == "partial" -> {
                         MiniButton(
                             label = "看作品",
                             color = GlassColors.BlueDeep,
@@ -439,7 +460,7 @@ private fun TaskProgressBar(progress: Int? = null) {
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xFFE8EDF5)),
+                .background(GlassColors.Track),
         ) {
             Box(
                 Modifier
@@ -466,7 +487,7 @@ private fun TaskProgressBar(progress: Int? = null) {
             .fillMaxWidth()
             .height(4.dp)
             .clip(RoundedCornerShape(50))
-            .background(Color(0xFFE8EDF5)),
+            .background(GlassColors.Track),
     ) {
         val track = maxWidth
         Box(

@@ -259,10 +259,10 @@ fun IosFilterChip(
             .heightIn(min = 40.dp)
             .then(
                 if (selected) {
-                    Modifier.background(GlassColors.Ink, shape)
+                    Modifier.background(GlassColors.ChipSelectedBg, shape)
                 } else {
                     Modifier
-                        .background(Color.White.copy(alpha = 0.9f), shape)
+                        .background(GlassColors.Surface.copy(alpha = 0.9f), shape)
                         .border(1.dp, GlassColors.Line, shape)
                 }
             )
@@ -281,7 +281,7 @@ fun IosFilterChip(
             GlassIconView(
                 leadingIcon,
                 Modifier.size(14.dp),
-                tint = if (selected) Color.White else GlassColors.InkSoft,
+                tint = if (selected) GlassColors.ChipSelectedFg else GlassColors.InkSoft,
                 filled = selected && leadingIcon == GlassIcon.Heart,
             )
         }
@@ -289,7 +289,7 @@ fun IosFilterChip(
             label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) Color.White else GlassColors.InkSoft,
+            color = if (selected) GlassColors.ChipSelectedFg else GlassColors.InkSoft,
             maxLines = 1,
         )
     }
@@ -326,7 +326,7 @@ fun GlassSegmented(
                 .height(38.dp)
                 .graphicsLayer { translationX = cell.toPx() * pillProgress }
                 .shadow(1.dp, pillShape, clip = false, ambientColor = Color(0x29181E2A), spotColor = Color(0x33181E2A))
-                .background(Color.White, pillShape),
+                .background(GlassColors.SegmentPill, pillShape),
         )
         Row(Modifier.fillMaxWidth().height(38.dp)) {
             options.forEachIndexed { index, label ->
@@ -455,7 +455,7 @@ fun GlassTextField(
     }
     val fieldBg = when {
         !enabled -> GlassColors.Surface2
-        focused -> Color.White
+        focused -> GlassColors.Surface
         else -> GlassColors.Surface2
     }
     Column(modifier.fillMaxWidth()) {
@@ -501,7 +501,7 @@ fun GlassTextField(
                             Text(
                                 placeholder,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                color = Color(0xFFA0A0A8),
+                                color = GlassColors.Placeholder,
                             )
                         }
                         inner()
@@ -531,7 +531,7 @@ fun GlassSwitch(
             .width(50.dp)
             .height(31.dp)
             .clip(CircleShape)
-            .background(if (checked) GlassColors.Green else Color(0xFFD1D1D6))
+            .background(if (checked) GlassColors.Green else GlassColors.SwitchOff)
             .clickable(
                 enabled = enabled,
                 interactionSource = null,
@@ -563,7 +563,7 @@ fun GlassCheckbox(
     Box(
         modifier
             .size(24.dp)
-            .background(if (checked) GlassColors.Blue else Color.White, shape)
+            .background(if (checked) GlassColors.Blue else GlassColors.Surface, shape)
             .border(1.5.dp, if (checked) GlassColors.Blue else GlassColors.LineStrong, shape)
             .clickable(
                 enabled = enabled,
@@ -654,12 +654,12 @@ fun OptionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {

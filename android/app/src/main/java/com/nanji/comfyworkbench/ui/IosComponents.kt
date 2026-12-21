@@ -58,7 +58,7 @@ fun IosNavBar(
     Column(
         modifier
             .fillMaxWidth()
-            .background(Color(0xFFF7F7FA))
+            .background(GlassColors.Surface2)
             .statusBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
@@ -473,8 +473,8 @@ fun MiniButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    color: Color = Color(0xFF44444C),
-    background: Color = Color(0xFFEFEFF3),
+    color: Color = GlassColors.TextStrong,
+    background: Color = GlassColors.Fill,
     enabled: Boolean = true,
     leadingIcon: GlassIcon? = null,
 ) {

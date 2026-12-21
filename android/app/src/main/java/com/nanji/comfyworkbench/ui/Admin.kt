@@ -490,7 +490,7 @@ private fun AdminCenter(
                     SettingsRow(
                         icon = GlassIcon.Folder,
                         title = "模板管理",
-                        iconTint = Color(0xFF168C42),
+                        iconTint = GlassColors.OkInk,
                         iconBg = GlassColors.GreenSoft,
                         showChevron = false,
                         trailing = {
@@ -547,7 +547,7 @@ private fun AdminCenter(
                                 Spacer(Modifier.width(5.dp))
                                 MiniButton(
                                     "删除",
-                                    color = Color(0xFFC62D25),
+                                    color = GlassColors.DangerInk,
                                     background = GlassColors.RedSoft,
                                     onClick = { onDeleteTemplate(tpl) },
                                 )
@@ -616,7 +616,7 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = if (status == null) GlassColors.InkSoft else Color(0xFF167C3B),
+                    color = if (status == null) GlassColors.InkSoft else GlassColors.OkInk,
                     maxLines = 1,
                 )
             }
@@ -718,7 +718,7 @@ private fun HealthMetric(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Color(0xFFE4E4E9)),
+                .background(GlassColors.Track),
         ) {
             Box(
                 Modifier
@@ -893,7 +893,7 @@ private fun RemoteIconAction(icon: GlassIcon, description: String, onClick: () -
         Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(11.dp))
-            .background(Color.White)
+            .background(GlassColors.Surface)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -1031,10 +1031,10 @@ private fun AccountCard(
                     IosPill(
                         if (isAdmin) "管理员" else "普通账号",
                         if (isAdmin) GlassColors.BlueDeep else GlassColors.InkSoft,
-                        if (isAdmin) GlassColors.BlueSoft else Color(0xFFEFEFF3),
+                        if (isAdmin) GlassColors.BlueSoft else GlassColors.Fill,
                     )
-                    if (isCurrent) IosPill("当前账号", Color(0xFF167C3B), GlassColors.GreenSoft)
-                    if (account.disabled) IosPill("已禁用", Color(0xFFC62D25), GlassColors.RedSoft)
+                    if (isCurrent) IosPill("当前账号", GlassColors.OkInk, GlassColors.GreenSoft)
+                    if (account.disabled) IosPill("已禁用", GlassColors.DangerInk, GlassColors.RedSoft)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
@@ -1117,9 +1117,9 @@ private fun AccountAction(
             fontWeight = FontWeight.SemiBold,
             color = when {
                 !enabled -> GlassColors.InkFaint.copy(alpha = 0.55f)
-                danger -> Color(0xFFC62D25)
+                danger -> GlassColors.DangerInk
                 primaryBlue -> GlassColors.BlueDeep
-                else -> Color(0xFF45454D)
+                else -> GlassColors.TextStrong
             },
             maxLines = 1,
         )
@@ -1286,12 +1286,12 @@ private fun TemplatePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {

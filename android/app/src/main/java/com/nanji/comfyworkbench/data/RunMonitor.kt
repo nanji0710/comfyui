@@ -196,19 +196,21 @@ object RunMonitor {
         lastSuccessAt = now
         failureCount = 0
         val previous = _state.value
-        _state.value = Snapshot(runs, now, false, lastSuccessAt, false)
+        // 同一进行中任务的进度只增不减，避免进度条先退回去再涨上来（25%→0%→25%）。
+        val stable = mergeQueueProgress(previous?.runs, runs)
+        _state.value = Snapshot(stable, now, false, lastSuccessAt, false)
         // 进度步数每秒都在变，不能每步都写盘；状态/剩余张数变化立即落盘，纯进度变化最多 5 秒写一次。
-        val signature = runs.joinToString("|") {
+        val signature = stable.joinToString("|") {
             "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}"
         }
         val persist = signature != lastPersistSignature ||
             now - lastPersistAt > 5000L ||
-            previous?.runs?.map { it.id } != runs.map { it.id }
+            previous?.runs?.map { it.id } != stable.map { it.id }
         if (persist) {
             lastPersistSignature = signature
             lastPersistAt = now
         }
-        WorkbenchStore.saveQueue(runs, persist)
+        WorkbenchStore.saveQueue(stable, persist)
     }
 
     private suspend fun fetchOnce(): Result<List<QueueRun>> = fetchLock.withLock {

@@ -85,6 +85,9 @@ object WorkbenchStore {
     var activeRuns: Map<String, ActiveRun> = emptyMap()
         private set
 
+    /** 模板 id -> 表单草稿（参数值 / 随机种子开关 / 张数 / 专业模式），进程被杀后回来不丢输入。 */
+    private val drafts = HashMap<String, JSONObject>()
+
     var me: Me? = null
         private set
     var meAt: Long = 0L
@@ -197,6 +200,12 @@ object WorkbenchStore {
                     runCatching { details[id] = parseDetail(obj.getJSONObject(id)) }
                 }
             }
+            sp.getString("drafts", null)?.let { text ->
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                obj?.keys()?.forEach { id ->
+                    runCatching { drafts[id] = obj.getJSONObject(id) }
+                }
+            }
         }
     }
 
@@ -264,6 +273,49 @@ object WorkbenchStore {
     }
 
     fun activeRun(templateId: String): ActiveRun? = activeRuns[templateId]
+
+    /* ───────────────── 表单草稿 ───────────────── */
+
+    fun draft(templateId: String): JSONObject? = drafts[templateId]?.let { JSONObject(it.toString()) }
+
+    fun saveDraft(
+        templateId: String,
+        values: Map<String, Any?>,
+        randomSeeds: Map<String, Boolean>,
+        batch: Int,
+        pro: Boolean,
+    ) {
+        if (templateId.isBlank()) return
+        val valuesJson = JSONObject()
+        values.forEach { (key, value) ->
+            when (value) {
+                is String -> valuesJson.put(key, value)
+                is Boolean -> valuesJson.put(key, value)
+                is Number -> if (value.toDouble().isFinite()) valuesJson.put(key, value) else Unit
+                else -> Unit
+            }
+        }
+        val seedsJson = JSONObject()
+        randomSeeds.forEach { (key, value) -> seedsJson.put(key, value) }
+        val draft = JSONObject().apply {
+            put("values", valuesJson)
+            put("random_seeds", seedsJson)
+            put("batch", batch)
+            put("pro", pro)
+            put("at", System.currentTimeMillis())
+        }
+        drafts[templateId] = draft
+        val all = JSONObject()
+        drafts.forEach { (id, value) -> all.put(id, value) }
+        persist("drafts", all)
+    }
+
+    fun clearDraft(templateId: String) {
+        if (drafts.remove(templateId) == null) return
+        val all = JSONObject()
+        drafts.forEach { (id, value) -> all.put(id, value) }
+        persist("drafts", all)
+    }
 
     /** 提交成功后立刻落盘：页面被销毁 / App 被杀，重新进模板还能接着轮询。 */
     fun saveActiveRun(
@@ -338,6 +390,7 @@ object WorkbenchStore {
         queue = null
         queueAt = 0
         activeRuns = emptyMap()
+        drafts.clear()
         me = null
         meAt = 0
         devices = null

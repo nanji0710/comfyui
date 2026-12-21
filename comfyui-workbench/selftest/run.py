@@ -85,6 +85,50 @@ async def fake_set_running(request: web.Request) -> web.Response:
 
 fake.router.add_get("/queue", fake_queue)
 fake.router.add_post("/__running", fake_set_running)
+
+# ── 假的 ComfyUI WebSocket：让插件的进度监听线程连上来，测试可通过 /__progress 推事件 ──
+import asyncio  # noqa: E402
+
+WS_QUEUES: list[asyncio.Queue] = []
+
+
+async def fake_ws(request: web.Request) -> web.WebSocketResponse:
+    ws = web.WebSocketResponse()
+    await ws.prepare(request)
+    queue: asyncio.Queue = asyncio.Queue()
+    WS_QUEUES.append(queue)
+
+    async def pump() -> None:
+        while not ws.closed:
+            message = await queue.get()
+            if message is None:
+                break
+            await ws.send_str(message)
+
+    pump_task = asyncio.create_task(pump())
+    try:
+        async for _ in ws:
+            pass
+    finally:
+        pump_task.cancel()
+        if queue in WS_QUEUES:
+            WS_QUEUES.remove(queue)
+    return ws
+
+
+async def fake_progress(request: web.Request) -> web.Response:
+    body = await request.json()
+    message = json.dumps(body, ensure_ascii=False)
+    sent = 0
+    for queue in list(WS_QUEUES):
+        queue.put_nowait(message)
+        sent += 1
+    return web.json_response({"ok": True, "sent": sent, "clients": len(WS_QUEUES)})
+
+
+fake.router.add_get("/ws", fake_ws)
+fake.router.add_post("/__progress", fake_progress)
+fake.router.add_get("/__ws_clients", lambda request: web.json_response({"clients": len(WS_QUEUES)}))
 fake.router.add_get(
     "/system_stats",
     lambda request: web.json_response(

@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +91,7 @@ import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
 import com.nanji.comfyworkbench.data.prepareImageForUpload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import java.math.BigDecimal
 
@@ -135,6 +137,7 @@ internal fun TemplateFormScreen(
     val lastDrawnPartIds = remember(template.id) { mutableStateMapOf<String, Map<String, String>>() }
     var xhhImport by remember(template.id) { mutableStateOf(false) }
     var showPromotionPrompt by remember(template.id) { mutableStateOf(false) }
+    var showCancelConfirm by remember(template.id) { mutableStateOf(false) }
     var viewMode by remember(template.id) { mutableStateOf(FormView.Form) }
     // 只有从本页表单主动进入生成页时才把「返回」当回表单；从任务页直接查看进度时返回应回到任务页。
     var enteredGeneratingFromForm by remember(template.id) { mutableStateOf(false) }
@@ -310,7 +313,7 @@ internal fun TemplateFormScreen(
         run = info
         hydratePromptValues(info.params)
         WorkbenchStore.clearActiveRun(template.id)
-        if (info.status == "done" || info.status == "error") {
+        if (info.status == "done" || info.status == "partial" || info.status == "error") {
             Notifications.notifyRunFinished(
                 context = context,
                 templateName = template.name,
@@ -429,6 +432,7 @@ internal fun TemplateFormScreen(
     }
 
     LaunchedEffect(template.id) {
+        // 先铺模板默认值，再用上次草稿覆盖（进程被系统回收 / App 被杀后回来输入不丢）
         template.params.forEach { spec ->
             if (spec.random) randomSeeds[spec.key] = true
             values[spec.key] = when (spec.type) {
@@ -439,6 +443,42 @@ internal fun TemplateFormScreen(
                 "image" -> ""
                 else -> spec.default ?: ""
             }
+        }
+        val draft = WorkbenchStore.draft(template.id) ?: return@LaunchedEffect
+        val savedValues = draft.optJSONObject("values")
+        if (savedValues != null) {
+            template.params.forEach { spec ->
+                if (!savedValues.has(spec.key) || savedValues.isNull(spec.key)) return@forEach
+                val restoredValue = when (spec.type) {
+                    "number" -> savedValues.optDouble(spec.key, Double.NaN)
+                        .takeIf { it.isFinite() }
+                        ?.let { if (spec.integer) it.toLong() else it }
+                        ?: return@forEach
+                    "bool" -> savedValues.optBoolean(spec.key, spec.default as? Boolean ?: false)
+                    else -> savedValues.optString(spec.key)
+                }
+                values[spec.key] = restoredValue
+            }
+        }
+        val savedSeeds = draft.optJSONObject("random_seeds")
+        if (savedSeeds != null) {
+            template.params.forEach { spec ->
+                if (spec.random && savedSeeds.has(spec.key)) {
+                    randomSeeds[spec.key] = savedSeeds.optBoolean(spec.key, true)
+                }
+            }
+        }
+        draft.optInt("batch", 0).takeIf { it in listOf(1, 2, 4, 8) }?.let { batch = it }
+        if (draft.optBoolean("pro", false)) pro = true
+    }
+
+    // 表单变化自动存草稿：稍作防抖，避免输入每个字符都写盘。
+    LaunchedEffect(template.id) {
+        snapshotFlow {
+            Triple(values.toMap(), randomSeeds.toMap(), batch to pro)
+        }.collectLatest { (valueMap, seedMap, batchPro) ->
+            delay(350)
+            WorkbenchStore.saveDraft(template.id, valueMap, seedMap, batchPro.first, batchPro.second)
         }
     }
 
@@ -671,9 +711,12 @@ internal fun TemplateFormScreen(
                                         )
                                         Spacer(Modifier.height(3.dp))
                                         Text(
-                                            "${template.params.size} 个参数",
+                                            buildString {
+                                                append("${template.params.size} 个参数")
+                                                WorkbenchStore.me?.remaining?.let { append(" · 剩 $it 张") }
+                                            },
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                            color = GlassColors.InkSoft,
+                                            color = if ((WorkbenchStore.me?.remaining ?: 1) <= 0) GlassColors.Danger else GlassColors.InkSoft,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -698,11 +741,11 @@ internal fun TemplateFormScreen(
                                     verticalAlignment = Alignment.Top,
                                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                                 ) {
-                                    GlassIconView(GlassIcon.Lock, Modifier.size(15.dp), tint = Color(0xFF9B590F))
+                                    GlassIconView(GlassIcon.Lock, Modifier.size(15.dp), tint = GlassColors.WarnInk)
                                     Text(
                                         "普通账号：仅可修改提示词、参考图和随机种子",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
-                                        color = Color(0xFF9B590F),
+                                        color = GlassColors.WarnInk,
                                     )
                                 }
                             }
@@ -792,7 +835,7 @@ internal fun TemplateFormScreen(
                                             Box(
                                                 Modifier
                                                     .size(30.dp)
-                                                    .background(Color.White.copy(alpha = 0.72f), RoundedCornerShape(10.dp)),
+                                                    .background(GlassColors.Surface.copy(alpha = 0.72f), RoundedCornerShape(10.dp)),
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = GlassColors.BlueDeep)
@@ -803,13 +846,13 @@ internal fun TemplateFormScreen(
                                                     "小黑盒导入",
                                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                                     fontWeight = FontWeight.Bold,
-                                                    color = Color(0xFF0A4FA8),
+                                                    color = GlassColors.BlueInk,
                                                     maxLines = 1,
                                                 )
                                                 Text(
                                                     "从帖子提取提示词",
                                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                    color = Color(0xFF5A7FAF),
+                                                    color = GlassColors.InkSoft,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
@@ -827,7 +870,7 @@ internal fun TemplateFormScreen(
                                             "参考图",
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                                             fontWeight = FontWeight.Bold,
-                                            color = Color(0xFF383840),
+                                            color = GlassColors.TextStrong,
                                         )
                                         Spacer(Modifier.width(6.dp))
                                         IosPill("可选", GlassColors.BlueDeep, GlassColors.BlueSoft)
@@ -863,7 +906,7 @@ internal fun TemplateFormScreen(
                                     Box(
                                         Modifier
                                             .size(38.dp)
-                                            .background(Color.White, RoundedCornerShape(12.dp)),
+                                            .background(GlassColors.Surface, RoundedCornerShape(12.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         GlassIconView(GlassIcon.Image, Modifier.size(19.dp), tint = GlassColors.InkSoft)
@@ -874,7 +917,7 @@ internal fun TemplateFormScreen(
                                             "当前工作流不读取参考图",
                                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                             fontWeight = FontWeight.SemiBold,
-                                            color = Color(0xFF46464E),
+                                            color = GlassColors.TextStrong,
                                         )
                                     }
                                 }
@@ -901,7 +944,7 @@ internal fun TemplateFormScreen(
                                         "专业参数",
                                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                                         fontWeight = FontWeight.Bold,
-                                        color = Color(0xFF383840),
+                                        color = GlassColors.TextStrong,
                                     )
                                     Spacer(Modifier.height(10.dp))
                                     extras.forEachIndexed { index, spec ->
@@ -1073,7 +1116,7 @@ internal fun TemplateFormScreen(
                         batch = batch,
                         onGenerate = { startGenerate() },
                         onViewProgress = { showGeneratingFromForm() },
-                        onCancel = { cancelCurrent() },
+                        onCancel = { showCancelConfirm = true },
                     )
                 }
             }
@@ -1093,7 +1136,7 @@ internal fun TemplateFormScreen(
                 onBack = handleGeneratingBack,
                 onOpenTasks = onOpenTasks,
                 onOpenGallery = onOpenGallery,
-                onCancel = { cancelCurrent() },
+                onCancel = { showCancelConfirm = true },
                 onRetry = { startGenerate() },
                 onAdjust = {
                     run = null
@@ -1177,6 +1220,20 @@ internal fun TemplateFormScreen(
             onDismiss = { showPromotionPrompt = false },
         )
     }
+
+    if (showCancelConfirm) {
+        GlassDialog(
+            title = "取消生成？",
+            message = "「${template.name}」正在生成，取消后本次进度将丢失，需要重新提交。",
+            confirmLabel = "取消生成",
+            danger = true,
+            onConfirm = {
+                showCancelConfirm = false
+                cancelCurrent()
+            },
+            onDismiss = { showCancelConfirm = false },
+        )
+    }
 }
 
 /* ───────────────────────── 顶栏 / 底部操作条 ───────────────────────── */
@@ -1186,7 +1243,7 @@ private fun FormTopBar(name: String, onBack: () -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color(0xFFF7F7FA))
+            .background(GlassColors.Surface2)
             .statusBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
@@ -1254,7 +1311,7 @@ private fun FormBottomBar(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(Color(0xFFF7F7FA)),
+            .background(GlassColors.Surface2),
     ) {
         Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
         Column(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)) {
@@ -1391,11 +1448,20 @@ private fun GeneratingView(
         ?: run?.progress?.takeIf { it in 0..100 }
         ?: -1
     val done = status == "done"
+    val partial = status == "partial"
     val cancelled = status == "cancelled"
-    val failed = status == "error" || status == "partial" || (!busy && run == null && error != null)
-    val title = if (done) "生成完成" else "生成任务"
     val images = remember(run) {
         run?.items?.flatMap { it.images }?.distinctBy { favKey(it) }.orEmpty()
+    }
+    // partial（部分完成）：已经出图就按结果页展示已成功的图，并提示失败张数；一张都没出才走失败页。
+    val partialWithImages = partial && images.isNotEmpty()
+    val completed = done || partialWithImages
+    val failed = status == "error" || (partial && !partialWithImages) ||
+        (!busy && run == null && error != null)
+    val title = when {
+        done -> "生成完成"
+        partialWithImages -> "部分完成"
+        else -> "生成任务"
     }
     val elapsedSec = ((nowMs - startedAt) / 1000).coerceAtLeast(0)
 
@@ -1408,14 +1474,16 @@ private fun GeneratingView(
         )
         Box(Modifier.weight(1f)) {
             when {
-                done -> DoneBody(
+                completed -> DoneBody(
                     api = api,
                     template = template,
                     run = run,
                     images = images,
                     promptText = promptText,
                     elapsedSec = elapsedSec,
+                    partial = partialWithImages,
                     onOpenGallery = onOpenGallery,
+                    onRetry = onRetry,
                 )
                 cancelled -> CancelBody()
                 failed -> FailedBody(
@@ -1436,7 +1504,7 @@ private fun GeneratingView(
         Column(
             Modifier
                 .fillMaxWidth()
-                .background(Color(0xFFF7F7FA))
+                .background(GlassColors.Surface2)
                 .navigationBarsPadding(),
         ) {
             Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
@@ -1446,7 +1514,7 @@ private fun GeneratingView(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when {
-                    done -> {
+                    completed -> {
                         SoftActionButton("继续调整", onClick = onAdjust, modifier = Modifier.weight(0.72f))
                         GlassButton(
                             onClick = onOpenGallery,
@@ -1635,7 +1703,7 @@ private fun RunningBody(
                     Text(
                         promptText.ifBlank { "（未填写提示词）" },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 18.sp),
-                        color = Color(0xFF484850),
+                        color = GlassColors.TextStrong,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1709,7 +1777,7 @@ private fun StepConnector(active: Boolean) {
             .padding(top = 12.dp)
             .width(18.dp)
             .height(2.dp)
-            .background(if (active) GlassColors.Green else Color(0xFFE5E5EA)),
+            .background(if (active) GlassColors.Green else GlassColors.Surface3),
     )
 }
 
@@ -1721,8 +1789,13 @@ private fun DoneBody(
     images: List<ImageRef>,
     promptText: String,
     elapsedSec: Long,
+    partial: Boolean = false,
     onOpenGallery: () -> Unit,
+    onRetry: () -> Unit = {},
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var savingAll by remember { mutableStateOf(false) }
     val columns = if (images.size > 4) 4 else 2
     val negativePrompt = run?.params?.let { params ->
         template.params.firstOrNull { spec ->
@@ -1748,6 +1821,44 @@ private fun DoneBody(
     val viewerItems = remember(galleryRun) { images.map { GalleryItem(it, galleryRun) } }
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
+    val failedItems = remember(run) { run?.items.orEmpty().filter { !it.error.isNullOrBlank() } }
+    val canNotifyNow = remember { Notifications.canNotify(context) }
+    val notificationText = when {
+        !canNotifyNow -> "通知权限未开启"
+        partial -> "部分完成通知已发送"
+        else -> "已发送"
+    }
+
+    fun saveAllToAlbum() {
+        if (images.isEmpty() || savingAll) return
+        savingAll = true
+        scope.launch {
+            var ok = 0
+            var lastError: String? = null
+            try {
+                for (image in images) {
+                    try {
+                        val bytes = api.download(image)
+                        saveImageToGallery(context, bytes, image.filename)
+                        ok += 1
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        lastError = e.message
+                    }
+                }
+            } finally {
+                savingAll = false
+            }
+            Toast.makeText(
+                context,
+                if (ok > 0) "已保存 $ok 张到相册" + (lastError?.let { "，${images.size - ok} 张失败" } ?: "")
+                else "保存失败：${lastError ?: "未知错误"}",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -1756,7 +1867,7 @@ private fun DoneBody(
     ) {
         Column(Modifier.padding(horizontal = 18.dp).padding(top = 14.dp)) {
             Text(
-                "作品完成了",
+                if (partial) "部分作品完成了" else "作品完成了",
                 style = MaterialTheme.typography.headlineSmall.copy(
                     fontSize = 25.sp,
                     letterSpacing = (-0.7).sp,
@@ -1772,6 +1883,31 @@ private fun DoneBody(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (partial) {
+            val failReason = failedItems.firstOrNull()?.error?.trim()?.take(80).orEmpty()
+            Row(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 10.dp)
+                    .fillMaxWidth()
+                    .background(GlassColors.OrangeSoft, RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                GlassIconView(GlassIcon.Info, Modifier.size(15.dp), tint = GlassColors.WarnInk)
+                Text(
+                    if (failedItems.isNotEmpty()) {
+                        "本次有 ${failedItems.size} 张未生成" + (failReason.takeIf { it.isNotBlank() }?.let { "：$it" } ?: "") +
+                            "。已成功的图片保留在上方。"
+                    } else {
+                        "部分图片生成失败，已成功的图片保留在上方。"
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                    color = GlassColors.WarnInk,
+                )
+            }
         }
         if (images.isEmpty()) {
             EmptyState(
@@ -1814,12 +1950,34 @@ private fun DoneBody(
                                         .align(Alignment.TopStart)
                                         .padding(9.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.White.copy(alpha = 0.92f))
+                                        .background(GlassColors.Surface.copy(alpha = 0.92f))
                                         .padding(horizontal = 7.dp, vertical = 4.dp),
                                 )
                             }
                         }
                         repeat(columns - row.size) { Spacer(Modifier.weight(1f)) }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    SoftActionButton(
+                        text = if (savingAll) "保存中…" else if (images.size > 1) "全部保存到相册" else "保存到相册",
+                        onClick = { saveAllToAlbum() },
+                        modifier = Modifier.weight(1f),
+                        enabled = !savingAll,
+                    )
+                    GlassButton(
+                        onClick = { if (!savingAll) onRetry() },
+                        filled = true,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                        Spacer(Modifier.width(6.dp))
+                        Text("再来一张", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
                 }
             }
@@ -1832,7 +1990,7 @@ private fun DoneBody(
             Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
             ResultInfoRow("提示词", promptText.ifBlank { "—" })
             Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
-            ResultInfoRow("完成通知", "已发送")
+            ResultInfoRow("完成通知", notificationText)
         }
     }
     viewerItem?.let { item ->
@@ -1949,7 +2107,7 @@ private fun ChoiceField(
                     spec.label,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF383840),
+                    color = GlassColors.TextStrong,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2010,10 +2168,10 @@ private fun ChoiceField(
             Box(
                 Modifier
                     .size(24.dp)
-                    .background(Color(0xFFEFEFF3), RoundedCornerShape(8.dp)),
+                    .background(GlassColors.Fill, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = Color(0xFF777780))
+                GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = GlassColors.InkSoft)
             }
             Spacer(Modifier.width(5.dp))
         }
@@ -2093,10 +2251,10 @@ private fun ParamField(
                 Spacer(Modifier.width(6.dp))
                 if (!isAdmin) {
                     Box(
-                        Modifier.size(24.dp).background(Color(0xFFEFEFF3), RoundedCornerShape(8.dp)),
+                        Modifier.size(24.dp).background(GlassColors.Fill, RoundedCornerShape(8.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = Color(0xFF777780))
+                        GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = GlassColors.InkSoft)
                     }
                     Spacer(Modifier.width(5.dp))
                 }
@@ -2169,10 +2327,10 @@ private fun ParamField(
                     if (!isAdmin) {
                         Spacer(Modifier.width(6.dp))
                         Box(
-                            Modifier.size(24.dp).background(Color(0xFFEFEFF3), RoundedCornerShape(8.dp)),
+                            Modifier.size(24.dp).background(GlassColors.Fill, RoundedCornerShape(8.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = Color(0xFF777780))
+                            GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = GlassColors.InkSoft)
                         }
                         Spacer(Modifier.width(6.dp))
                     } else {
@@ -2284,7 +2442,7 @@ private fun ReferenceImageField(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(15.dp))
-                    .background(Color(0xFFF6FAFF))
+                    .background(GlassColors.BlueSoft)
                     .dashedBorder(GlassColors.Blue.copy(alpha = 0.38f), 1.dp, 15.dp)
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -2318,7 +2476,7 @@ private fun ReferenceImageField(
                             if (uploading && galleryBusyKey == null) "上传中…" else "相册上传",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF174B96),
+                            color = GlassColors.BlueInk,
                             maxLines = 1,
                         )
                     }
@@ -2350,7 +2508,7 @@ private fun ReferenceImageField(
                             "从作品选择",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFF174B96),
+                            color = GlassColors.BlueInk,
                             maxLines = 1,
                         )
                     }
@@ -2395,7 +2553,7 @@ private fun ReferenceImageField(
                     Modifier
                         .size(44.dp)
                         .clip(CircleShape)
-                        .background(Color.White)
+                        .background(GlassColors.Surface)
                         .clickable {
                             name = ""
                             uploadError = null
@@ -2487,12 +2645,12 @@ internal fun GalleryImagePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {

@@ -359,12 +359,12 @@ fun ReverseTagSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!busy && !generating && !saving) onDismiss() },
         sheetState = sheetState,
-        containerColor = Color(0xFFF8F8FB),
-        scrimColor = Color(0x61101218),
+        containerColor = GlassColors.Sheet,
+        scrimColor = GlassColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(Color(0xFFC7C7CC)))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
             }
         },
     ) {
@@ -388,7 +388,7 @@ fun ReverseTagSheet(
                     Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFFEDEDF3))
+                        .background(GlassColors.Fill)
                         .clickable(enabled = !busy && !generating && !saving, interactionSource = null, indication = null) { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -403,7 +403,7 @@ fun ReverseTagSheet(
                         .fillMaxWidth()
                         .height(210.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(Color(0xFFEDEDF3)),
+                        .background(GlassColors.Fill),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -462,7 +462,7 @@ fun ReverseTagSheet(
                     "反推提示词（可编辑）",
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Bold,
-                    color = Color(0xFF383840),
+                    color = GlassColors.TextStrong,
                 )
                 if (categories.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
@@ -538,7 +538,7 @@ fun ReverseTagSheet(
                         "选择生成模型",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
-                        color = Color(0xFF383840),
+                        color = GlassColors.TextStrong,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(
