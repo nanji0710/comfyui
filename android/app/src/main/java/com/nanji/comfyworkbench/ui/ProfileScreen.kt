@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,6 +137,13 @@ internal fun ProfileScreen(
     var promptCount by remember { mutableStateOf(WorkbenchStore.prompts?.size ?: 0) }
     var galleryCount by remember {
         mutableStateOf(WorkbenchStore.gallery?.sumOf { it.images.size } ?: 0)
+    }
+    val profileCacheRevision by WorkbenchStore.cacheRevision.collectAsState()
+    LaunchedEffect(profileCacheRevision) {
+        if (promptCount == 0) promptCount = WorkbenchStore.prompts?.size ?: 0
+        if (galleryCount == 0) {
+            galleryCount = WorkbenchStore.gallery?.flatMap { it.images }?.distinctBy { favKey(it) }?.size ?: 0
+        }
     }
     var vpnOn by remember { mutableStateOf(Tailscale.isVpnActive(context)) }
     var showSwitch by remember { mutableStateOf(false) }
