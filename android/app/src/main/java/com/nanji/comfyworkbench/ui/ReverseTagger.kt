@@ -118,7 +118,7 @@ fun ReverseTagSheet(
     }
 
     LaunchedEffect(Unit) {
-        val list = templates.ifEmpty { WorkbenchStore.templates.orEmpty() }
+        val list = templates
         val details = list.mapNotNull { info ->
             runCatching { api.template(info.id) }
                 .getOrNull()
@@ -126,10 +126,7 @@ fun ReverseTagSheet(
         }
         modelOptions = details
         if (selectedModelId.isBlank()) {
-            selectedModelId = (
-                details.firstOrNull { it.name.equals("zimage", ignoreCase = true) }
-                    ?: details.firstOrNull()
-                )?.id.orEmpty()
+            selectedModelId = details.firstOrNull()?.id.orEmpty()
         }
     }
 

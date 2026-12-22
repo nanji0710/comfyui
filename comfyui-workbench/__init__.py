@@ -1003,43 +1003,118 @@ def _save_template(
     """同一来源（工作流）再次发布会更新原模板，不再重复建新的。返回 (id, 是否新建)。"""
     now = time.time()
     with closing(_connect()) as conn:
-        tid = template_id
-        if not tid and source:
-            existing = conn.execute("SELECT id FROM templates WHERE source=?", (source,)).fetchone()
-            if existing is None:
-                # 兼容早期没有 source 的模板：按模板名兜底匹配
-                existing = conn.execute("SELECT id FROM templates WHERE name=?", (name,)).fetchone()
-            if existing is not None:
-                tid = existing["id"]
-        created = False
-        if not tid:
-            tid = uuid.uuid4().hex[:12]
-            created = True
-        else:
-            created = conn.execute("SELECT 1 FROM templates WHERE id=?", (tid,)).fetchone() is None
-        conn.execute(
-            """INSERT INTO templates(id, name, prompt_json, manifest_json, created_at, updated_at, source, sync_hash)
-               VALUES(?,?,?,?,?,?,?,?)
-               ON CONFLICT(id) DO UPDATE SET
-                 name=excluded.name,
-                 prompt_json=excluded.prompt_json,
-                 manifest_json=excluded.manifest_json,
-                 updated_at=excluded.updated_at,
-                 source=excluded.source,
-                 sync_hash=excluded.sync_hash""",
-            (
-                tid,
-                name,
-                json.dumps(prompt, ensure_ascii=False),
-                json.dumps(manifest, ensure_ascii=False),
-                now,
-                now,
-                source,
-                _prompt_hash(prompt),
-            ),
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            tid = template_id
+            if not tid and source:
+                existing = conn.execute("SELECT id FROM templates WHERE source=?", (source,)).fetchone()
+                if existing is None:
+                    # 只兼容早期没有 source 的模板：按模板名兜底，绝不覆盖其他来源的工作流
+                    existing = conn.execute(
+                        "SELECT id FROM templates WHERE name=? AND (source IS NULL OR source='')",
+                        (name,),
+                    ).fetchone()
+                if existing is not None:
+                    tid = existing["id"]
+            created = False
+            if not tid:
+                tid = uuid.uuid4().hex[:12]
+                created = True
+            else:
+                created = conn.execute("SELECT 1 FROM templates WHERE id=?", (tid,)).fetchone() is None
+            conn.execute(
+                """INSERT INTO templates(id, name, prompt_json, manifest_json, created_at, updated_at, source, sync_hash)
+                   VALUES(?,?,?,?,?,?,?,?)
+                   ON CONFLICT(id) DO UPDATE SET
+                     name=excluded.name,
+                     prompt_json=excluded.prompt_json,
+                     manifest_json=excluded.manifest_json,
+                     updated_at=excluded.updated_at,
+                     source=excluded.source,
+                     sync_hash=excluded.sync_hash""",
+                (
+                    tid,
+                    name,
+                    json.dumps(prompt, ensure_ascii=False),
+                    json.dumps(manifest, ensure_ascii=False),
+                    now,
+                    now,
+                    source,
+                    _prompt_hash(prompt),
+                ),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     return tid, created
+
+
+_IMAGE_FILE_RE = re.compile(r"\.(?:png|jpe?g|webp|bmp|gif|tiff?|avif)$", re.IGNORECASE)
+_IMAGE_NAME_TOKEN_RE = re.compile(r"^(?:image|images|img|photo|picture)\d*$")
+_IMAGE_NAME_SUFFIXES = {"input", "name", "file", "filename", "path", "url", "src", "data"}
+
+
+def _is_image_filename(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    text = value.strip().split("?", 1)[0].split("#", 1)[0]
+    return bool(_IMAGE_FILE_RE.search(text))
+
+
+def _name_suggests_image(*values: Any) -> bool:
+    """参数名/标签像不像参考图（支持 image1、image_1、ref_image、参考图 等常见命名）。"""
+    for value in values:
+        text = str(value or "").strip().lower()
+        if not text:
+            continue
+        if re.search(r"(?:参考图|输入图|原始图|参考图片|输入图片|原始图片)$", text) or text in {"图片", "图像"}:
+            return True
+        compact = re.sub(r"[^a-z0-9]+", "_", text).strip("_")
+        parts = [part for part in compact.split("_") if part]
+        if not parts:
+            continue
+        last = parts[-1]
+        if _IMAGE_NAME_TOKEN_RE.fullmatch(last):
+            return True
+        if last.isdigit() and len(parts) >= 2 and _IMAGE_NAME_TOKEN_RE.fullmatch(parts[-2]):
+            return True
+        if last in _IMAGE_NAME_SUFFIXES and any(_IMAGE_NAME_TOKEN_RE.fullmatch(part) for part in parts[:-1]):
+            return True
+    return False
+
+
+def _looks_like_image_param(spec: dict) -> bool:
+    """判断参数是否应作为参考图处理：图片下拉选项、或命名明确是图片输入。"""
+    kind = spec.get("type")
+    if kind == "image":
+        return True
+    if kind not in ("select", "text"):
+        return False
+    options = spec.get("options")
+    values = (
+        [item for item in options if isinstance(item, str) and item.strip()]
+        if isinstance(options, list)
+        else []
+    )
+    if values:
+        return all(_is_image_filename(item) for item in values)
+    return _name_suggests_image(spec.get("input"), spec.get("key"), spec.get("label"))
+
+
+def _manifest_capabilities(manifest: Any) -> tuple[bool, bool]:
+    params = manifest.get("params") if isinstance(manifest, dict) else None
+    has_image = False
+    has_text = False
+    for spec in params if isinstance(params, list) else []:
+        if not isinstance(spec, dict):
+            continue
+        kind = spec.get("type")
+        if kind == "text":
+            has_text = True
+        if kind == "image" or (kind == "select" and _looks_like_image_param(spec)):
+            has_image = True
+    return has_image, has_text
 
 
 def _list_templates() -> list[dict]:
@@ -1052,12 +1127,17 @@ def _list_templates() -> list[dict]:
         try:
             manifest = json.loads(row["manifest_json"])
             count = len(manifest.get("params") or []) if isinstance(manifest, dict) else 0
+            has_image, has_text = _manifest_capabilities(manifest)
         except (ValueError, TypeError):
             count = 0
+            has_image = False
+            has_text = False
         out.append({
             "id": row["id"],
             "name": row["name"],
             "param_count": count,
+            "has_image": has_image,
+            "has_text": has_text,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "source": row["source"],
@@ -1078,9 +1158,29 @@ def _template_names(ids: set[str]) -> set[str]:
 
 def _delete_template(tid: str) -> bool:
     with closing(_connect()) as conn:
-        cur = conn.execute("DELETE FROM templates WHERE id=?", (tid,))
-        conn.commit()
-        return cur.rowcount > 0
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            cur = conn.execute("DELETE FROM templates WHERE id=?", (tid,))
+            if cur.rowcount > 0:
+                rows = conn.execute(
+                    "SELECT id, templates FROM accounts WHERE templates IS NOT NULL"
+                ).fetchall()
+                for row in rows:
+                    try:
+                        allowed = json.loads(row["templates"])
+                    except (TypeError, ValueError):
+                        continue
+                    if isinstance(allowed, list) and tid in allowed:
+                        cleaned = [item for item in allowed if item != tid]
+                        conn.execute(
+                            "UPDATE accounts SET templates=? WHERE id=?",
+                            (json.dumps(cleaned, ensure_ascii=False), row["id"]),
+                        )
+            conn.commit()
+            return cur.rowcount > 0
+        except Exception:
+            conn.rollback()
+            raise
 
 
 def _create_run(
@@ -3287,18 +3387,21 @@ def _coerce(spec: dict, value: Any) -> Any:
     label = spec.get("label") or spec.get("input")
 
     if kind == "number":
-        if isinstance(value, bool):
+        if isinstance(value, bool) or value is None:
             raise ValueError(f"{label}：需要数值")
-        if spec.get("integer"):
-            try:
-                num = int(value)
-            except (TypeError, ValueError):
-                num = int(float(value))
-        else:
-            num = float(value)
+        try:
+            if spec.get("integer"):
+                if isinstance(value, int):
+                    num = value
+                else:
+                    num = int(float(value))
+            else:
+                num = float(value)
+        except (TypeError, ValueError, OverflowError):
+            raise ValueError(f"{label}：需要数值")
+        if isinstance(num, float) and not math.isfinite(num):
+            raise ValueError(f"{label}：需要数值")
         lo, hi = spec.get("min"), spec.get("max")
-        # 数值越界不报错，直接夹到合法区间：种子这类默认值可能来自旧工作流，
-        # 直接拒绝会让用户看到“种子不能大于…”然后整单失败
         if lo is not None and num < lo:
             num = lo
         if hi is not None and num > hi:
@@ -3306,11 +3409,26 @@ def _coerce(spec: dict, value: Any) -> Any:
         return num
 
     if kind == "bool":
-        return bool(value)
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("true", "1", "yes", "on", "是"):
+                return True
+            if text in ("false", "0", "no", "off", "否", ""):
+                return False
+        raise ValueError(f"{label}：需要开关值")
 
     if kind == "select":
         options = spec.get("options") or []
-        if options and value not in options:
+        if options:
+            if value in options:
+                return value
+            for option in options:
+                if str(option) == str(value):
+                    return option
             raise ValueError(f"{label}：不在可选项里")
         return value
 
@@ -3319,9 +3437,21 @@ def _coerce(spec: dict, value: Any) -> Any:
             raise ValueError(f"{label}：请先上传图片")
         if _safe_path_component(value) is None:
             raise ValueError(f"{label}：文件名非法")
+        if os.path.splitext(value.strip())[1].lower() not in _IMAGE_EXTENSIONS:
+            raise ValueError(f"{label}：只支持图片文件")
         return value
 
     return str(value)
+
+
+def _spec_is_random(spec: dict) -> bool:
+    """数值参数是否属于随机种子：显式 random 优先，旧模板缺字段时按 seed 命名兼容。"""
+    if spec.get("type") != "number":
+        return False
+    if "random" in spec and spec.get("random") is not None:
+        return bool(spec.get("random"))
+    text = f"{spec.get('key') or ''} {spec.get('input') or ''}".lower()
+    return "seed" in text
 
 
 def _is_default_value(spec: dict, raw: Any) -> bool:
@@ -3353,7 +3483,7 @@ def _values_for_item(
     item = dict(values)
     explicit_random = random_seed_keys is not None
     for spec in specs:
-        if not spec.get("random") or spec.get("type") != "number":
+        if not _spec_is_random(spec):
             continue
         key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
         raw = item.get(key)
@@ -3422,7 +3552,7 @@ def _apply_params(prompt: dict, specs: list[dict], values: dict) -> dict:
 
         if key in values and values[key] is not None and (values[key] != "" or spec.get("type") == "text"):
             raw = values[key]
-        elif spec.get("random") and spec.get("type") == "number":
+        elif _spec_is_random(spec):
             lo = int(spec.get("min") or 0)
             hi = int(spec.get("max") or 2147483647)
             raw = random.randint(min(lo, hi), max(lo, hi))
@@ -3441,11 +3571,11 @@ def _apply_params(prompt: dict, specs: list[dict], values: dict) -> dict:
 
 
 def _guest_values(specs: list[dict], values: dict) -> dict:
-    """普通设备只能改提示词和自己上传的参考图，其余参数一律用模板里的值（前端会锁，服务端也得认）。"""
+    """普通账号可改提示词、参考图和随机种子（含固定种子），其余参数用模板默认值。"""
     editable = {
         spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
         for spec in specs
-        if spec.get("type") in ("text", "image")
+        if spec.get("type") in ("text", "image") or _spec_is_random(spec)
     }
     return {key: value for key, value in values.items() if key in editable}
 
@@ -5237,12 +5367,16 @@ async def api_template(request: web.Request) -> web.Response:
         return _json_error("模板不存在", 404)
     if not _template_allowed(_request_access(request), row["id"]):
         return _json_error("没有使用这个模板的权限", 403)
+    try:
+        manifest = json.loads(row["manifest_json"])
+    except (TypeError, ValueError):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
     return web.json_response({
         "ok": True,
         "template": {
             "id": row["id"],
             "name": row["name"],
-            "manifest": json.loads(row["manifest_json"]),
+            "manifest": manifest,
             "source": row["source"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -5273,12 +5407,17 @@ async def api_template_save_values(request: web.Request) -> web.Response:
     if not isinstance(values, dict):
         return _json_error("values 必须是对象")
 
-    prompt = json.loads(row["prompt_json"])
-    manifest = json.loads(row["manifest_json"])
+    try:
+        prompt = json.loads(row["prompt_json"])
+        manifest = json.loads(row["manifest_json"])
+    except (TypeError, ValueError):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    if not isinstance(prompt, dict) or not isinstance(manifest, dict):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
     updated = 0
     for spec in manifest.get("params") or []:
-        if spec.get("type") == "text":
-            # 提示词默认始终空白，不保存默认值（靠提示词库复用）
+        if spec.get("type") in ("text", "image"):
+            # 提示词和参考图每次填写，不保存默认值
             continue
         key = spec.get("key")
         if key not in values:
@@ -5297,8 +5436,9 @@ async def api_template_save_values(request: web.Request) -> web.Response:
         spec["default"] = value
         updated += 1
 
-    if updated == 0:
-        return web.json_response({"ok": True, "updated": 0, "note": "提示词默认都是空白，不保存默认值"})
+    cleared = _blank_text_params(prompt, manifest.get("params") or [])
+    if updated == 0 and not cleared:
+        return web.json_response({"ok": True, "updated": 0, "note": "提示词和参考图默认留空，不保存默认值"})
 
     with closing(_connect()) as conn:
         conn.execute(
@@ -5318,10 +5458,10 @@ async def api_template_save_values(request: web.Request) -> web.Response:
 
 
 def _blank_text_params(prompt: dict, params: list[dict]) -> int:
-    """提示词一律留空：模板里不烘焙文本，手机上打开就是空的（填了才用）。"""
+    """提示词和参考图都在手机上每次填写：模板里不烘焙文本/默认图，打开就是空的。"""
     changed = 0
     for spec in params:
-        if spec.get("type") != "text":
+        if spec.get("type") not in ("text", "image"):
             continue
         node = prompt.get(str(spec.get("node")))
         inputs = node.get("inputs") if isinstance(node, dict) else None
@@ -5372,6 +5512,56 @@ def _blank_all_template_prompts() -> None:
         LOGGER.info("workbench: blanked prompts of %s templates", total)
 
 
+def _migrate_image_params() -> None:
+    """历史模板里被识别成下拉的图片参数升级为 image，并清掉烘焙的提示词/参考图默认值（幂等）。"""
+    total = 0
+    with closing(_connect()) as conn:
+        rows = conn.execute("SELECT id, prompt_json, manifest_json FROM templates").fetchall()
+        for row in rows:
+            try:
+                prompt = json.loads(row["prompt_json"])
+                manifest = json.loads(row["manifest_json"])
+                if not isinstance(prompt, dict) or not isinstance(manifest, dict):
+                    continue
+                raw_params = manifest.get("params") or []
+                if not isinstance(raw_params, list):
+                    continue
+                params = [spec for spec in raw_params if isinstance(spec, dict)]
+                changed = False
+                for spec in params:
+                    if spec.get("type") == "select" and _looks_like_image_param(spec):
+                        spec["type"] = "image"
+                        spec["default"] = ""
+                        spec["options"] = None
+                        changed = True
+                    if spec.get("type") == "image":
+                        if spec.get("default") != "":
+                            spec["default"] = ""
+                            changed = True
+                        if spec.get("options") is not None:
+                            spec["options"] = None
+                            changed = True
+                if _blank_text_params(prompt, params):
+                    changed = True
+                if not changed:
+                    continue
+                conn.execute(
+                    "UPDATE templates SET prompt_json=?, manifest_json=?, sync_hash=? WHERE id=?",
+                    (
+                        json.dumps(prompt, ensure_ascii=False),
+                        json.dumps(manifest, ensure_ascii=False),
+                        _prompt_hash(prompt),
+                        row["id"],
+                    ),
+                )
+                total += 1
+            except (TypeError, ValueError, AttributeError):
+                LOGGER.warning("workbench: skip image-param migration for malformed template %s", row["id"])
+        conn.commit()
+    if total:
+        LOGGER.info("workbench: normalized image params for %s templates", total)
+
+
 def _auto_sync_enabled() -> bool:
     return bool(_workbench_config().get("auto_sync", True))
 
@@ -5396,8 +5586,11 @@ async def api_template_sync(request: web.Request) -> web.Response:
     if not isinstance(prompt, dict) or not prompt:
         return _json_error("缺少工作流")
 
-    manifest = json.loads(row["manifest_json"])
-    # 画布上的提示词不写进模板：手机上每次打开都是空白
+    try:
+        manifest = _sanitize_manifest(json.loads(row["manifest_json"]))
+    except (TypeError, ValueError):
+        return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    # 画布上的提示词/参考图不写进模板：手机上每次打开都是空白
     _blank_text_params(prompt, manifest.get("params") or [])
 
     new_hash = _prompt_hash(prompt)
@@ -5423,6 +5616,7 @@ async def api_template_sync(request: web.Request) -> web.Response:
         return _json_error("新工作流里找不到任何已发布参数，请重新发布")
 
     manifest["params"] = kept
+    _normalize_param_labels(prompt, kept)
     with closing(_connect()) as conn:
         conn.execute(
             "UPDATE templates SET prompt_json=?, manifest_json=?, updated_at=?, sync_hash=? WHERE id=?",
@@ -5464,11 +5658,27 @@ async def api_template_rename(request: web.Request) -> web.Response:
     name = str(data.get("name") or "").strip()[:80]
     if not name:
         return _json_error("模板名不能为空")
+    tid = request.match_info["tid"]
     with closing(_connect()) as conn:
-        cur = conn.execute("UPDATE templates SET name=?, updated_at=? WHERE id=?", (name, time.time(), request.match_info["tid"]))
-        conn.commit()
-        if cur.rowcount == 0:
-            return _json_error("模板不存在", 404)
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            row = conn.execute("SELECT name FROM templates WHERE id=?", (tid,)).fetchone()
+            if row is None:
+                conn.rollback()
+                return _json_error("模板不存在", 404)
+            old_name = str(row["name"] or "")
+            conn.execute(
+                "UPDATE templates SET name=?, updated_at=? WHERE id=?",
+                (name, time.time(), tid),
+            )
+            if old_name and old_name != name:
+                conn.execute("UPDATE runs SET template_name=? WHERE template_id=?", (name, tid))
+                conn.execute("UPDATE prompts SET template=? WHERE template=?", (name, old_name))
+                conn.execute("UPDATE prompt_packs SET template=? WHERE template=?", (name, old_name))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     return web.json_response({"ok": True, "name": name})
 
 
@@ -5496,6 +5706,13 @@ def _sanitize_manifest(manifest: Any) -> dict:
         if not isinstance(spec, dict):
             continue
         item = dict(spec)
+        if item.get("type") == "select" and _looks_like_image_param(item):
+            item["type"] = "image"
+            item["default"] = ""
+            item["options"] = None
+        elif item.get("type") == "image":
+            item["default"] = ""
+            item["options"] = None
         for field in ("min", "max", "step"):
             value = item.get(field)
             if field == "step" and isinstance(value, str) and value.strip().lower() == "any":
@@ -5523,6 +5740,73 @@ def _sanitize_manifest(manifest: Any) -> dict:
     return result
 
 
+def _clean_manifest_params(prompt: dict, raw_params: Any) -> list[dict]:
+    """校验发布/恢复的参数清单：节点/输入必须存在，类型/key 合法且唯一，保留数值范围。"""
+    if not isinstance(raw_params, list):
+        raise ValueError("参数清单格式不对")
+    cleaned: list[dict] = []
+    seen_keys: set[str] = set()
+    for spec in raw_params:
+        if not isinstance(spec, dict):
+            raise ValueError("参数清单格式不对")
+        node_id = spec.get("node")
+        input_name = spec.get("input")
+        if isinstance(node_id, bool) or not isinstance(node_id, (str, int)) or str(node_id) == "":
+            raise ValueError("参数清单格式不对")
+        node_id = str(node_id)
+        if not isinstance(input_name, str) or not input_name:
+            raise ValueError("参数清单格式不对")
+        node = prompt.get(node_id)
+        if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
+            raise ValueError(f"工作流里没有节点 {node_id}")
+        if input_name not in node["inputs"]:
+            raise ValueError(f"节点 {node_id} 没有输入 {input_name}")
+
+        kind = spec.get("type") or "text"
+        if kind not in ("text", "number", "bool", "select", "image"):
+            kind = "text"
+        raw_key = spec.get("key")
+        if raw_key is not None and not isinstance(raw_key, str):
+            raise ValueError("参数 key 格式不对")
+        if isinstance(raw_key, str) and raw_key.strip():
+            key = raw_key.strip()
+        else:
+            key = f"{node_id}.{input_name}"
+        if len(key) > 120:
+            raise ValueError("参数 key 太长")
+        if key in seen_keys:
+            raise ValueError(f"参数 key 重复：{key}")
+        seen_keys.add(key)
+        options = spec.get("options")
+        if isinstance(options, list):
+            options = [
+                item for item in options
+                if isinstance(item, (str, int, float, bool)) and not (isinstance(item, float) and not math.isfinite(item))
+            ][:500]
+        else:
+            options = None
+        cleaned.append({
+            "key": key,
+            "node": node_id,
+            "input": input_name,
+            "label": str(spec.get("label") or input_name)[:60],
+            "type": kind,
+            "default": spec.get("default"),
+            "options": options,
+            "min": spec.get("min"),
+            "max": spec.get("max"),
+            "step": spec.get("step"),
+            "multiline": bool(spec.get("multiline")),
+            "integer": bool(spec.get("integer")),
+            "random": bool(spec.get("random")) if "random" in spec else (
+                kind == "number" and "seed" in f"{key} {input_name}".lower()
+            ),
+        })
+    if not cleaned:
+        raise ValueError("没有勾选任何参数")
+    return _sanitize_manifest({"params": cleaned})["params"]
+
+
 @routes.post("/workbench/api/publish")
 async def api_publish(request: web.Request) -> web.Response:
     try:
@@ -5547,36 +5831,10 @@ async def api_publish(request: web.Request) -> web.Response:
         return _json_error("缺少工作流（API 格式）")
     if not isinstance(params, list) or not params:
         return _json_error("没有勾选任何参数")
-
-    cleaned: list[dict] = []
-    for spec in params:
-        if not isinstance(spec, dict):
-            return _json_error("参数清单格式不对")
-        node_id = str(spec.get("node"))
-        input_name = spec.get("input")
-        node = prompt.get(node_id)
-        if not isinstance(node, dict) or not isinstance(node.get("inputs"), dict):
-            return _json_error(f"工作流里没有节点 {node_id}")
-        if input_name not in node["inputs"]:
-            return _json_error(f"节点 {node_id} 没有输入 {input_name}")
-
-        kind = spec.get("type") or "text"
-        if kind not in ("text", "number", "bool", "select", "image"):
-            kind = "text"
-
-        cleaned.append({
-            "key": spec.get("key") or f"{node_id}.{input_name}",
-            "node": node_id,
-            "input": input_name,
-            "label": str(spec.get("label") or input_name)[:60],
-            "type": kind,
-            "default": spec.get("default"),
-            "options": spec.get("options") if isinstance(spec.get("options"), list) else None,
-            "multiline": bool(spec.get("multiline")),
-            "integer": bool(spec.get("integer")),
-            "random": bool(spec.get("random")),
-        })
-    cleaned = _sanitize_manifest({"params": cleaned})["params"]
+    try:
+        cleaned = _clean_manifest_params(prompt, params)
+    except ValueError as exc:
+        return _json_error(str(exc))
 
     source = str(data.get("source") or "").strip()[:200] or None
     _normalize_param_labels(prompt, cleaned)
@@ -5636,9 +5894,14 @@ async def api_generate(request: web.Request) -> web.Response:
         if spec.get("type") != "image":
             continue
         key = spec.get("key") or f"{spec.get('node')}.{spec.get('input')}"
-        if key not in values or values.get(key) in (None, ""):
-            continue
         raw_value = values.get(key)
+        if raw_value in (None, ""):
+            # 客户端没传时校验模板里实际会用的烘焙值，避免旧备份/脏数据绕过归属检查
+            node = template_prompt.get(str(spec.get("node")))
+            node_inputs = node.get("inputs") if isinstance(node, dict) else None
+            raw_value = node_inputs.get(spec.get("input")) if isinstance(node_inputs, dict) else None
+        if raw_value in (None, ""):
+            continue
         if not isinstance(raw_value, str) or _safe_path_component(raw_value) is None:
             return _json_error(f"{spec.get('label') or '图片'}：文件名非法")
         if viewer_owner is not None and not _image_allowed(
@@ -5798,7 +6061,10 @@ def _pre_restore_backup() -> str:
     payload = _export_payload()
     target_dir = os.path.join(_DATA_DIR, "backups")
     os.makedirs(target_dir, exist_ok=True)
-    path = os.path.join(target_dir, "pre-restore-" + time.strftime("%Y%m%d-%H%M%S") + ".json")
+    path = os.path.join(
+        target_dir,
+        "pre-restore-" + time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6] + ".json",
+    )
     tmp = path + "." + uuid.uuid4().hex[:6] + ".tmp"
     try:
         with open(tmp, "w", encoding="utf-8") as handle:
@@ -5883,7 +6149,19 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                     continue
                 tid_candidate = str(template.get("id") or "")
                 tid = tid_candidate if _TEMPLATE_ID_RE.fullmatch(tid_candidate) else uuid.uuid4().hex[:12]
-                manifest = _sanitize_manifest(template.get("manifest"))
+                raw_manifest = template.get("manifest")
+                if not isinstance(raw_manifest, dict):
+                    skipped += 1
+                    continue
+                try:
+                    cleaned_params = _clean_manifest_params(prompt, raw_manifest.get("params"))
+                except ValueError:
+                    skipped += 1
+                    continue
+                manifest = _sanitize_manifest(raw_manifest)
+                manifest["params"] = cleaned_params
+                _normalize_param_labels(prompt, cleaned_params)
+                _blank_text_params(prompt, cleaned_params)
                 source_value = str(template.get("source") or "").strip()[:200] or None
                 conn.execute(
                     """INSERT INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)
@@ -9461,6 +9739,7 @@ _backfill_prompt_categories()
 _dedupe_prompts(None)
 _migrate_prompt_dedupe_keys()
 _blank_all_template_prompts()
+_migrate_image_params()
 _restore_tailscale_state()
 _start_remote()
 _schedule_theme_backfill_startup()

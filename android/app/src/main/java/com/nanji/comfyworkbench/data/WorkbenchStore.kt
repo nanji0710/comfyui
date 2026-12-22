@@ -154,7 +154,11 @@ object WorkbenchStore {
     fun isStale(at: Long, ttl: Long): Boolean =
         at <= 0L || System.currentTimeMillis() - at > ttl
 
-    fun detail(id: String): TemplateDetail? = details[id]
+    fun detail(id: String): TemplateDetail? {
+        val list = templates
+        if (list != null && list.none { it.id == id }) return null
+        return details[id]
+    }
 
     /* ───────────────── 读取磁盘缓存 ───────────────── */
 
@@ -271,14 +275,64 @@ object WorkbenchStore {
             put("admin", admin)
             put("list", templatesJson(list))
         })
+        // 服务端列表是唯一权威：下线的模板不能再通过缓存的详情/草稿打开
+        val allowed = list.map { it.id }.toSet()
+        val removed = details.keys.filter { it !in allowed }
+        if (removed.isNotEmpty()) {
+            removed.forEach { id -> details.remove(id) }
+            persistDetails()
+        }
     }
 
     @Synchronized
     fun saveDetail(detail: TemplateDetail) {
         details[detail.id] = detail
+        persistDetails()
+    }
+
+    @Synchronized
+    fun removeDetail(id: String) {
+        if (details.remove(id) != null) persistDetails()
+    }
+
+    @Synchronized
+    fun templateRenamed(id: String, name: String) {
+        templates = templates?.map { if (it.id == id) it.copy(name = name) else it }
+        adminTemplates = adminTemplates?.map { if (it.id == id) it.copy(name = name) else it }
+        templates?.let { persistTemplates() }
+        details[id]?.let { cached ->
+            details[id] = cached.copy(name = name)
+            persistDetails()
+        }
+    }
+
+    @Synchronized
+    fun templateDeleted(id: String) {
+        templates = templates?.filterNot { it.id == id }
+        adminTemplates = adminTemplates?.filterNot { it.id == id }
+        templates?.let { persistTemplates() }
+        removeDetail(id)
+    }
+
+    private fun persistTemplates() {
+        val list = templates ?: return
+        persist("templates", JSONObject().apply {
+            put("at", templatesAt)
+            put("admin", templatesAdmin)
+            put("list", templatesJson(list))
+        })
+    }
+
+    private fun persistDetails() {
         val all = JSONObject()
         details.forEach { (id, value) -> all.put(id, detailJson(value)) }
         persist("details", all)
+    }
+
+    private fun persistDrafts() {
+        val all = JSONObject()
+        drafts.forEach { (id, value) -> all.put(id, value) }
+        persist("drafts", all)
     }
 
     @Synchronized
@@ -475,6 +529,8 @@ object WorkbenchStore {
                 put("name", t.name)
                 put("param_count", t.paramCount)
                 put("updated_at", t.updatedAt)
+                put("has_image", t.hasImage)
+                put("has_text", t.hasText)
             })
         }
     }
@@ -486,6 +542,8 @@ object WorkbenchStore {
             name = o.optString("name"),
             paramCount = o.optInt("param_count"),
             updatedAt = o.optDouble("updated_at", 0.0),
+            hasImage = o.optBoolean("has_image", false),
+            hasText = o.optBoolean("has_text", false),
         )
     }
 

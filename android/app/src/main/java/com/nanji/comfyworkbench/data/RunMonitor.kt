@@ -202,26 +202,28 @@ object RunMonitor {
         expectedGeneration: Long = generation,
         expectedEpoch: Long = WorkbenchStore.epoch,
     ) {
-        // 网络返回与落盘之间若发生退出登录/换账号，旧账号快照必须丢弃。
-        if (expectedGeneration != generation || expectedEpoch != WorkbenchStore.epoch) return
-        val now = System.currentTimeMillis()
-        lastSuccessAt = now
-        failureCount = 0
-        val previous = _state.value
-        // 进度如实使用服务端返回值：阶段加权后可能回落，不再做客户端只增不减合并。
-        _state.value = Snapshot(runs, now, false, lastSuccessAt, false)
-        // 进度步数每秒都在变，不能每步都写盘；状态/剩余张数变化立即落盘，纯进度变化最多 5 秒写一次。
-        val signature = runs.joinToString("|") {
-            "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}"
+        // 与 reset() 互斥：网络返回、状态更新与落盘之间若切换账号/退出登录，旧账号快照必须整体丢弃。
+        synchronized(lock) {
+            if (expectedGeneration != generation || expectedEpoch != WorkbenchStore.epoch) return
+            val now = System.currentTimeMillis()
+            lastSuccessAt = now
+            failureCount = 0
+            val previous = _state.value
+            // 进度如实使用服务端返回值：阶段加权后可能回落，不再做客户端只增不减合并。
+            _state.value = Snapshot(runs, now, false, lastSuccessAt, false)
+            // 进度步数每秒都在变，不能每步都写盘；状态/剩余张数变化立即落盘，纯进度变化最多 5 秒写一次。
+            val signature = runs.joinToString("|") {
+                "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}"
+            }
+            val persist = signature != lastPersistSignature ||
+                now - lastPersistAt > 5000L ||
+                previous?.runs?.map { it.id } != runs.map { it.id }
+            if (persist) {
+                lastPersistSignature = signature
+                lastPersistAt = now
+            }
+            WorkbenchStore.saveQueue(runs, persist)
         }
-        val persist = signature != lastPersistSignature ||
-            now - lastPersistAt > 5000L ||
-            previous?.runs?.map { it.id } != runs.map { it.id }
-        if (persist) {
-            lastPersistSignature = signature
-            lastPersistAt = now
-        }
-        WorkbenchStore.saveQueue(runs, persist)
     }
 
     private suspend fun fetchOnce(): Result<List<QueueRun>> = fetchLock.withLock {

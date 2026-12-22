@@ -25,6 +25,10 @@ data class TemplateInfo(
     val name: String,
     val paramCount: Int,
     val updatedAt: Double,
+    /** 服务端 manifest 是否包含参考图/图片输入（来自发布的工作流，不按工作流名猜） */
+    val hasImage: Boolean = false,
+    /** 服务端 manifest 是否包含提示词文本输入 */
+    val hasText: Boolean = false,
 )
 
 data class ParamSpec(
@@ -586,6 +590,8 @@ class WorkbenchApi(private val settings: Settings) {
                 name = item.optString("name"),
                 paramCount = item.optInt("param_count"),
                 updatedAt = item.optDouble("updated_at", 0.0),
+                hasImage = item.optBoolean("has_image", false),
+                hasText = item.optBoolean("has_text", false),
             )
         }
         items to json.optBoolean("admin")

@@ -852,7 +852,7 @@ fun XhhPostExtractSheet(
                 throw e
             } catch (e: Exception) {
                 val code = (e as? ApiException)?.errorCode
-                if (code == "need_login" || (e as? ApiException)?.code == 401) {
+                if (code == "need_login" || code == "captcha") {
                     onDismiss()
                     onNeedLogin()
                     return@launch

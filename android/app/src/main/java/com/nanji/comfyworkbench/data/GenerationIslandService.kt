@@ -445,7 +445,7 @@ class GenerationIslandService : Service() {
         ) {
             val app = context.applicationContext
             if (runId.isBlank()) return
-            if (!GenerationIsland.isSupported(app)) return
+            // 无灵动岛能力的设备也启动轮询服务：用低优先级进度通知换后台完成/失败通知
             if (!Notifications.canNotify(app)) return
             if (!Settings(app).hasStoredSession()) return
             val intent = Intent(app, GenerationIslandService::class.java).apply {
@@ -463,7 +463,6 @@ class GenerationIslandService : Service() {
         fun ensureStarted(context: Context) {
             val app = context.applicationContext
             if (running) return
-            if (!GenerationIsland.isSupported(app)) return
             if (!Notifications.canNotify(app)) return
             if (!Settings(app).hasStoredSession()) return
             if (!RunMonitor.hasFreshActive()) return

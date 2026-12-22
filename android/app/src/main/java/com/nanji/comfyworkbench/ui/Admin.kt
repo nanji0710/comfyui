@@ -138,7 +138,7 @@ fun AdminRoot(
                 val remoteResult = remoteDeferred.await()
                 if (WorkbenchStore.acceptLoad(ticket)) {
                     accountsResult.onSuccess { accounts = it }.onFailure { error = it.message }
-                    templatesResult.onSuccess { templates = it }
+                    templatesResult.onSuccess { templates = it }.onFailure { error = it.message }
                     runsResult.onSuccess { runs = it }
                     remoteResult.onSuccess { remote = it }
                     WorkbenchStore.saveAdmin(
@@ -173,6 +173,8 @@ fun AdminRoot(
                 block()
                 if (message != null) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                 reload += 1
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 error = e.message ?: "操作失败"
                 Toast.makeText(context, error, Toast.LENGTH_LONG).show()
@@ -279,7 +281,7 @@ fun AdminRoot(
                         title = "删除这个工作流？",
                         message = "只从工作台下线，电脑上的原文件不变。",
                         confirmLabel = "删除",
-                    ) { act { api.deleteTemplate(tpl.id) } }
+                    ) { act { api.deleteTemplate(tpl.id); WorkbenchStore.templateDeleted(tpl.id) } }
                 },
                 onOpenAccounts = { manageAccounts = true },
                 onRefresh = { if (!loading) reload += 1 },
@@ -322,7 +324,10 @@ fun AdminRoot(
                     onClick = {
                         val name = renameText.trim()
                         rename = null
-                        if (name.isNotBlank()) act { api.renameTemplate(tpl.id, name) }
+                        if (name.isNotBlank()) act {
+                            api.renameTemplate(tpl.id, name)
+                            WorkbenchStore.templateRenamed(tpl.id, name)
+                        }
                     },
                     filled = true,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),

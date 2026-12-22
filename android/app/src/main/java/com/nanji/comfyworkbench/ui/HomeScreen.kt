@@ -100,7 +100,9 @@ internal fun HomeScreen(
     onOpenXhhFeed: () -> Unit = {},
     refreshKey: Int = 0,
 ) {
-    var items by remember { mutableStateOf(WorkbenchStore.templates) }
+    // 只有本次向服务端确认过的列表才渲染；磁盘缓存只作为详情/草稿存储，不直接当可用工作流
+    var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
+    var templatesConfirmed by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var remainingNow by remember { mutableStateOf(remaining ?: WorkbenchStore.me?.remaining) }
@@ -129,15 +131,34 @@ internal fun HomeScreen(
         onDispose { RunMonitor.unwatch("home") }
     }
 
+    suspend fun refreshTemplateList(clearOnFailure: Boolean) {
+        val ticket = WorkbenchStore.beginLoad("home", "templates")
+        runCatching { api.templates() }
+            .onSuccess { (list, admin) ->
+                if (!WorkbenchStore.acceptLoad(ticket)) return@onSuccess
+                WorkbenchStore.saveTemplates(list, admin)
+                items = list
+                updatedAt = WorkbenchStore.templatesAt
+                templatesConfirmed = true
+                failed = null
+            }
+            .onFailure { failure ->
+                if (!WorkbenchStore.acceptLoad(ticket)) return@onFailure
+                val apiError = failure as? ApiException
+                if (apiError?.errorCode == "password_change_required") {
+                    onPasswordRequired()
+                    return@onFailure
+                }
+                if (clearOnFailure || !templatesConfirmed) {
+                    items = emptyList()
+                    templatesConfirmed = false
+                }
+                failed = failure.message ?: "读取工作流失败"
+            }
+    }
+
     LaunchedEffect(reload) {
-        val force = reload > 0
-        if (!force && items != null &&
-            !WorkbenchStore.isStale(WorkbenchStore.templatesAt, WorkbenchStore.TTL_TEMPLATES)
-        ) {
-            remainingNow = WorkbenchStore.me?.remaining ?: remainingNow
-            updatedAt = WorkbenchStore.templatesAt
-            return@LaunchedEffect
-        }
+        // 每次进入/刷新都向服务端确认已发布的工作流列表，缓存只用于首帧占位
         loading = true
         failed = null
         val meTicket = WorkbenchStore.beginLoad("home", "me")
@@ -177,14 +198,17 @@ internal fun HomeScreen(
                         WorkbenchStore.saveTemplates(list, admin)
                         items = list
                         updatedAt = WorkbenchStore.templatesAt
+                        templatesConfirmed = true
+                        failed = null
                     }.onFailure {
                         val apiError = it as? ApiException
                         if (apiError?.errorCode == "password_change_required") {
                             onPasswordRequired()
                         } else {
-                            failed = it.message
+                            items = emptyList()
+                            templatesConfirmed = false
+                            failed = it.message ?: "读取工作流失败"
                         }
-                        if (items == null) items = emptyList()
                     }
                 }
             }
@@ -237,6 +261,21 @@ internal fun HomeScreen(
                     runCatching { RunMonitor.refreshNow(minIntervalMs = if (force) 0L else 600L) }
                 }
             }
+        }
+    }
+
+    // 从二级页/管理页返回或切换线路时立即重新确认模板；停留首页期间定时静默同步
+    var observedRefreshKey by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(refreshKey) {
+        val previous = observedRefreshKey
+        observedRefreshKey = refreshKey
+        if (previous == null || previous == refreshKey) return@LaunchedEffect
+        refreshTemplateList(clearOnFailure = false)
+    }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(20_000)
+            if (!loading) refreshTemplateList(clearOnFailure = false)
         }
     }
 
@@ -421,9 +460,7 @@ internal fun HomeScreen(
                                 DiagCard(checks) { reload += 1 }
                             }
                         } else {
-                            val featured = list.firstOrNull {
-                                it.name.contains("zimage", true) && !it.name.contains("upscale", true)
-                            } ?: list.first()
+                            val featured = list.first()
                             FeaturedTemplateCard(featured) { onOpenTemplate(featured.id) }
                             val rest = list.filter { it.id != featured.id }
                             rest.chunked(3).forEach { row ->
@@ -904,34 +941,26 @@ private data class TemplateLook(
     val bg: Color,
 )
 
+/** 卡片文案只按服务端模板能力（是否有参考图/提示词）生成，不按具体工作流名称特调。 */
 private fun lookOf(tpl: TemplateInfo): TemplateLook {
-    val name = tpl.name.lowercase()
     return when {
-        name.contains("upscale") || tpl.name.contains("放大") -> TemplateLook(
-            tag = "高清放大",
-            headline = "先出图，\n再做 2K / 4K",
-            desc = "文生图 + 2K / 4K 放大",
-            icon = GlassIcon.Bolt,
-            tint = GlassColors.WarnInk,
-            bg = GlassColors.OrangeSoft,
-        )
-        name.contains("qwen-t2i") || (name.contains("qwen") && name.contains("t2i")) -> TemplateLook(
-            tag = "快速出片",
-            headline = "千问文生图，\n快速出片",
-            desc = "千问文生图 · 快速出片",
-            icon = GlassIcon.Sparkles,
-            tint = GlassColors.BlueDeep,
-            bg = GlassColors.BlueSoft,
-        )
-        name.contains("qwen") -> TemplateLook(
+        tpl.hasImage && tpl.hasText -> TemplateLook(
             tag = "参考图编辑",
             headline = "上传参考图，\n按描述修改",
-            desc = "参考图修图 · 保持主体",
+            desc = "参考图编辑 · 保持主体",
             icon = GlassIcon.Image,
             tint = GlassColors.PurpleInk,
             bg = GlassColors.PurpleSoft,
         )
-        name.contains("zimage") -> TemplateLook(
+        tpl.hasImage -> TemplateLook(
+            tag = "图片处理",
+            headline = "上传图片，\n直接生成",
+            desc = "图片处理 · 按模板处理",
+            icon = GlassIcon.Image,
+            tint = GlassColors.PurpleInk,
+            bg = GlassColors.PurpleSoft,
+        )
+        tpl.hasText -> TemplateLook(
             tag = "文生图",
             headline = "把一句话\n变成一幅画",
             desc = "文生图 · 提示词创作",

@@ -1037,9 +1037,9 @@ async function importBackup(file) {
   const counts = backupImportPayload(payload);
   const ok = await wbConfirm({
     title: "导入备份",
-    body: `导入会覆盖本地数据：\n• 模板：${counts.templates} 个\n• 提示词：${counts.prompts} 条\n\n系统会在导入前自动备份当前数据，导入后不能撤销。`,
+    body: `导入会把备份写入本地数据：\n• 模板：${counts.templates} 个\n• 提示词：${counts.prompts} 条\n\n同 id 模板会覆盖，已有提示词/搭配包保留。导入前会自动备份当前数据。`,
     danger: true,
-    confirmText: "覆盖并导入",
+    confirmText: "导入并恢复",
   });
   if (!ok) return;
 
@@ -1055,8 +1055,8 @@ async function importBackup(file) {
       });
       const skipped = result.skipped ? `，跳过 ${result.skipped} 个` : "";
       const where = result.pre_restore ? `到 ${result.pre_restore}` : "";
-      el("backup-note").textContent = `最近导入：恢复 ${result.restored} 个模板${skipped}。导入前的旧数据已自动备份${where}。`;
-      wbNotify(`已恢复 ${result.restored} 个模板${skipped}；导入前的旧数据已自动备份${where}`, "ok", 9000);
+      el("backup-note").textContent = `最近导入：写入 ${result.restored} 条记录${skipped}。导入前的旧数据已自动备份${where}。`;
+      wbNotify(`已写入 ${result.restored} 条记录${skipped}；导入前的旧数据已自动备份${where}`, "ok", 9000);
       markUpdated("backup");
       await loadTemplates();
       return true;
