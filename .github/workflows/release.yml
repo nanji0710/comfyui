@@ -1,6 +1,6 @@
 name: 自动发布
 
-# 每次 push 到 main：自动递增版本号 → 更新 version.json / README 版本日志 → 打包签名 Release APK
+# 每次 push 到 main：自动递增版本号 → 更新 version.json → 打包签名 Release APK
 # → 提交版本号并打 Tag → 发布 GitHub Release 并上传 APK。
 # 后续只要普通 git push 到 main，手机 App 的「检查更新」就能看到并下载新版本。
 on:
@@ -130,7 +130,7 @@ jobs:
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add android/app/build.gradle.kts version.json README.md
+          git add android/app/build.gradle.kts version.json
           git commit -m "chore(release): v${VERSION} [skip ci]"
           git push origin HEAD:refs/heads/main
           git tag -a "$TAG" -m "ComfyUI Workbench $VERSION"
