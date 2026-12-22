@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import org.json.JSONArray
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -125,6 +128,10 @@ object WorkbenchStore {
     @Volatile
     var status: org.json.JSONObject? = null
 
+    private val _cacheRevision = MutableStateFlow(0L)
+    /** 后台缓存解析完成后递增；页面可据此把晚到的缓存补进界面。 */
+    val cacheRevision: StateFlow<Long> = _cacheRevision.asStateFlow()
+
     val templatesScroll = LazyListState()
     val galleryScroll = LazyGridState()
     val queueScroll = LazyListState()
@@ -157,7 +164,13 @@ object WorkbenchStore {
     fun detail(id: String): TemplateDetail? {
         val list = templates
         if (list != null && list.none { it.id == id }) return null
-        return details[id]
+        details[id]?.let { return it }
+        // 冷启动后台解析尚未完成时按需读取单个详情，离线也能打开已缓存的模板。
+        val sp = prefs ?: return null
+        val raw = sp.getString("details", null) ?: return null
+        return runCatching {
+            JSONObject(raw).optJSONObject(id)?.let { parseDetail(it) }
+        }.getOrNull()?.also { details[id] = it }
     }
 
     /* ───────────────── 读取磁盘缓存 ───────────────── */
@@ -194,19 +207,6 @@ object WorkbenchStore {
                 )
                 meAt = obj.optLong("at")
             }
-            sp.getString("prompts", null)?.let { text ->
-                val obj = JSONObject(text)
-                prompts = parsePrompts(obj.optJSONArray("list") ?: JSONArray())
-                promptsAt = obj.optLong("at")
-            }
-            sp.getString("gallery", null)?.let { text ->
-                val obj = JSONObject(text)
-                gallery = parseGallery(obj.optJSONArray("list") ?: JSONArray())
-                favorites = obj.optJSONArray("favorites")?.let { arr ->
-                    (0 until arr.length()).map { arr.getString(it) }.toSet()
-                }
-                galleryAt = obj.optLong("at")
-            }
             sp.getString("queue", null)?.let { text ->
                 val obj = JSONObject(text)
                 queue = parseQueue(obj.optJSONArray("list") ?: JSONArray())
@@ -234,18 +234,56 @@ object WorkbenchStore {
                     }
                 }
             }
-            sp.getString("details", null)?.let { text ->
-                val obj = JSONObject(text)
-                obj.keys().forEach { id ->
-                    runCatching { details[id] = parseDetail(obj.getJSONObject(id)) }
-                }
-            }
             sp.getString("drafts", null)?.let { text ->
                 val obj = runCatching { JSONObject(text) }.getOrNull()
                 obj?.keys()?.forEach { id ->
                     runCatching { drafts[id] = obj.getJSONObject(id) }
                 }
             }
+        }
+        // 词库/图库/模板详情通常体积最大，放到后台线程解析，避免冷启动主线程卡顿；
+        // 解析完成后只在缓存没有被更新网络结果覆盖时回填。
+        val promptsText = sp.getString("prompts", null)
+        val galleryText = sp.getString("gallery", null)
+        val detailsText = sp.getString("details", null)
+        if (promptsText != null || galleryText != null || detailsText != null) {
+            val loadEpoch = epoch
+            Thread({
+                synchronized(this@WorkbenchStore) {
+                    if (loadEpoch != epoch) return@synchronized
+                    runCatching {
+                        promptsText?.let { text ->
+                            val obj = JSONObject(text)
+                            val at = obj.optLong("at")
+                            if (prompts == null || promptsAt < at) {
+                                prompts = parsePrompts(obj.optJSONArray("list") ?: JSONArray())
+                                promptsAt = at
+                            }
+                        }
+                        galleryText?.let { text ->
+                            val obj = JSONObject(text)
+                            val at = obj.optLong("at")
+                            if (gallery == null || galleryAt < at) {
+                                gallery = parseGallery(obj.optJSONArray("list") ?: JSONArray())
+                                val favs = obj.optJSONArray("favorites")?.let { arr ->
+                                    (0 until arr.length()).map { arr.getString(it) }.toSet()
+                                }
+                                if (favorites == null || galleryAt < at) favorites = favs
+                                galleryAt = at
+                            }
+                        }
+                        detailsText?.let { text ->
+                            val obj = JSONObject(text)
+                            obj.keys().forEach { id ->
+                                if (!details.containsKey(id)) {
+                                    runCatching { details[id] = parseDetail(obj.getJSONObject(id)) }
+                                }
+                            }
+                        }
+                    }
+                    _cacheRevision.value += 1L
+                }
+            }, "wb-cache-load").apply { isDaemon = true; start() }
         }
     }
 

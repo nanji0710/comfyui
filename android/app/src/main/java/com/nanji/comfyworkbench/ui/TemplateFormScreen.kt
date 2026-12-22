@@ -66,6 +66,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -2717,11 +2719,12 @@ private fun ReferenceImageField(
                         .size(44.dp)
                         .clip(CircleShape)
                         .background(GlassColors.Surface)
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             uploadError = null
                             galleryError = null
                             onChange("")
-                        },
+                        }
+                        .semantics { contentDescription = "移除参考图" },
                     contentAlignment = Alignment.Center,
                 ) {
                     GlassIconView(GlassIcon.Close, Modifier.size(16.dp), tint = GlassColors.Danger)
@@ -2860,7 +2863,7 @@ internal fun GalleryImagePickerSheet(
                 else -> {
                     Spacer(Modifier.height(10.dp))
                     LazyVerticalGrid(
-                        columns = GridCells.Fixed(3),
+                        columns = GridCells.Adaptive(minSize = 96.dp),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 480.dp),
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
                         horizontalArrangement = Arrangement.spacedBy(5.dp),

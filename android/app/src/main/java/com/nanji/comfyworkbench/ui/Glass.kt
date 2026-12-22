@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -532,12 +533,12 @@ fun GlassSwitch(
             .height(31.dp)
             .clip(CircleShape)
             .background(if (checked) GlassColors.Green else GlassColors.SwitchOff)
-            .clickable(
+            .toggleable(
+                value = checked,
                 enabled = enabled,
-                interactionSource = null,
-                indication = null,
                 role = Role.Switch,
-            ) { onCheckedChange(!checked) }
+                onValueChange = onCheckedChange,
+            )
             .alpha(if (enabled) 1f else 0.5f)
             .padding(2.dp),
         contentAlignment = Alignment.CenterStart,
@@ -565,12 +566,12 @@ fun GlassCheckbox(
             .size(24.dp)
             .background(if (checked) GlassColors.Blue else GlassColors.Surface, shape)
             .border(1.5.dp, if (checked) GlassColors.Blue else GlassColors.LineStrong, shape)
-            .clickable(
+            .toggleable(
+                value = checked,
                 enabled = enabled,
-                interactionSource = null,
-                indication = null,
                 role = Role.Checkbox,
-            ) { onCheckedChange(!checked) }
+                onValueChange = onCheckedChange,
+            )
             .alpha(if (enabled) 1f else 0.45f),
         contentAlignment = Alignment.Center,
     ) {

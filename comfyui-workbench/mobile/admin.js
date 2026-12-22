@@ -71,6 +71,9 @@ function makeApiError(response, data) {
 function redirectToLoginOnce() {
   if (!navigator.onLine || window.__wbKicked) return;
   window.__wbKicked = true;
+  if (window.caches) {
+    caches.keys().then((keys) => keys.filter((key) => key.startsWith("workbench-data-")).forEach((key) => caches.delete(key))).catch(() => {});
+  }
   location.href = "/workbench/";
 }
 
@@ -602,6 +605,10 @@ function runRow(run) {
   const errorCell = error
     ? `<span class="run-err" title="${escapeHtml(error)}" aria-label="${escapeHtml(error)}">${escapeHtml(error)}</span>`
     : '<span class="muted">-</span>';
+  const active = ["queued", "running"].includes(run.status);
+  const actionCell = active
+    ? `<button class="danger" data-run-cancel="${escapeHtml(run.id)}">取消</button>`
+    : '<span class="muted">-</span>';
   return `<tr>
     <td data-label="时间">${escapeHtml(fmtTime(run.created_at))}</td>
     <td data-label="模板">${escapeHtml(run.template_name || "-")}</td>
@@ -609,6 +616,7 @@ function runRow(run) {
     <td data-label="状态"><span class="badge${ok ? " ok" : bad ? " bad" : ""}">${escapeHtml(label)}</span></td>
     <td data-label="耗时">${escapeHtml(duration)}</td>
     <td data-label="备注" class="cell-err">${errorCell}</td>
+    <td data-label="操作">${actionCell}</td>
   </tr>`;
 }
 
@@ -1021,6 +1029,68 @@ function backupImportPayload(payload) {
   return { templates, prompts };
 }
 
+async function loadPreRestore() {
+  const box = el("backup-pre-list");
+  const empty = el("backup-pre-empty");
+  if (!box) return true;
+  try {
+    const data = await api("/workbench/api/backup/pre-restore");
+    const items = Array.isArray(data.items) ? data.items : [];
+    if (empty) {
+      empty.textContent = "导入前自动备份会出现在这里，可下载或一键恢复。";
+      empty.hidden = items.length > 0;
+    }
+    box.innerHTML = items.map((item) => {
+      const name = escapeHtml(item.name);
+      const when = escapeHtml(fmtTime(item.created_at));
+      const size = escapeHtml(fmtBytes(item.size || 0));
+      return `<div class="backup-pre-row">
+        <span class="backup-pre-name">${when} · ${size}</span>
+        <span class="backup-pre-actions">
+          <a class="mini-link" href="${encodeURI(item.download_url)}" download>下载</a>
+          <button type="button" data-pre-restore="${name}">恢复</button>
+        </span>
+      </div>`;
+    }).join("");
+    return true;
+  } catch (error) {
+    if (empty) {
+      empty.hidden = false;
+      empty.textContent = `读取自动备份失败：${error && error.message ? error.message : "未知错误"}`;
+    }
+    return false;
+  }
+}
+
+async function restorePreBackup(name, button) {
+  const ok = await wbConfirm({
+    title: "恢复这份自动备份？",
+    body: "会把这份备份写回本地数据（同 id 模板覆盖，提示词/搭配包按 id 合并）；恢复前还会再自动备份一次当前数据。",
+    danger: true,
+    confirmText: "恢复",
+  });
+  if (!ok) return;
+  await action(
+    button || el("backup-pre-list"),
+    `pre-restore:${name}`,
+    "恢复中…",
+    async () => {
+      const result = await api(`/workbench/api/backup/pre-restore/${encodeURIComponent(name)}/restore`, {
+        method: "POST",
+        headers: JSON_HEADERS,
+        body: "{}",
+      });
+      const skipped = result.skipped ? `，跳过 ${result.skipped} 个` : "";
+      wbNotify(`已恢复 ${result.restored} 条记录${skipped}`, "ok", 8000);
+      await loadPreRestore();
+      await loadTemplates();
+      await loadPrompts();
+      return true;
+    },
+    "恢复自动备份失败",
+  );
+}
+
 async function importBackup(file) {
   let payload;
   try {
@@ -1059,6 +1129,7 @@ async function importBackup(file) {
       wbNotify(`已写入 ${result.restored} 条记录${skipped}；导入前的旧数据已自动备份${where}`, "ok", 9000);
       markUpdated("backup");
       await loadTemplates();
+      await loadPreRestore();
       return true;
     },
     "导入失败",
@@ -1158,6 +1229,7 @@ async function refreshAll(silent) {
         loadAccounts(),
         loadPrompts(),
         loadLog(),
+        loadPreRestore(),
       ]);
       const failed =
         results.filter((item) => item.status === "rejected").length +
@@ -1309,6 +1381,29 @@ function bindDelegatedClicks() {
     if (!button) return;
     const data = button.dataset;
 
+    if (data.runCancel) {
+      const runId = data.runCancel;
+      button.disabled = true;
+      try {
+        await api(`/workbench/api/runs/${encodeURIComponent(runId)}/cancel`, {
+          method: "POST",
+          headers: JSON_HEADERS,
+          body: "{}",
+        });
+        wbNotify("已请求取消任务", "ok");
+        await loadRuns();
+      } catch (error) {
+        wbNotify(`取消失败：${error.message || "未知错误"}`, "err");
+        button.disabled = false;
+      }
+      return;
+    }
+
+    if (data.preRestore) {
+      await restorePreBackup(data.preRestore, button);
+      return;
+    }
+
     if (data.copy) {
       const node = el(data.copy);
       const text = node ? (node.textContent || "").trim() : "";
@@ -1443,8 +1538,8 @@ async function submitPasswordChange() {
   const button = el("wb-pw-save");
   const next = newInput ? newInput.value : "";
   const again = confirmInput ? confirmInput.value : "";
-  if (next.length < 4) {
-    setPasswordError("新密码至少 4 位");
+  if (next.length < 8) {
+    setPasswordError("新密码至少 8 位");
     if (newInput) newInput.focus();
     return;
   }
@@ -1562,6 +1657,7 @@ async function init() {
   markUpdated("backup");
   markUpdated("log");
   syncDiskDaysButton();
+  loadPreRestore();
 
   if (await checkPasswordRequirement()) return;
   if (document.hidden) {
@@ -1754,7 +1850,7 @@ document.addEventListener("click", async (event) => {
     const item = accState.list.find((row) => row.id === pw);
     const value = await wbInput({
       title: `给「${item ? item.username : "账号"}」设置新密码`,
-      placeholder: "至少 4 位",
+      placeholder: "至少 8 位",
       password: true,
     });
     if (!value) return;
@@ -1911,7 +2007,7 @@ function renderPrompts() {
   empty.hidden = true;
   body.innerHTML = list.map((item) => `<tr>
       <td data-label="提示词">
-        <span class="lib-title">${escapeHtml(item.label || "未命名")}${item.shared ? ' <span class="badge">共享</span>' : ""}</span>
+        <span class="lib-title">${escapeHtml(item.label || "未命名")}${item.shared ? ' <span class="badge">共享</span>' : ""}${item.disabled ? ' <span class="badge warn">已禁用</span>' : ""}</span>
         <span class="lib-text">${escapeHtml(item.text || "")}</span>
         ${libThemesHtml(item)}
       </td>
@@ -1975,11 +2071,19 @@ function libSetKind(kind) {
 
 function openPromptEditor(item) {
   libState.editingId = item ? item.id : "";
+  libState.editingCategory = item ? item.category || "" : "";
   el("lib-editor").hidden = false;
   el("lib-text").value = item ? item.text || "" : "";
   el("lib-label").value = item ? item.label || "" : "";
   libSetKind(item ? item.kind : libState.kind === "negative" ? "negative" : "positive");
   el("lib-shared").checked = item ? Boolean(item.shared) : false;
+  const categoryEl = el("lib-category");
+  if (categoryEl) {
+    categoryEl.value = item && item.category ? item.category : "";
+    categoryEl.disabled = !item || item.kind === "negative";
+  }
+  const disabledEl = el("lib-disabled");
+  if (disabledEl) disabledEl.checked = item ? Boolean(item.disabled) : false;
   el("lib-err").textContent = "";
   el("lib-editor-hint").textContent = item
     ? `正在编辑「${item.label || "未命名"}」`
@@ -2008,6 +2112,18 @@ async function savePrompt() {
     kind: libPickedKind(),
     shared: el("lib-shared").checked,
   };
+  const categoryEl = el("lib-category");
+  if (categoryEl && body.kind === "positive" && libState.editingId) {
+    const original = libState.editingCategory || "";
+    if (categoryEl.value && categoryEl.value !== original) {
+      body.category = categoryEl.value;
+    } else if (!categoryEl.value && original) {
+      // 选择「自动分类」：显式解除手动锁定并触发重新自动分类
+      body.category = "";
+    }
+  }
+  const disabledEl = el("lib-disabled");
+  if (disabledEl) body.disabled = disabledEl.checked;
   const editingId = libState.editingId;
   await action(
     el("lib-save"),

@@ -20,6 +20,8 @@ data class UpdateInfo(
     val updateDate: String,
     val updateLog: String,
     val apkDownloadUrl: String,
+    /** 发布流程写入的 APK SHA-256；旧版本 metadata 没有该字段时为空。 */
+    val apkSha256: String = "",
 )
 
 /** GitHub Release 里的一条历史版本日志。 */
@@ -44,6 +46,9 @@ internal fun isValidDownloadUrl(url: String): Boolean {
 /** 校验版本号格式：`v?数字(.数字){1,3}`，防止远端字符串拼进文件名时带出路径片段。 */
 internal fun isValidVersionName(v: String): Boolean =
     Regex("""^v?\d+(\.\d+){1,3}$""").matches(v.trim())
+
+internal fun isValidSha256Hex(v: String): Boolean =
+    Regex("""^[a-fA-F0-9]{64}$""").matches(v.trim())
 
 /** App 更新检查：优先读取 GitHub Contents API（不受 raw CDN 缓存影响），失败再回退 raw。 */
 object UpdateChecker {
@@ -100,7 +105,13 @@ object UpdateChecker {
             } else {
                 val versionName = obj.optString("versionName", "").trim()
                 val apkUrl = obj.optString("apkDownloadUrl", "").trim()
-                if (!isValidVersionName(versionName) || !isValidDownloadUrl(apkUrl)) {
+                val rawSha = obj.optString("apkSha256", obj.optString("apk_sha256", "")).trim().lowercase()
+                val apkSha = if (rawSha == "null") "" else rawSha
+                if (
+                    !isValidVersionName(versionName) ||
+                    !isValidDownloadUrl(apkUrl) ||
+                    !isValidSha256Hex(apkSha)
+                ) {
                     Result.failure(IllegalStateException("Invalid update metadata"))
                 } else {
                     Result.success(
@@ -110,6 +121,7 @@ object UpdateChecker {
                             updateDate = obj.optString("updateDate", "").trim(),
                             updateLog = obj.optString("updateLog", "").trim(),
                             apkDownloadUrl = apkUrl,
+                            apkSha256 = apkSha,
                         )
                     )
                 }
@@ -190,6 +202,7 @@ internal fun updateCheckErrorMessage(error: Throwable): String = when (error) {
 }
 
 internal fun updateDownloadErrorMessage(error: Throwable): String = when (error) {
+    is ApkIntegrityException -> "APK 校验失败：文件可能损坏或被篡改，已删除下载文件"
     is IllegalArgumentException -> "下载地址不在允许的范围内，已停止下载"
     is UnknownHostException, is SocketTimeoutException -> "下载超时，请检查网络后重试"
     is IOException -> "下载中断，请检查网络后重试"

@@ -1,7 +1,8 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v10";
-const ASSET_VERSION = "v=10";
+const CACHE = "workbench-shell-v11";
+const DATA_CACHE = "workbench-data-v11";
+const ASSET_VERSION = "v=11";
 const SHELL = [
   "/workbench/",
   `/workbench/static/style.css?${ASSET_VERSION}`,
@@ -27,7 +28,11 @@ self.addEventListener("activate", (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((key) => key.startsWith("workbench-shell-") && key !== CACHE)
+            .filter(
+              (key) =>
+                (key.startsWith("workbench-shell-") && key !== CACHE) ||
+                (key.startsWith("workbench-data-") && key !== DATA_CACHE),
+            )
             .map((key) => caches.delete(key)),
         ),
       )
@@ -41,11 +46,42 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // 接口、管理页永远走网络：数据不能是旧的
-  if (
-    url.pathname.startsWith("/workbench/api/") ||
-    url.pathname.startsWith("/workbench/admin")
-  ) {
+  // 管理页永远走网络：数据不能是旧的
+  if (url.pathname.startsWith("/workbench/admin")) {
+    return;
+  }
+  if (url.pathname.startsWith("/workbench/api/")) {
+    // 只读核心数据走「网络优先 + 离线回退缓存」：断网时仍能看到上次的模板、
+    // 提示词和图库；写操作与登录态接口绝不缓存。
+    const cacheable =
+      url.pathname === "/workbench/api/templates" ||
+      url.pathname.startsWith("/workbench/api/templates/") ||
+      url.pathname === "/workbench/api/prompts" ||
+      url.pathname === "/workbench/api/gallery" ||
+      url.pathname === "/workbench/api/me";
+    if (!cacheable) return;
+    event.respondWith(
+      (async () => {
+        try {
+          const response = await fetch(request);
+          if (response.ok) {
+            const copy = response.clone();
+            event.waitUntil(
+              caches.open(DATA_CACHE).then((cache) => cache.put(request, copy)).catch(() => {}),
+            );
+          }
+          return response;
+        } catch {
+          const cache = await caches.open(DATA_CACHE);
+          const hit = await cache.match(request);
+          if (hit) return hit;
+          return new Response(JSON.stringify({ ok: false, error: "离线，暂无缓存数据" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          });
+        }
+      })(),
+    );
     return;
   }
 
@@ -91,7 +127,9 @@ self.addEventListener("fetch", (event) => {
           const response = await fetch(request);
           if (response.ok) {
             const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put(request, copy));
+            event.waitUntil(
+              caches.open(CACHE).then((cache) => cache.put(request, copy)).catch(() => {}),
+            );
           }
           return response;
         } catch {

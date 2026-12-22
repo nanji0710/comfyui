@@ -154,13 +154,16 @@ fun AdminRoot(
         }
     }
 
+    val adminForeground = rememberAppForeground()
     LaunchedEffect(Unit) {
         while (true) {
-            val ticket = WorkbenchStore.beginLoad("admin", "status")
-            runCatching { api.status() }.onSuccess {
-                if (WorkbenchStore.acceptLoad(ticket)) {
-                    WorkbenchStore.status = it
-                    statusJson = it
+            if (adminForeground.value) {
+                val ticket = WorkbenchStore.beginLoad("admin", "status")
+                runCatching { api.status() }.onSuccess {
+                    if (WorkbenchStore.acceptLoad(ticket)) {
+                        WorkbenchStore.status = it
+                        statusJson = it
+                    }
                 }
             }
             kotlinx.coroutines.delay(3000)
@@ -1143,11 +1146,11 @@ private fun CreateAccountDialog(
     var isAdmin by remember { mutableStateOf(false) }
     val user = name.trim()
     val nameOk = Regex("^[A-Za-z0-9_.\\-\\u4e00-\\u9fa5]{2,32}$").matches(user)
-    val passwordOk = password.length >= 4
+    val passwordOk = password.length >= 8
     val problem = when {
-        !nameOk && !passwordOk -> "用户名 2~32 位（中英文/数字/_-.），密码至少 4 位"
+        !nameOk && !passwordOk -> "用户名 2~32 位（中英文/数字/_-.），密码至少 8 位"
         !nameOk -> "用户名 2~32 位，只能用中英文、数字、下划线、点和横线"
-        !passwordOk -> "密码至少 4 位"
+        !passwordOk -> "密码至少 8 位"
         else -> ""
     }
     GlassDialogSurface(onDismiss = onDismiss) {
@@ -1170,7 +1173,7 @@ private fun CreateAccountDialog(
         GlassTextField(
             value = password,
             onValueChange = { password = it },
-            label = "初始密码（至少 4 位）",
+            label = "初始密码（至少 8 位）",
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -1247,7 +1250,7 @@ private fun PasswordDialog(
         GlassTextField(
             value = password,
             onValueChange = { password = it },
-            label = "新密码（至少 4 位）",
+            label = "新密码（至少 8 位）",
             singleLine = true,
             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -1266,7 +1269,7 @@ private fun PasswordDialog(
                 Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
             GlassButton(
-                onClick = { if (password.length >= 4) onSave(password) },
+                onClick = { if (password.length >= 8) onSave(password) },
                 filled = true,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {

@@ -445,6 +445,11 @@
     .disk-clean-row .note { margin: 0; }
     .backup-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
     .backup-actions .note { margin: 0; }
+    .backup-pre { margin-top: 10px; display: grid; gap: 7px; }
+    .backup-pre .note { margin: 0; }
+    .backup-pre-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; padding: 7px 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-2); font-size: 12px; }
+    .backup-pre-actions { display: inline-flex; align-items: center; gap: 8px; }
+    .backup-pre-actions a { color: var(--accent); text-decoration: none; }
     .log-box > summary { cursor: pointer; color: var(--accent-2); font-size: 12.5px; padding: 7px 0; }
     .log-box > summary:hover { color: var(--text); }
     .log-view {
@@ -680,6 +685,7 @@
                     <th scope="col" style="width:68px">状态</th>
                     <th scope="col" style="width:48px">耗时</th>
                     <th scope="col">备注</th>
+                    <th scope="col" style="width:54px">操作</th>
                   </tr>
                 </thead>
                 <tbody id="run-body"></tbody>
@@ -705,7 +711,7 @@
           <div class="create-panel">
             <div class="create-grid">
               <label class="field"><span>用户名</span><input id="acc-name" class="input" maxlength="32" placeholder="中英文 / 数字 / _-." autocomplete="off" spellcheck="false" /></label>
-              <label class="field"><span>初始密码</span><input id="acc-pass" class="input" maxlength="64" type="password" placeholder="至少 4 位" autocomplete="new-password" /></label>
+              <label class="field"><span>初始密码</span><input id="acc-pass" class="input" maxlength="64" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
               <label class="field"><span>角色</span>
                 <select id="acc-role" class="input">
                   <option value="user">普通账号</option>
@@ -774,8 +780,23 @@
                     <label class="lib-radio"><input type="radio" name="lib-kind" value="positive" checked /> 正向</label>
                     <label class="lib-radio"><input type="radio" name="lib-kind" value="negative" /> 反向</label>
                     <label class="lib-radio"><input id="lib-shared" type="checkbox" checked /> 共享给所有人</label>
+                    <label class="lib-radio"><input id="lib-disabled" type="checkbox" /> 禁用（不出现在抽卡/选择中）</label>
                   </div>
                 </div>
+                <label class="field"><span>正向分类（手动纠正）</span>
+                  <select id="lib-category" class="input" aria-label="正向分类">
+                    <option value="">自动分类</option>
+                    <option value="character">人物</option>
+                    <option value="clothing">服装配饰</option>
+                    <option value="pose">姿势</option>
+                    <option value="action">动作</option>
+                    <option value="expression">表情</option>
+                    <option value="scene">场景环境</option>
+                    <option value="camera">镜头构图</option>
+                    <option value="lighting">光线氛围</option>
+                    <option value="style">画质风格</option>
+                  </select>
+                </label>
               </div>
               <div class="lib-editor-actions">
                 <button class="primary" id="lib-save" type="button">保存</button>
@@ -950,6 +971,10 @@
               <input type="file" id="backup-import" accept="application/json,.json" hidden />
               <span class="note" id="backup-note">模板 + 提示词库打包成 JSON（不含图片），导入前会自动备份当前数据。</span>
             </div>
+            <div class="backup-pre" id="backup-pre">
+              <div class="note" id="backup-pre-empty">导入前自动备份会出现在这里，可下载或一键恢复。</div>
+              <div id="backup-pre-list"></div>
+            </div>
           </section>
 
           <section class="card">
@@ -999,11 +1024,11 @@
       <p class="wb-modal-body">首次登录必须设置新密码后才能继续使用管理页。</p>
       <div class="row wb-modal-field">
         <span class="label">新密码</span>
-        <input id="wb-pw-new" class="input" type="password" minlength="4" maxlength="64" autocomplete="new-password" placeholder="至少 4 位" aria-label="新密码" />
+        <input id="wb-pw-new" class="input" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="至少 8 位" aria-label="新密码" />
       </div>
       <div class="row wb-modal-field">
         <span class="label">确认</span>
-        <input id="wb-pw-confirm" class="input" type="password" minlength="4" maxlength="64" autocomplete="new-password" placeholder="再输入一次" aria-label="确认新密码" />
+        <input id="wb-pw-confirm" class="input" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="再输入一次" aria-label="确认新密码" />
       </div>
       <p class="err" id="wb-pw-err" hidden></p>
       <div class="row wb-modal-actions">
@@ -1012,6 +1037,6 @@
     </div>
   </div>
 
-  <script src="/workbench/static/admin.js?v=10"></script>
+  <script src="/workbench/static/admin.js?v=11"></script>
 </body>
 </html>

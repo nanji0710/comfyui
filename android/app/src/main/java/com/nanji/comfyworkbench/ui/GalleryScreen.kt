@@ -1,5 +1,6 @@
 package com.nanji.comfyworkbench.ui
 
+import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -63,6 +64,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -70,6 +73,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.FileProvider
 import coil.imageLoader
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIslandService
@@ -78,7 +82,10 @@ import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.withoutSeeds
+import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -103,6 +110,10 @@ internal fun GalleryScreen(
     var reload by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(GALLERY_PAGE) }
     var filterKey by remember { mutableStateOf("all") }
+    var query by remember { mutableStateOf("") }
+    var nextBefore by remember { mutableStateOf<Double?>(null) }
+    var nextBeforeId by remember { mutableStateOf("") }
+    var loadingMore by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDelete by remember { mutableStateOf<List<ImageRef>?>(null) }
@@ -111,6 +122,14 @@ internal fun GalleryScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val gridState = WorkbenchStore.galleryScroll
+    val cacheRevision by WorkbenchStore.cacheRevision.collectAsState()
+
+    LaunchedEffect(cacheRevision) {
+        if (runs == null || runs?.isEmpty() == true) {
+            WorkbenchStore.gallery?.let { runs = it }
+            WorkbenchStore.favorites?.let { favorites = it }
+        }
+    }
 
     LaunchedEffect(selecting) { onSelectingChange(selecting) }
     DisposableEffect(Unit) {
@@ -133,15 +152,17 @@ internal fun GalleryScreen(
         val ticket = WorkbenchStore.beginLoad("gallery", "gallery")
         try {
             coroutineScope {
-                val galleryDeferred = async { runCatching { api.gallery(GALLERY_FETCH_LIMIT) } }
+                val galleryDeferred = async { runCatching { api.galleryPage(GALLERY_FETCH_LIMIT) } }
                 val favDeferred = async { runCatching { api.favorites() } }
                 val gallery = galleryDeferred.await()
                 val favs = favDeferred.await().getOrNull()
                 if (WorkbenchStore.acceptLoad(ticket)) {
                     favs?.let { favorites = it }
-                    gallery.onSuccess {
-                        WorkbenchStore.saveGallery(it, favs)
-                        runs = it
+                    gallery.onSuccess { page ->
+                        WorkbenchStore.saveGallery(page.runs, favs)
+                        runs = page.runs
+                        nextBefore = page.nextBefore
+                        nextBeforeId = page.nextBeforeId
                         updatedAt = WorkbenchStore.galleryAt
                     }.onFailure {
                         if (runs == null) runs = emptyList()
@@ -199,8 +220,8 @@ internal fun GalleryScreen(
             }
         }
     }
-    val filteredItems = remember(allItems, filterKey, favorites) {
-        when {
+    val filteredItems = remember(allItems, filterKey, favorites, query) {
+        val base = when {
             filterKey == "all" -> allItems
             filterKey == "fav" -> allItems.filter { favKey(it.image) in favorites }
             filterKey.startsWith("tpl:") -> {
@@ -208,6 +229,13 @@ internal fun GalleryScreen(
                 allItems.filter { shortTemplateLabel(it.run.templateName) == label }
             }
             else -> allItems
+        }
+        val keyword = query.trim().lowercase()
+        if (keyword.isEmpty()) base else base.filter { item ->
+            item.run.prompt.lowercase().contains(keyword) ||
+                item.run.negative.lowercase().contains(keyword) ||
+                item.run.templateName.lowercase().contains(keyword) ||
+                item.image.filename.lowercase().contains(keyword)
         }
     }
     val visibleItems = remember(filteredItems, visibleCount) { filteredItems.take(visibleCount) }
@@ -264,24 +292,62 @@ internal fun GalleryScreen(
         scope.launch {
             val epoch = WorkbenchStore.epoch
             var ok = 0
+            var lastError: String? = null
             val succeeded = mutableSetOf<String>()
-            for (image in images) {
-                runCatching { api.toggleFavorite(image, true) }
-                    .onSuccess {
-                        if (it) {
-                            ok += 1
-                            succeeded.add(favKey(image))
-                        }
-                    }
+            for (chunk in images.chunked(400)) {
+                val result = runCatching { api.bulkFavorite(chunk, true) }
+                val updated = result.getOrNull()
+                if (updated != null && updated >= chunk.size) {
+                    ok += chunk.size
+                    succeeded.addAll(chunk.map { favKey(it) })
+                } else {
+                    lastError = result.exceptionOrNull()?.message ?: "服务端只更新了 ${updated ?: 0}/${chunk.size} 张"
+                    break
+                }
             }
-            if (epoch == WorkbenchStore.epoch && succeeded.isNotEmpty()) {
-                favorites = favorites + succeeded
-                WorkbenchStore.updateFavorites(favorites)
+            if (epoch == WorkbenchStore.epoch) {
+                if (succeeded.isNotEmpty()) {
+                    favorites = favorites + succeeded
+                    WorkbenchStore.updateFavorites(favorites)
+                }
+                batchBusy = false
+                selecting = false
+                selected = emptySet()
+                val msg = when {
+                    ok == images.size -> "已收藏 $ok 张"
+                    ok > 0 -> "已收藏 $ok 张，其余失败：" + (lastError ?: "请重试")
+                    else -> "收藏失败：" + (lastError ?: "未知错误")
+                }
+                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+            } else {
+                batchBusy = false
             }
-            batchBusy = false
-            selecting = false
-            selected = emptySet()
-            Toast.makeText(context, if (ok > 0) "已收藏 $ok 张" else "收藏失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun loadMoreFromServer() {
+        val before = nextBefore ?: return
+        if (loadingMore) return
+        loadingMore = true
+        scope.launch {
+            val epoch = WorkbenchStore.epoch
+            val result = runCatching { api.galleryPage(GALLERY_FETCH_LIMIT, before, nextBeforeId) }
+            if (epoch != WorkbenchStore.epoch) {
+                loadingMore = false
+                return@launch
+            }
+            result.onSuccess { page ->
+                val existingIds = runs.orEmpty().map { it.id }.toSet()
+                val merged = runs.orEmpty() + page.runs.filter { it.id !in existingIds }
+                runs = merged
+                nextBefore = page.nextBefore
+                nextBeforeId = page.nextBeforeId
+                visibleCount += GALLERY_PAGE
+                WorkbenchStore.saveGallery(merged, favorites)
+            }.onFailure {
+                Toast.makeText(context, "加载更多失败：" + (it.message ?: "网络错误"), Toast.LENGTH_SHORT).show()
+            }
+            loadingMore = false
         }
     }
 
@@ -337,7 +403,7 @@ internal fun GalleryScreen(
                 }
             }
             LazyVerticalGrid(
-                columns = GridCells.Fixed(3),
+                columns = GridCells.Adaptive(minSize = 100.dp),
                 state = gridState,
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
@@ -365,6 +431,16 @@ internal fun GalleryScreen(
                                 contentDescription = "刷新作品",
                             )
                         },
+                    )
+                }
+                item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-search") {
+                    GlassTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        label = "搜索作品",
+                        placeholder = "提示词 / 模板 / 文件名",
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
                     )
                 }
                 item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-filters") {
@@ -504,15 +580,26 @@ internal fun GalleryScreen(
                         }
                     }
                 }
-                if (visibleItems.size < filteredItems.size) {
+                if (visibleItems.size < filteredItems.size || nextBefore != null) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-more") {
                         Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
                             GlassButton(
-                                onClick = { visibleCount += GALLERY_PAGE },
+                                onClick = {
+                                    when {
+                                        visibleItems.size < filteredItems.size -> visibleCount += GALLERY_PAGE
+                                        nextBefore != null -> loadMoreFromServer()
+                                    }
+                                },
+                                enabled = !loadingMore,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
-                                    "加载更多作品（还有 ${filteredItems.size - visibleItems.size} 张）",
+                                    when {
+                                        loadingMore -> "加载中…"
+                                        visibleItems.size < filteredItems.size ->
+                                            "加载更多作品（还有 ${filteredItems.size - visibleItems.size} 张）"
+                                        else -> "加载更早的作品"
+                                    },
                                     color = GlassColors.InkSoft,
                                     style = MaterialTheme.typography.labelLarge,
                                 )
@@ -634,6 +721,7 @@ internal fun GalleryViewer(
     var zoomed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
     val page = pagerState.currentPage.coerceIn(0, items.lastIndex)
     val item = items[page]
     val image = item.image
@@ -676,6 +764,38 @@ internal fun GalleryViewer(
         } else {
             clipboard.setText(AnnotatedString(text))
             toast("已复制$label")
+        }
+    }
+
+    fun shareImage() {
+        if (sharing) return
+        sharing = true
+        scope.launch {
+            try {
+                val bytes = api.download(image)
+                val safeName = image.filename.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "workbench.png" }
+                val file = withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                    val target = File(dir, safeName)
+                    target.writeBytes(bytes)
+                    // 只保留最近一次分享的文件，避免缓存目录无限增长
+                    dir.listFiles()?.forEach { old -> if (old.name != target.name) runCatching { old.delete() } }
+                    target
+                }
+                val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "image/*"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(send, "分享图片"))
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("分享失败：${e.message}")
+            } finally {
+                sharing = false
+            }
         }
     }
 
@@ -744,6 +864,21 @@ internal fun GalleryViewer(
                     fontWeight = FontWeight.SemiBold,
                     color = Color.White.copy(alpha = 0.86f),
                 )
+                Row(
+                    Modifier
+                        .align(Alignment.CenterEnd)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(interactionSource = null, indication = null, role = Role.Button) { shareImage() }
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        if (sharing) "准备中…" else "分享",
+                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                        color = Color.White.copy(alpha = 0.86f),
+                    )
+                }
             }
 
             // 图片区：左右滑动 / 双指缩放 / 两侧箭头
@@ -779,6 +914,7 @@ internal fun GalleryViewer(
                     ViewerNavButton(
                         icon = GlassIcon.ChevronRight,
                         left = true,
+                        contentDescription = "上一张",
                         modifier = Modifier.align(Alignment.CenterStart).padding(start = 22.dp),
                         onClick = {
                             scope.launch {
@@ -791,6 +927,7 @@ internal fun GalleryViewer(
                     ViewerNavButton(
                         icon = GlassIcon.ChevronRight,
                         left = false,
+                        contentDescription = "下一张",
                         modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp),
                         onClick = {
                             scope.launch {
@@ -1033,6 +1170,7 @@ private fun SelectionContainerText(text: String) {
 private fun ViewerNavButton(
     icon: GlassIcon,
     left: Boolean,
+    contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1041,7 +1179,8 @@ private fun ViewerNavButton(
             .size(44.dp)
             .background(Color(0x8F0F0F12), CircleShape)
             .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { rotationZ = if (left) 180f else 0f }) {

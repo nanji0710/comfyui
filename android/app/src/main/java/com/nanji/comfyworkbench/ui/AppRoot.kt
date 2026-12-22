@@ -151,6 +151,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
     var updateAutoChecked by remember { mutableStateOf(false) }
     val updateDownloader = remember { ApkDownloadManager(context) }
+    val appForeground = rememberAppForeground()
 
     val scope = rememberCoroutineScope()
 
@@ -221,7 +222,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             progress = ApkDownloadManager.Progress(),
         )
         downloadJob = scope.launch {
-            val result = updateDownloader.download(info.apkDownloadUrl, fileName) { progress ->
+            val result = updateDownloader.download(info.apkDownloadUrl, fileName, info.apkSha256) { progress ->
                 if (serial == downloadSerial && updateDownload.running && updateDownload.fileName == fileName) {
                     updateDownload = updateDownload.copy(progress = progress)
                 }
@@ -408,6 +409,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     LaunchedEffect(pairGate, routeResolved) {
         if (pairGate || !routeResolved) return@LaunchedEffect
         while (true) {
+            if (!appForeground.value) {
+                delay(2000)
+                continue
+            }
             if (Endpoints.activeBase(settings).isBlank() &&
                 System.currentTimeMillis() - Endpoints.lastResolvedAt > 10_000
             ) {
@@ -458,38 +463,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         runCatching { Endpoints.resolve(context, settings) }
         refreshRouteState()
         routeResolved = true
-        // 注意：登录前不要在启动阶段自动拉起 Tailscale。
-        // 同 Wi-Fi 下应该走局域网；只有登录后仍确定不在 Wi-Fi 且主线路是 Tailscale 时才提示/拉起。
-        scope.launch {
-            val ticket = WorkbenchStore.beginLoad("root", "templates")
-            runCatching { api.templates() }.onSuccess { (list, admin) ->
-                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.saveTemplates(list, admin)
-            }
-        }
-        scope.launch {
-            val ticket = WorkbenchStore.beginLoad("root", "gallery")
-            runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.onSuccess {
-                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.saveGallery(it, null)
-            }
-        }
-        scope.launch { runCatching { RunMonitor.refreshNow(minIntervalMs = 800L) } }
-        scope.launch {
-            val ticket = WorkbenchStore.beginLoad("root", "prompts")
-            runCatching { api.prompts() }.onSuccess {
-                if (WorkbenchStore.acceptLoad(ticket)) WorkbenchStore.savePrompts(it)
-            }
-        }
-        // 冷启动已有会话时立即确认 /api/me：即使缓存未过期也要感知 password_change_required。
-        if (!pairGate) {
-            val ticket = WorkbenchStore.beginLoad("root", "me")
-            runCatching { api.me() }
-                .onSuccess { if (WorkbenchStore.acceptLoad(ticket)) applyMe(it) }
-                .onFailure { error ->
-                    if (WorkbenchStore.acceptLoad(ticket) && (error as? ApiException)?.code == 401) {
-                        dropSession("登录已过期，请重新登录")
-                    }
-                }
-        }
+        // 首屏数据由 HomeScreen 统一拉取（模板/词库/图库/队列），这里不再重复预取，
+        // 避免冷启动瞬间对 Tailscale/局域网同时发两套相同请求。
+        // 注意：登录前不要在启动阶段自动拉起 Tailscale；同 Wi-Fi 下应该走局域网。
     }
 
     // Android 16+ 本地网络权限授予/撤销后（启动弹窗或从系统设置返回）立即重新选路。
@@ -592,7 +568,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
         ChangePasswordScreen(
             api = api,
             title = "请设置新密码",
-            description = "首次登录需要先修改初始密码（至少 4 位），保存后继续使用当前会话。",
+            description = "首次登录需要先修改初始密码（至少 8 位），保存后继续使用当前会话。",
             onChanged = {
                 val epoch = WorkbenchStore.epoch
                 // 改密接口已经成功：先清掉本地缓存的强制改密标记，避免下次启动又误弹。
@@ -972,11 +948,16 @@ private fun LoginScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
+    val loginForeground = rememberAppForeground()
 
     LaunchedEffect(Unit) {
         while (true) {
-            vpnOn = Tailscale.isVpnActive(context)
-            kotlinx.coroutines.delay(2000)
+            if (loginForeground.value) {
+                vpnOn = Tailscale.isVpnActive(context)
+                kotlinx.coroutines.delay(2000)
+            } else {
+                kotlinx.coroutines.delay(5000)
+            }
         }
     }
 
@@ -1116,7 +1097,7 @@ private fun LoginScreen(
         ChangePasswordScreen(
             api = api,
             title = "设置新密码",
-            description = "首次登录需要为账号设置新密码（至少 4 位），保存后进入工作台。",
+            description = "首次登录需要为账号设置新密码（至少 8 位），保存后进入工作台。",
             initialError = status,
             onChanged = {
                 val role = pendingLoginRole.ifBlank { "user" }
@@ -1384,7 +1365,7 @@ private fun LoginScreen(
     }
 }
 
-/** 首次强制改密界面：两次输入至少 4 位，调用当前会话的 /api/me/password。 */
+/** 首次强制改密界面：两次输入至少 8 位，调用当前会话的 /api/me/password。 */
 @Composable
 private fun ChangePasswordScreen(
     api: WorkbenchApi,
@@ -1402,8 +1383,8 @@ private fun ChangePasswordScreen(
 
     fun submit() {
         if (busy) return
-        if (password.length < 4) {
-            status = "新密码至少 4 位"
+        if (password.length < 8) {
+            status = "新密码至少 8 位"
             return
         }
         if (password != confirm) {
@@ -1473,7 +1454,7 @@ private fun ChangePasswordScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 LoginField(
-                    label = "新密码（至少 4 位）",
+                    label = "新密码（至少 8 位）",
                     icon = GlassIcon.Lock,
                     value = password,
                     onValueChange = { password = it },

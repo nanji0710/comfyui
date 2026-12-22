@@ -1030,7 +1030,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             },
             isAdmin = isAdmin,
             onDismiss = { creating = false; editing = null },
-            onSave = { text, label, kind, shared ->
+            onSave = { text, label, kind, shared, category ->
                 if (target == null) {
                     val result = api.createPrompt(text = text, label = label, kind = kind, shared = shared)
                     if (result.saved <= 0) {
@@ -1040,7 +1040,14 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         Toast.makeText(context, "已存 ${result.saved} 条，跳过 ${result.skipped} 条重复", Toast.LENGTH_SHORT).show()
                     }
                 } else {
-                    api.updatePrompt(target.id, text = text, label = label, kind = kind, shared = shared)
+                    api.updatePrompt(
+                        target.id,
+                        text = text,
+                        label = label,
+                        kind = kind,
+                        shared = shared,
+                        category = category,
+                    )
                 }
                 creating = false
                 editing = null
@@ -1364,7 +1371,7 @@ private fun PromptEditDialog(
     startKind: String,
     isAdmin: Boolean,
     onDismiss: () -> Unit,
-    onSave: suspend (text: String, label: String, kind: String, shared: Boolean?) -> Unit,
+    onSave: suspend (text: String, label: String, kind: String, shared: Boolean?, category: String?) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var saving by remember { mutableStateOf(false) }
@@ -1380,6 +1387,7 @@ private fun PromptEditDialog(
         )
     }
     var shared by remember(initial?.id) { mutableStateOf(initial?.shared == true) }
+    var category by remember(initial?.id) { mutableStateOf(initial?.category.orEmpty()) }
     var localError by remember { mutableStateOf<String?>(null) }
     val isPositivePrompt = initial != null && !initial.isNegative
 
@@ -1431,9 +1439,29 @@ private fun PromptEditDialog(
             }
         }
         if (isPositivePrompt) {
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "分类（可手动纠正）",
+                style = MaterialTheme.typography.labelMedium,
+                color = GlassColors.InkSoft,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                PromptCategories.positive.forEach { (key, title) ->
+                    ChoicePill(
+                        label = title,
+                        selected = category == key,
+                        onClick = { category = key },
+                    )
+                }
+            }
             Spacer(Modifier.height(8.dp))
             Text(
-                "正向提示词只保存分类片段，修改正文后会重新分类。",
+                "正向提示词按分类片段保存，修改正文后会重新自动分类（手动选择的分类仅对不改正文时生效）。",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                 color = GlassColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 4.dp),
@@ -1486,7 +1514,10 @@ private fun PromptEditDialog(
                             saving = true
                             localError = null
                             try {
-                                onSave(body, label.trim(), kind, if (isAdmin) shared else null)
+                                val categoryArg = if (
+                                    isPositivePrompt && category.isNotBlank() && category != initial?.category
+                                ) category else null
+                                onSave(body, label.trim(), kind, if (isAdmin) shared else null, categoryArg)
                             } catch (e: kotlinx.coroutines.CancellationException) {
                                 throw e
                             } catch (e: Exception) {

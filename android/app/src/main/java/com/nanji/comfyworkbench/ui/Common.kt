@@ -46,6 +46,55 @@ internal const val GALLERY_PAGE = 60
 internal const val QUEUE_FETCH_LIMIT = 100
 internal const val LIST_BOTTOM_PAD = 28
 
+/** 页面/Activity 是否处于前台（RESUMED）；用于暂停后台时的轮询循环。 */
+@Composable
+internal fun rememberAppForeground(): androidx.compose.runtime.State<Boolean> {
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val state = remember {
+        mutableStateOf(owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED))
+    }
+    androidx.compose.runtime.DisposableEffect(owner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, _ ->
+            state.value = owner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+        }
+        owner.lifecycle.addObserver(observer)
+        onDispose { owner.lifecycle.removeObserver(observer) }
+    }
+    return state
+}
+
+/** 当前是否有可用网络（Wi-Fi/移动/VPN 任一），用于离线提示与恢复后自动重试。 */
+@Composable
+internal fun rememberNetworkAvailable(): androidx.compose.runtime.State<Boolean> {
+    val context = LocalContext.current
+    fun current(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+            val network = cm?.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        }.getOrDefault(true)
+    }
+    val state = remember { mutableStateOf(current()) }
+    androidx.compose.runtime.DisposableEffect(context) {
+        val cm = context.getSystemService(android.content.Context.CONNECTIVITY_SERVICE) as? android.net.ConnectivityManager
+        val callback = object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) {
+                state.value = true
+            }
+            override fun onLost(network: android.net.Network) {
+                state.value = current()
+            }
+            override fun onCapabilitiesChanged(network: android.net.Network, caps: android.net.NetworkCapabilities) {
+                state.value = caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            }
+        }
+        runCatching { cm?.registerDefaultNetworkCallback(callback) }
+        onDispose { runCatching { cm?.unregisterNetworkCallback(callback) } }
+    }
+    return state
+}
+
 @Composable
 internal fun Loading() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {

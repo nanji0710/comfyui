@@ -582,7 +582,7 @@ _NEG_TERMS: tuple[str, ...] = tuple(
     )
 )
 _NEG_TOKEN_SKIP_RE = re.compile(
-    r"^(?:(?:no|without|avoid|not)\b|(?:不要|没有|去除|避免|禁止|不含|无需))", re.I
+    r"^(?:(?:no|without|avoid|not|non-)\b|(?:不要|没有|去除|避免|禁止|不含|无需|无(?!数|限|论)))", re.I
 )
 _NEG_ASCII_TERMS = tuple(term for term in _NEG_TERMS if term.isascii())
 _NEG_CJK_TERMS = tuple(term for term in _NEG_TERMS if not term.isascii())
@@ -676,6 +676,7 @@ _POS_LABEL_TERMS = (
     "positive prompts", "positive prompt", "prompt prompt", "positive", "prompt",
     "正向描述词", "正面描述词", "正向描述", "正面描述",
     "ai生图提示词", "ai绘画提示词", "ai绘图提示词", "ai写真提示词", "gpt提示词", "豆包提示词",
+    "正面提示", "正像提示词", "正向描述词", "positive description",
 )
 _NEG_BARE = frozenset({"反向", "负面", "负向", "negative"})
 _POS_BARE = frozenset({"正向", "正面", "positive", "prompt"})
@@ -746,6 +747,7 @@ _POS_INLINE_TERMS = (
     "图片生成提示词", "生成图片提示词", "生图提示词", "生成提示词", "画图提示词",
     "正向主提示词", "正面主提示词", "正向提示词", "正面提示词", "正向词", "正面词",
     "正文提示词", "输入提示词", "正向", "正面", "positive prompt", "positive", "prompt prompt",
+    "main prompt", "full prompt", "prompt",
 )
 _INLINE_BOUNDARY = r"(?:^|(?<=[\s，,。；;|]))"
 _NEG_INLINE_RE = re.compile(
@@ -827,7 +829,8 @@ _EN_POSITIVE_START_RE = re.compile(
     re.I,
 )
 _POSITIVE_HEADING_RE = re.compile(
-    r"^(?:特别强调|重点强调|强调|补充说明|补充要求|画面要求|生成要求|额外要求|最后要求|注意事项?)"
+    r"^(?:特别强调|重点强调|强调|补充说明|补充要求|画面要求|生成要求|额外要求|最后要求|注意事项?|"
+    r"画面描述|画面内容|场景描述|人物描述|服装描述|动作描述|表情描述|镜头描述|光线描述|风格描述|构图描述)"
     r"\s*[:：]\s*(?P<rest>.*)$"
 )
 _IMAGE_PROMPT_RE = re.compile(
@@ -838,11 +841,15 @@ _IMAGE_PROMPT_RE = re.compile(
     r"高清|分辨率|竖版|竖幅|横版|宽幅|画幅|比例|插画|动漫|二次元|渲染|cosplay|特写|全身|"
     r"半身|中景|远景|景深|虚化|胶片|颗粒|曝光|白平衡|画面|手指|肢体|人体|腿|腰|臂|"
     r"风景|山水|建筑|街道|室内|户外|静物|动物|猫咪|小狗|花草|花卉|鲜花|树木|森林|天空|城市|卧室|客厅|厨房|咖啡|食物|"
+    r"教室|校园|微笑|笑容|读书|看书|咖啡厅|咖啡馆|拿着|手机|自拍|裙|衬衫|制服|夜景|街拍|古风|汉服|"
     r"\b(?:photorealistic|portrait|woman|women|girl|girls|man|men|wearing|dress|skirt|shirt|"
     r"pants|shoes|hair|eyes|face|skin|pose|standing|sitting|bedroom|room|background|"
     r"photo|camera|lens|lighting|composition|detailed|masterpiece|highres|absurdres|"
     r"best quality|solo|1girl|1boy|anime|cinematic|landscape|scenery|animal|cat|dog|flower|tree|"
-    r"sky|water|mountain|city|street|interior|8k|4k|hdr|uhd)\b",
+    r"sky|water|mountain|city|street|interior|8k|4k|hdr|uhd|smile|smiling|classroom|school|"
+    r"reading|book|holding|cafe|coffee|night|outdoors|indoors|uniform|stockings|thighhighs|"
+    r"swimsuit|kimono|hanfu|cosplay|upper body|full body|close-up|from above|from below|"
+    r"soft light|sunlight|bokeh|depth of field)\b",
     re.I,
 )
 _ARTICLE_META_RE = re.compile(
@@ -1060,7 +1067,9 @@ def extract_prompt_fields(text: str) -> dict[str, Any]:
     neg_text = _clean_value(neg_lines)
 
     if pos_text and not _is_importable_positive_text(pos_text):
-        pos_text = ""
+        # 有明确正向标签时以标签为准，不能因为短提示词里缺少“画面信号词”就整段丢掉。
+        if not saw_positive_label or _looks_like_article_text(pos_text):
+            pos_text = ""
     if neg_text and _looks_like_article_text(neg_text):
         # 短标签清单里可能出现「播放按钮」「文字」等词，不能把整条负面词误判为教程/文章。
         if not (_line_is_tag_list(neg_text) or _line_is_negative(neg_text)):

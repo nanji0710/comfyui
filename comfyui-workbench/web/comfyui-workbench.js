@@ -459,8 +459,9 @@ let lastSyncError = "";
 let lastSyncTime = "";
 
 function graphSignature() {
-  const nodes = app.graph?._nodes || [];
-  const parts = nodes.map((node) => {
+  // 使用展平后的节点列表：子图（subgraph）内部的节点、控件和连线变化也必须触发同步。
+  const entries = allNodes();
+  const parts = entries.map(({ node, id }) => {
     const widgets = (node.widgets || [])
       .filter((widget) => widget && widget.name)
       .map((widget) => `${widget.name}=${String(widget.value)}`)
@@ -468,7 +469,11 @@ function graphSignature() {
     const inputs = (node.inputs || [])
       .map((input) => `${input?.name || ""}:${input?.link ?? ""}`)
       .join(",");
-    return `${node.id}:${node.type}:${node.mode}:${widgets}:${inputs}`;
+    const outputs = (node.outputs || [])
+      .map((output) => `${output?.name || ""}:${output?.links ?? ""}`)
+      .join(",");
+    const subName = node.subgraph?.name || node._subgraph?.name || "";
+    return `${id}:${node.type}:${node.mode}:${widgets}:${inputs}:${outputs}:${subName}`;
   });
   parts.sort();
   const text = parts.join(";");
@@ -476,7 +481,7 @@ function graphSignature() {
   for (let i = 0; i < text.length; i += 1) {
     hash = (hash * 31 + text.charCodeAt(i)) | 0;
   }
-  return `${nodes.length}:${hash}`;
+  return `${entries.length}:${hash}`;
 }
 
 function templateMatchesCanvas(template, canvasName) {
@@ -596,13 +601,20 @@ async function runAutoSync(signatureOverride = "") {
     const response = await api.fetchApi(`/workbench/api/templates/${match.id}/sync`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: output }),
+      body: JSON.stringify({ prompt: output, base_hash: match.sync_hash || "" }),
     });
     const data = await response.json();
     if (!response.ok || !data.ok) {
+      if (data.code === "conflict") {
+        // 版本冲突时不要静默覆盖：保留当前画布，等用户手动发布或刷新后再同步。
+        lastSyncedSignature = signature;
+        noteSyncFailure(data.error || "模板版本冲突");
+        return;
+      }
       noteSyncFailure(data.error || `HTTP ${response.status}`);
       return;
     }
+    match.sync_hash = data.sync_hash || match.sync_hash || "";
     lastSyncedSignature = signature;
     noteSyncSuccess();
     if (data.changed) {

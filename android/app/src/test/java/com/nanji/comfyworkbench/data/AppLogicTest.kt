@@ -2,6 +2,7 @@ package com.nanji.comfyworkbench.data
 
 import com.nanji.comfyworkbench.ui.submitValues
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -123,6 +124,16 @@ class AppLogicTest {
         val sorted = listOf(post("b", 100), post("c", 300), post("a", 100), post("d", 200))
             .sortedWith(xhhFeedOrder)
         assertEquals(listOf("c", "d", "b", "a"), sorted.map { it.id })
+    }
+
+    @Test
+    fun updateMetadata_sha256Validation() {
+        assertTrue(isValidSha256Hex("a".repeat(64)))
+        assertTrue(isValidSha256Hex("A1".repeat(32)))
+        assertFalse(isValidSha256Hex("a".repeat(63)))
+        assertFalse(isValidSha256Hex("z".repeat(64)))
+        assertFalse(isValidSha256Hex(""))
+        assertTrue(updateDownloadErrorMessage(ApkIntegrityException("bad")).contains("校验失败"))
     }
 
     @Test
