@@ -26,7 +26,7 @@ CATEGORY_KEYS: tuple[str, ...] = tuple(key for key, _ in PROMPT_CATEGORIES)
 FULL_CATEGORY = "full"
 FULL_CATEGORY_LABEL = "完整"
 # 分类规则版本号变化时，后端启动会按新规则重拆/重分类已入库的正向片段。
-CLASSIFIER_VERSION = 2
+CLASSIFIER_VERSION = 3
 
 # 主题标签：只用于提示词库主题划分和主题搭配包，不参与正向九大分类拆分。
 PROMPT_THEMES: tuple[tuple[str, str, str], ...] = (
@@ -338,6 +338,119 @@ _add("style", (
     "去ai感|拒绝ai感|ai感|塑料感|空气刷|磨皮感|锐化感|自然原生|原生感|生活化|胶片感|颗粒感"
 ), 1.9)
 
+
+# 第三轮：补齐常见 booru / 英文标签与口语化中文表达，并覆盖此前漏判的镜头、光线、场景词。
+_add("character", (
+    "1girl|1boy|2girls|2boys|multiple girls|multiple boys|solo|solo focus|1other|no humans|"
+    "mature female|mature male|older woman|older man|middle-aged|elderly|young woman|young man|"
+    "teenage|twintails|ponytail|bob cut|hime cut|braid|hair bun|ahoge|sidelocks|blunt bangs|"
+    "swept bangs|split bangs|hair ornament|heterochromia|colored skin|dark skin|tan|pale skin|"
+    "freckles|mole under eye|mole under mouth|sharp eyes|tareme|tsurime|eyebags|"
+    "lips|lipstick|eyeshadow|eyeliner|mascara|blush|nail polish"
+), 2.0)
+_add("clothing", (
+    "necktie|bowtie|hair ribbon|hairband|hairclip|scrunchie|choker|pendant|cross necklace|"
+    "earring|stud earring|hoop earring|bracelet|anklet|ring|glove|fingerless gloves|mittens|"
+    "thighhighs|kneehighs|pantyhose|leggings|tights|stockings|socks|loafer|sneakers|sandal|"
+    "slippers|high heels|platform shoes|mary janes|knee boots|ankle boots|rain boots|"
+    "kimono|yukata|hanfu|qipao|cheongsam|maid outfit|maid headdress|apron|nurse uniform|"
+    "school uniform|sailor dress|serafuku|gym uniform|swimsuit|bikini|one-piece swimsuit|"
+    "hoodie|sweatshirt|sweater|cardigan|turtleneck|blouse|polo shirt|tank top|camisole|"
+    "tube top|halterneck|off-shoulder|crop top|jacket|blazer|suit|tuxedo|trench coat|parka|"
+    "coat|overalls|jumpsuit|romper|trousers|slacks|chinos|jeans|shorts|denim shorts|"
+    "miniskirt|pleated skirt|pencil skirt|long skirt|maxi dress|sundress|evening gown|"
+    "wedding dress|ribbon|bow|belt|sash|scarf|shawl|coat collar|fur collar|backpack|"
+    "handbag|shoulder bag|tote bag|clutch|wallet|umbrella|parasol|fan|hairpin|tiara|crown"
+), 1.95)
+_add("pose", (
+    "arms up|arms behind back|arms behind head|arms crossed|hand on hip|hand on own hip|"
+    "hand on own chest|hand in pocket|hands in pockets|hands clasped|hands together|"
+    "leaning forward|leaning back|leaning to the side|leaning on|bent over|bowing|"
+    "crossed legs|cross-legged|legs together|legs apart|kneeling|on one knee|squatting|"
+    "seiza|wariza|indian style|on back|on stomach|on side|lying down|sitting|standing|"
+    "walking|running|jumping|tiptoes|on tiptoes|fetal position|stretching|curtsy|"
+    "looking back|looking over shoulder|turning around|turning head|tilted head|"
+    "head tilt|hand up|hand raised|open hand|clenched hand|fist|waving|salute|"
+    "peace sign|v sign|heart hands|finger heart|pointing|spread arms|arm support"
+), 1.95)
+_add("action", (
+    "holding|holding book|holding cup|holding glass|holding phone|holding umbrella|"
+    "holding flower|holding fan|holding weapon|holding sword|holding bag|holding food|"
+    "eating|drinking|reading|writing|drawing|painting|cooking|baking|shopping|"
+    "taking photo|taking selfie|selfie|phone in hand|using phone|texting|listening to music|"
+    "playing instrument|playing piano|playing guitar|singing|dancing|sleeping|napping|"
+    "brushing hair|brushing teeth|washing face|bathing|showering|dressing|undressing|"
+    "opening door|opening window|closing door|tying hair|adjusting clothes|fixing hair|"
+    "touching face|touching hair|hand on cheek|chin rest|resting chin|leaning on hand|"
+    "wiping|cleaning|pouring|serving|carrying|pulling|pushing|lifting|throwing|"
+    "catching|reaching|petting|hugging|kissing|cuddling|holding hands|dancing"
+), 1.85)
+_add("expression", (
+    "open mouth|closed mouth|parted lips|closed eyes|half-closed eyes|wide-eyed|"
+    "surprised|shocked|angry|annoyed|sad|crying|tears|teary eyes|smiling|grin|smirk|"
+    "laughing|giggling|blush|blushing|embarrassed|shy|nervous|scared|frightened|"
+    "serious|stern|expressionless|blank stare|deadpan|sleepy|tired|bored|"
+    "confident|smug|proud|determined|focused|gentle|kind|warm smile|soft smile|"
+    "looking at viewer|looking away|looking down|looking up|looking to the side|"
+    "looking back|eye contact|side glance|glance|staring|gazing|winking|wink|"
+    "tongue out|licking lips|pouting|frowning|raised eyebrow|furrowed brow|"
+    "sweatdrop|sweat|tears in eyes|red eyes|glowing eyes|sparkling eyes"
+), 1.8)
+_add("scene", (
+    "outdoors|indoors|outdoor|indoor|bed|bedroom|living room|kitchen|bathroom|toilet|"
+    "dining room|study|classroom|school|office|hallway|corridor|stairs|staircase|"
+    "balcony|rooftop|roof|windowsill|window|curtain|wall|floor|ceiling|door|doorway|"
+    "street|sidewalk|alley|crosswalk|city|cityscape|downtown|building|skyscraper|"
+    "park|garden|forest|woods|tree|grass|field|meadow|mountain|hill|lake|river|pond|"
+    "beach|ocean|sea|waves|island|desert|snowfield|snow|rain|sunset|sunrise|night|"
+    "night sky|daytime|day|twilight|dusk|dawn|moon|stars|clouds|sky|"
+    "cafe|coffee shop|restaurant|bar|pub|library|bookstore|shop|store|mall|"
+    "train|subway|bus|car|taxi|airplane|airport|station|platform|hotel|"
+    "shrine|temple|church|castle|ruins|bridge|pier|harbor|pool|swimming pool|"
+    "gym|studio|stage|theater|cinema|museum|gallery|zoo|amusement park|ferris wheel|"
+    "pillow|blanket|sheet|sofa|couch|chair|desk|table|bookshelf|shelf|cabinet|"
+    "lamp|chandelier|candle|flower|flowers|flowerpot|vase|plant|potted plant|"
+    "book|books|cup|mug|glass|tea|coffee|food|cake|fruit|mirror|frame|painting|poster"
+), 1.75)
+_add("camera", (
+    "full body|upper body|lower body|cowboy shot|close-up|extreme close-up|"
+    "portrait|headshot|bust shot|medium shot|wide shot|long shot|establishing shot|"
+    "from above|from below|from side|from behind|from front|front view|side view|"
+    "back view|three-quarter view|dutch angle|low angle|high angle|eye level|"
+    "bird's eye view|worm's eye view|overhead shot|over-the-shoulder|"
+    "depth of field|shallow depth of field|blurry background|bokeh|fisheye|"
+    "panorama|wide angle|telephoto|macro|tilt shift|motion blur|lens flare|"
+    "aspect ratio|1:1|16:9|9:16|3:4|4:3|2:3|3:2|4:5|5:4|2.35:1|"
+    "centered|rule of thirds|symmetry|symmetrical|diagonal composition|"
+    "framing|foreground|background blur|subject in center|"
+    "looking at camera|facing camera|profile|three quarter|full-length|half-length|"
+    "handheld|screenshot|selfie angle|high angle shot|low angle shot"
+), 1.9)
+_add("lighting", (
+    "backlighting|backlight|rim light|rim lighting|soft lighting|soft light|hard light|"
+    "sunlight|moonlight|candlelight|neon light|neon lights|studio lighting|studio light|"
+    "natural light|natural lighting|window light|volumetric lighting|god rays|"
+    "light rays|light beams|lens flare|shadows|shadow|high contrast|low key|high key|"
+    "warm light|cool light|cool lighting|warm lighting|golden hour|blue hour|"
+    "dramatic lighting|moody lighting|ambient light|fill light|key light|"
+    "spotlight|glowing|glow|illuminated|silhouette|chiaroscuro|"
+    "overexposed|underexposed|diffused light|dappled light|sunbeam"
+), 1.85)
+_add("style", (
+    "masterpiece|best quality|high quality|highres|absurdres|ultra detailed|highly detailed|"
+    "detailed|ultra-detailed|8k|4k|uhd|fhd|hdr|raw photo|dslr|professional photography|"
+    "award winning|trending on artstation|artstation|pixiv|wallpaper|official art|"
+    "photorealistic|hyperrealistic|realistic|photo-realistic|cinematic|film grain|"
+    "film photography|35mm|polaroid|vintage|retro|nostalgic|anime|manga|illustration|"
+    "digital art|concept art|watercolor|oil painting|acrylic|pastel|colored pencil|"
+    "sketch|line art|lineart|monochrome|greyscale|grayscale|sepia|"
+    "3d render|3d|render|cgi|cg|cell shaded|cel shading|toon|cartoon|chibi|"
+    "fantasy|sci-fi|cyberpunk|steampunk|gothic|baroque|minimalist|"
+    "no text|no watermark|no logo|no signature|textless|clean background|"
+    "sharp focus|crisp|clear|detailed background|simple background|"
+    "aesthetic|stylish|elegant|beautiful|gorgeous|stunning|amazing"
+), 1.75)
+
 _COMPILED_RULES: dict[str, list[tuple[Any, float, str]]] = {}
 for _key, _entries in _RULES.items():
     _compiled: list[tuple[Any, float, str]] = []
@@ -476,16 +589,33 @@ def _iter_clauses(text: str):
             yield clause, hint, False
 
 
+_WEIGHT_TOKEN_RE = re.compile(r"[\(\（]\s*([^\(\)（）]+?)\s*[:：]\s*-?\d+(?:\.\d+)?\s*[\)\）]")
+_LORA_TAG_RE = re.compile(r"<(?:lora|lycoris|hypernet):[^>]+>", re.I)
+
+
+def _normalize_clause_for_match(clause: str) -> str:
+    """统一英文大小写、剥掉括号权重与 LoRA 标签，方便规则命中。"""
+    text = _LORA_TAG_RE.sub(" ", str(clause or "").lower())
+    for _ in range(3):
+        updated = _WEIGHT_TOKEN_RE.sub(r"\1", text)
+        if updated == text:
+            break
+        text = updated
+    return re.sub(r"\s+", " ", text).strip()
+
+
 def _score_clause(clause: str, hint: str) -> tuple[str, float]:
-    low = clause.lower()
+    low = _normalize_clause_for_match(clause)
+    if not low:
+        return (hint if hint else ""), 0.0
     scores = {key: 0.0 for key in CATEGORY_KEYS}
     # 行内方括号小标题（如 [画面构图] / [人物姿势] / [光线氛围]）作为本分句的强提示
-    lead = re.match(r"^\s*[\[【]\s*([^\]】\n]{1,24})\s*[\]】]\s*", clause)
+    lead = re.match(r"^\s*[\[【]\s*([^\]】\n]{1,24})\s*[\]】]\s*", low)
     if lead:
         lead_hint = _heading_hint(lead.group(1))
         if lead_hint:
             hint = lead_hint
-    if _ASPECT_RE.search(clause):
+    if _ASPECT_RE.search(low):
         scores["camera"] += 2.2
     if re.search(r"(?<![a-z0-9])\d+(?:\.\d+)?\s*mm(?![a-z0-9])", low):
         scores["camera"] += 2.2
@@ -496,8 +626,8 @@ def _score_clause(clause: str, hint: str) -> tuple[str, float]:
     # 正向提示里的“无文字/无水印/无品牌标识”等约束属于画面质感/风格，归到 style；
     # 否则容易被新增的 layout 文字排版词误吸走。
     if re.search(
-        r"(?:无|没有|不含|不要|避免|不得出现|不能出现)[^，,。；;]{0,10}"
-        r"(?:文字|文本|水印|标志|标识|logo|品牌|字幕|广告|签名|花束|杂字)",
+        r"(?:无|没有|不含|不要|避免|不得出现|不能出现|no\s+|without\s+|avoid\s+)[^，,。；;]{0,12}"
+        r"(?:文字|文本|水印|标志|标识|logo|品牌|字幕|广告|签名|花束|杂字|text|watermark|signature|logo)",
         low,
     ):
         scores["style"] += 3.2
@@ -519,7 +649,7 @@ def _score_clause(clause: str, hint: str) -> tuple[str, float]:
         scores[hint] += 1.0
     best = max(CATEGORY_KEYS, key=lambda k: (scores[k], -CATEGORY_KEYS.index(k)))
     if scores[best] <= 0:
-        # 不再保留「其他」分类：无匹配且无段落提示时返回空分类，由拆分逻辑丢弃。
+        # 无匹配且无段落提示时返回空分类，由拆分逻辑结合上下文兜底，绝不丢正文。
         return (hint if hint else ""), 0.0
     return best, scores[best]
 
@@ -528,18 +658,20 @@ def split_positive_prompt(text: str) -> list[tuple[str, str]]:
     """把一条完整正向提示词拆成 (分类 key, 片段正文)，按固定分类顺序返回。
 
     反向提示词不要调用本函数；数据库里反向提示词 category 保持为空。
+    未命中规则但处在同段落内（上一句已分类且没有句末断句）的分句沿用上一句分类；
+    全部无法归类的文本返回空列表，由调用方决定拒绝保存或按补充词处理。
     """
-    source = str(text or "").strip()
+    source = str(text or '').strip()
     if not source:
         return []
     buckets: dict[str, list[str]] = {key: [] for key in CATEGORY_KEYS}
-    previous = ""
+    previous = ''
     for clause, hint, reset in _iter_clauses(source):
         category, score = _score_clause(clause, hint)
-        if score <= 0 and not hint and previous:
+        if score <= 0 and not hint and previous and not reset:
             category = previous
         if reset and not hint:
-            previous = ""
+            previous = ''
         else:
             previous = category
         if not category:
@@ -550,7 +682,7 @@ def split_positive_prompt(text: str) -> list[tuple[str, str]]:
         parts = buckets.get(key) or []
         if not parts:
             continue
-        fragment = "，".join(parts).strip("，,。；; ")
+        fragment = '，'.join(parts).strip('，,。；; ')
         if fragment:
             out.append((key, fragment[:8000]))
     return out

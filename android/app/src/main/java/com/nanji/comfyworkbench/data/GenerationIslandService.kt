@@ -38,7 +38,7 @@ class GenerationIslandService : Service() {
     private var optimisticRunId: String = ""
     private val mainHandler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
-    private var wifiLock: WifiManager.WifiLock? = null
+    private var lastWakeRenewAt = 0L
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -56,24 +56,24 @@ class GenerationIslandService : Service() {
                     "ComfyWorkbench:Island",
                 )?.apply {
                     setReferenceCounted(false)
-                    // 兜底最多持有 6 小时；正常任务结束会主动释放。
-                    acquire(6 * 60 * 60 * 1000L)
+                    // 兜底上限与服务端 RUN_TIMEOUT（30 分钟）对齐，正常任务结束会主动释放。
+                    acquire(35 * 60 * 1000L)
                 }
+                lastWakeRenewAt = System.currentTimeMillis()
             }
         }
+        // 不再持有高功耗 Wi-Fi 性能锁：普通 HTTPS 轮询不需要全速射频，避免长任务耗电。
+    }
+
+    private fun renewWakeLock() {
+        val now = System.currentTimeMillis()
+        if (now - lastWakeRenewAt < 60_000L) return
+        lastWakeRenewAt = now
         runCatching {
-            if (wifiLock?.isHeld != true) {
-                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
-                wifiLock = wm?.createWifiLock(mode, "ComfyWorkbench:Island")?.apply {
-                    setReferenceCounted(false)
-                    acquire()
-                }
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.acquire(35 * 60 * 1000L)
+            } else {
+                acquireLocks()
             }
         }
     }
@@ -83,10 +83,6 @@ class GenerationIslandService : Service() {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         }
         wakeLock = null
-        runCatching {
-            if (wifiLock?.isHeld == true) wifiLock?.release()
-        }
-        wifiLock = null
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -238,6 +234,7 @@ class GenerationIslandService : Service() {
                         GenerationIsland.publish(ctx, stateFor(lastActive.values.toList()))
                     }
                 }
+                renewWakeLock()
                 delay(1000)
             }
         } finally {

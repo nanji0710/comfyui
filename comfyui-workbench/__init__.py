@@ -600,7 +600,8 @@ def _init_db() -> None:
                 dedupe_key TEXT,
                 dedupe_scope TEXT NOT NULL DEFAULT '',
                 themes TEXT NOT NULL DEFAULT '[]',
-                themed_at REAL NOT NULL DEFAULT 0
+                themed_at REAL NOT NULL DEFAULT 0,
+                category_locked INTEGER NOT NULL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS prompt_packs (
                 id TEXT PRIMARY KEY,
@@ -689,6 +690,8 @@ def _init_db() -> None:
             conn.execute("ALTER TABLE prompts ADD COLUMN themes TEXT NOT NULL DEFAULT '[]'")
         if "themed_at" not in prompt_columns:
             conn.execute("ALTER TABLE prompts ADD COLUMN themed_at REAL NOT NULL DEFAULT 0")
+        if "category_locked" not in prompt_columns:
+            conn.execute("ALTER TABLE prompts ADD COLUMN category_locked INTEGER NOT NULL DEFAULT 0")
         run_columns = [row[1] for row in conn.execute("PRAGMA table_info(runs)")]
         if "owner" not in run_columns:
             conn.execute("ALTER TABLE runs ADD COLUMN owner TEXT")
@@ -1120,7 +1123,7 @@ def _manifest_capabilities(manifest: Any) -> tuple[bool, bool]:
 def _list_templates() -> list[dict]:
     with closing(_connect()) as conn:
         rows = conn.execute(
-            "SELECT id, name, manifest_json, created_at, updated_at, source FROM templates ORDER BY updated_at DESC"
+            "SELECT id, name, manifest_json, created_at, updated_at, source, sync_hash FROM templates ORDER BY updated_at DESC"
         ).fetchall()
     out = []
     for row in rows:
@@ -1141,6 +1144,7 @@ def _list_templates() -> list[dict]:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
             "source": row["source"],
+            "sync_hash": row["sync_hash"] or "",
         })
     return out
 
@@ -1204,7 +1208,6 @@ def _create_run(
              json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None),
         )
         conn.commit()
-    _bump_runs_version()
     return rid
 
 
@@ -1226,7 +1229,10 @@ def _update_run(rid: str, status: str, items: list, finished: bool = False) -> N
         conn.commit()
     # 新图只在单条跑完时才出现，没必要每秒重建「图片→模板」索引
     if finished or any(item.get("images") for item in items if isinstance(item, dict)):
-        _bump_runs_version()
+        with closing(_connect()) as conn:
+            owner_row = conn.execute("SELECT owner FROM runs WHERE id=?", (rid,)).fetchone()
+        owner_value = str(owner_row["owner"] or "") if owner_row is not None else ""
+        _sync_run_image_index(rid, owner_value, items)
 
 
 def _get_run(rid: str) -> sqlite3.Row | None:
@@ -1581,12 +1587,22 @@ def _list_runs(
     limit: int = 20,
     owner: str | None = None,
     running_prompts: set[str] | None = None,
+    before: float | None = None,
+    before_id: str | None = None,
 ) -> list[dict]:
-    where = ""
-    params: tuple = ()
+    clauses: list[str] = []
+    params: list = []
     if owner is not None:
-        where = " WHERE owner=?"
-        params = (owner,)
+        clauses.append("owner=?")
+        params.append(owner)
+    if before is not None:
+        if before_id:
+            clauses.append("(created_at<? OR (created_at=? AND id<?))")
+            params.extend([before, before, before_id])
+        else:
+            clauses.append("created_at<?")
+            params.append(before)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with closing(_connect()) as conn:
         rows = conn.execute(
             "SELECT id, template_id, template_name, status, items_json, created_at, finished_at, owner, addr"
@@ -1947,13 +1963,14 @@ def _prompt_public(row: Any, viewer_owner: str | None = None) -> dict:
         "parent_id": str(row["parent_id"] or ""),
         "themes": themes,
         "themed": themed_at > 0,
+        "category_locked": bool(row["category_locked"]) if "category_locked" in keys else False,
         "can_manage": viewer_owner is None or str(row["owner"] or "") == viewer_owner,
     }
 
 
 _PROMPT_COLUMNS = (
     "id, text, label, kind, template, owner, shared, disabled, created_at, updated_at,"
-    " category, parent_id, dedupe_key, dedupe_scope, themes, themed_at"
+    " category, parent_id, dedupe_key, dedupe_scope, themes, themed_at, category_locked"
 )
 
 
@@ -2049,7 +2066,12 @@ def _get_prompt(pid: str) -> dict | None:
     return _prompt_public(row) if row is not None else None
 
 
-def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dict]:
+def _list_prompts(
+    owner: str | None = None,
+    kind: str | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> list[dict]:
     """提示词库统一管理：owner=None 是管理员（全部），否则给「所有共享的 + 自己存的」。"""
     sql = f"SELECT {_PROMPT_COLUMNS} FROM prompts"
     where: list[str] = []
@@ -2064,6 +2086,9 @@ def _list_prompts(owner: str | None = None, kind: str | None = None) -> list[dic
     if where:
         sql += " WHERE " + " AND ".join(where)
     sql += " ORDER BY created_at DESC"
+    if limit is not None:
+        sql += " LIMIT ? OFFSET ?"
+        params.extend([max(1, min(int(limit), 1000)), max(0, int(offset))])
     with closing(_connect()) as conn:
         rows = conn.execute(sql, tuple(params)).fetchall()
     return [_prompt_public(row, owner) for row in rows]
@@ -2907,6 +2932,7 @@ def _save_prompt(
     kind: str = "positive",
     shared: bool = False,
     category_fragments: list[tuple[str, str]] | None = None,
+    disabled: bool = False,
 ) -> dict:
     """保存提示词；按目标 dedupe_scope 规范化查重，重复片段自动跳过。
 
@@ -2956,9 +2982,9 @@ def _save_prompt(
                 label_value = _fragment_label(label, category) if normalized_kind == "positive" else ((label or "")[:60] or None)
                 try:
                     conn.execute(
-                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared,"
+                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared, disabled,"
                         " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
-                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             pid,
                             str(fragment)[:8000],
@@ -2967,6 +2993,7 @@ def _save_prompt(
                             template_value,
                             owner_value,
                             1 if shared else 0,
+                            1 if disabled else 0,
                             now + index * 0.000001,
                             now,
                             category if normalized_kind == "positive" else "",
@@ -3022,8 +3049,19 @@ def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -
             shared = bool(_as_flag(fields["shared"])) if "shared" in fields else old_shared
             scope = _prompt_dedupe_scope(row["owner"], shared)
             now = time.time()
+            requested_category = str(fields.get("category") or "").strip().lower() if "category" in fields else ""
+            if requested_category and requested_category not in PROMPT_CATEGORY_KEYS:
+                conn.rollback()
+                return None
+            if requested_category and new_kind != "positive":
+                conn.rollback()
+                return None
+            disabled = bool(_as_flag(fields["disabled"])) if "disabled" in fields else bool(row["disabled"])
+            unlock_category = new_kind == "positive" and "category" in fields and not requested_category
             needs_split = new_kind == "positive" and (
-                old_kind != "positive" or ("text" in fields and new_text != old_text)
+                old_kind != "positive"
+                or ("text" in fields and new_text != old_text)
+                or unlock_category
             )
             fragments: list[tuple[str, str]] | None = None
             if needs_split:
@@ -3073,13 +3111,14 @@ def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -
                 assert fragments is not None
                 first_category, first_text = fragments[0]
                 conn.execute(
-                    "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, updated_at=?,"
+                    "UPDATE prompts SET text=?, label=?, kind='positive', shared=?, disabled=?, updated_at=?,"
                     " category=?, parent_id=NULL, dedupe_key=?, dedupe_scope=?,"
-                    " themes='[]', themed_at=0 WHERE id=?",
+                    " themes='[]', themed_at=0, category_locked=0 WHERE id=?",
                     (
                         first_text[:8000],
                         _fragment_label(label, first_category),
                         1 if shared else 0,
+                        1 if disabled else 0,
                         now,
                         first_category,
                         _prompt_dedupe_key(first_text) or None,
@@ -3092,10 +3131,10 @@ def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -
                 for index, (category, fragment) in enumerate(fragments[1:], start=1):
                     new_pid = uuid.uuid4().hex[:12]
                     conn.execute(
-                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared,"
+                        "INSERT INTO prompts(id, text, label, kind, template, owner, shared, disabled,"
                         " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope,"
                         " themes, themed_at)"
-                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             new_pid,
                             fragment[:8000],
@@ -3104,6 +3143,7 @@ def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -
                             row["template"],
                             row["owner"],
                             1 if shared else 0,
+                            1 if disabled else 0,
                             now + index * 0.000001,
                             now,
                             category,
@@ -3132,8 +3172,18 @@ def _update_prompt(pid: str, fields: dict, theme_ids: list[str] | None = None) -
                 if "shared" in fields:
                     sets.append("shared=?")
                     params.append(1 if shared else 0)
+                if "disabled" in fields:
+                    sets.append("disabled=?")
+                    params.append(1 if _as_flag(fields.get("disabled")) else 0)
+                if requested_category and new_kind == "positive" and not text_or_kind_changed:
+                    sets.append("category=?")
+                    params.append(requested_category)
+                    sets.append("category_locked=1")
+                    sets.append("label=?")
+                    params.append(_fragment_label(label, requested_category))
                 if new_kind != "positive":
                     sets.append("category=''")
+                    sets.append("category_locked=0")
                 if text_or_kind_changed or shared_changed:
                     sets.append("dedupe_key=?")
                     params.append(_prompt_dedupe_key(new_text) or None)
@@ -3184,6 +3234,9 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
         category = str(row["category"] or "")
         if category not in PROMPT_CATEGORY_KEYS:
             continue
+        if "category_locked" in row.keys() and bool(row["category_locked"]):
+            # 用户手动纠正过分类的片段，自动重分类不得覆盖。
+            continue
         text = str(row["text"] or "")
         parts = _split_positive_prompt(text)
         if not parts:
@@ -3216,9 +3269,9 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
         base_time = float(row["created_at"] or time.time())
         for index, (part_category, part_text) in enumerate(parts[1:], start=1):
             cur = conn.execute(
-                "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared,"
+                "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared, disabled,"
                 " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
-                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (
                     uuid.uuid4().hex[:12],
                     part_text[:8000],
@@ -3227,6 +3280,7 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
                     row["template"],
                     row["owner"],
                     row["shared"],
+                    row["disabled"],
                     base_time + index * 0.000001,
                     row["updated_at"] or base_time,
                     part_category,
@@ -3779,6 +3833,23 @@ async def _cancel_core_prompts(session: aiohttp.ClientSession, prompt_ids: list[
             LOGGER.exception("workbench: queue delete failed")
 
 
+async def _queue_prompt_ids(session: aiohttp.ClientSession) -> set[str] | None:
+    """读取 ComfyUI 当前排队/执行中的 prompt_id；失败返回 None，调用方不要误判。"""
+    try:
+        async with session.get(f"{_base_url()}/queue") as resp:
+            if resp.status != 200:
+                return None
+            queue = await resp.json()
+    except Exception:  # noqa: BLE001 - 队列接口偶发失败时继续按 history 轮询
+        return None
+    ids: set[str] = set()
+    for key in ("queue_running", "queue_pending"):
+        for entry in queue.get(key) or []:
+            if isinstance(entry, (list, tuple)) and len(entry) > 1:
+                ids.add(str(entry[1]))
+    return ids
+
+
 async def _run_batch(
     run_id: str,
     template: dict,
@@ -3845,6 +3916,8 @@ async def _run_batch(
 
             pending = [item for item in items if item["status"] == "running"]
             deadline = time.time() + RUN_TIMEOUT
+            missing_polls: dict[str, int] = {}
+            last_snapshot = json.dumps(items, ensure_ascii=False, sort_keys=True)
             while pending and time.time() < deadline:
                 if not _owner_can_run(owner, template_id):
                     _CANCEL_RUNS.add(run_id)
@@ -3855,10 +3928,28 @@ async def _run_batch(
                         item["error"] = "已取消"
                     pending.clear()
                     break
+                queue_ids = await _queue_prompt_ids(session)
                 for item in list(pending):
-                    history = await _history(session, item["prompt_id"])
-                    if not history:
+                    prompt_id = str(item.get("prompt_id") or "")
+                    try:
+                        history = await _history(session, prompt_id)
+                    except Exception:  # noqa: BLE001 - 单次轮询失败不应中断整批任务
+                        LOGGER.debug("workbench: poll history failed pid=%s", prompt_id, exc_info=True)
                         continue
+                    if not history:
+                        # prompt 已从 ComfyUI 队列中消失但也没有 history：通常是任务被外部
+                        # 删除/中断；连续几次仍查不到就直接失败，避免挂到 30 分钟超时。
+                        if queue_ids is not None and prompt_id not in queue_ids:
+                            polls = missing_polls.get(prompt_id, 0) + 1
+                            missing_polls[prompt_id] = polls
+                            if polls >= 5:
+                                item["status"] = "error"
+                                item["error"] = "任务已从 ComfyUI 队列中移除"
+                                pending.remove(item)
+                        else:
+                            missing_polls.pop(prompt_id, None)
+                        continue
+                    missing_polls.pop(prompt_id, None)
                     status = history.get("status") or {}
                     if status.get("status_str") == "error":
                         item["status"] = "error"
@@ -3868,13 +3959,21 @@ async def _run_batch(
                         item["status"] = "done"
                         item["images"] = _extract_images(history)
                         pending.remove(item)
-                _update_run(run_id, "running", items)
+                snapshot = json.dumps(items, ensure_ascii=False, sort_keys=True)
+                if snapshot != last_snapshot:
+                    _update_run(run_id, "running", items)
+                    last_snapshot = snapshot
                 await asyncio.sleep(POLL_INTERVAL)
 
-            for item in pending:
-                item["status"] = "timeout"
-                item["error"] = "超时未完成"
-            pending.clear()
+            if pending:
+                # 超时后必须取消仍在 ComfyUI 队列/执行中的任务，不能只改数据库状态。
+                timeout_ids = [str(item.get("prompt_id")) for item in pending if item.get("prompt_id")]
+                if timeout_ids:
+                    await _cancel_core_prompts(session, timeout_ids)
+                for item in pending:
+                    item["status"] = "timeout"
+                    item["error"] = "超时未完成"
+                pending.clear()
 
         cancelled_by_user = run_id in _CANCEL_RUNS
         if cancelled_by_user:
@@ -3927,35 +4026,90 @@ def _template_allowed(access: dict, tid: str) -> bool:
     return allowed is None or tid in allowed
 
 
-_RUNS_VERSION = 0
-_RUN_IMAGE_INDEX: dict[str, str] = {}
-_RUN_IMAGE_VERSION = -1
+_RUN_IMAGE_LOCK = threading.Lock()
+_RUN_IMAGE_LOADED = False
+# 图片 key → 拥有这张图的 owner 集合；按 run 增量维护，避免每次出新图都全表重扫 JSON。
+_RUN_IMAGE_INDEX: dict[str, set[str]] = {}
+_RUN_IMAGE_BY_RUN: dict[str, dict[str, str]] = {}
 
 
 def _bump_runs_version() -> None:
-    """runs 里的图片变了（新出图/删图）就让下面那张「图片→模板」的表过期。"""
-    global _RUNS_VERSION
-    _RUNS_VERSION += 1
+    """兼容旧调用：图片索引现在按 run 增量维护，这里只做一次安全失效。"""
+    _invalidate_run_image_index()
 
 
-def _run_image_index() -> dict[str, str]:
-    """图片 key → 出这张图的设备身份，图库、取图、下载、收藏都按它判断归属。"""
-    global _RUN_IMAGE_INDEX, _RUN_IMAGE_VERSION
-    if _RUN_IMAGE_VERSION != _RUNS_VERSION:
-        index: dict[str, str] = {}
-        with closing(_connect()) as conn:
-            rows = conn.execute("SELECT owner, items_json FROM runs").fetchall()
-        for row in rows:
-            owner = row["owner"] or ""
-            if not owner:
-                continue
-            for item in _load_run_items(row["items_json"]):
+def _invalidate_run_image_index() -> None:
+    global _RUN_IMAGE_LOADED
+    with _RUN_IMAGE_LOCK:
+        _RUN_IMAGE_LOADED = False
+        _RUN_IMAGE_INDEX.clear()
+        _RUN_IMAGE_BY_RUN.clear()
+
+
+def _run_image_index() -> dict[str, set[str]]:
+    """图片 key → 拥有这张图的账号集合，图库、取图、下载、收藏都按它判断归属。"""
+    global _RUN_IMAGE_LOADED
+    with _RUN_IMAGE_LOCK:
+        if not _RUN_IMAGE_LOADED:
+            index: dict[str, set[str]] = {}
+            by_run: dict[str, dict[str, str]] = {}
+            with closing(_connect()) as conn:
+                rows = conn.execute("SELECT id, owner, items_json FROM runs").fetchall()
+            for row in rows:
+                owner = row["owner"] or ""
+                if not owner:
+                    continue
+                run_id = str(row["id"])
+                run_keys: dict[str, str] = {}
+                for item in _load_run_items(row["items_json"]):
+                    for image in item.get("images") or []:
+                        if isinstance(image, dict):
+                            key = _fav_key(image)
+                            if key:
+                                run_keys[key] = owner
+                                index.setdefault(key, set()).add(owner)
+                by_run[run_id] = run_keys
+            _RUN_IMAGE_INDEX.clear()
+            _RUN_IMAGE_INDEX.update(index)
+            _RUN_IMAGE_BY_RUN.clear()
+            _RUN_IMAGE_BY_RUN.update(by_run)
+            _RUN_IMAGE_LOADED = True
+        return _RUN_IMAGE_INDEX
+
+
+def _sync_run_image_index(run_id: str, owner: str, items: list) -> None:
+    """单个 run 状态变化时增量更新图片归属索引；未初始化时等下次访问整表加载。"""
+    with _RUN_IMAGE_LOCK:
+        if not _RUN_IMAGE_LOADED:
+            return
+        old_keys = _RUN_IMAGE_BY_RUN.pop(run_id, {})
+        new_keys: dict[str, str] = {}
+        if owner:
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
                 for image in item.get("images") or []:
                     if isinstance(image, dict):
-                        index[_fav_key(image)] = owner
-        _RUN_IMAGE_INDEX = index
-        _RUN_IMAGE_VERSION = _RUNS_VERSION
-    return _RUN_IMAGE_INDEX
+                        key = _fav_key(image)
+                        if key:
+                            new_keys[key] = owner
+        for key in old_keys:
+            owners = _RUN_IMAGE_INDEX.get(key)
+            if owners is None:
+                continue
+            # 其它 run 可能也引用了同一张图（缓存命中），重新计算剩余 owner
+            still = set()
+            for rid, keys in _RUN_IMAGE_BY_RUN.items():
+                if key in keys:
+                    still.add(keys[key])
+            if still:
+                _RUN_IMAGE_INDEX[key] = still
+            else:
+                _RUN_IMAGE_INDEX.pop(key, None)
+        for key, key_owner in new_keys.items():
+            _RUN_IMAGE_INDEX.setdefault(key, set()).add(key_owner)
+        if new_keys:
+            _RUN_IMAGE_BY_RUN[run_id] = new_keys
 
 
 def _input_owner(key: str) -> str | None:
@@ -3989,7 +4143,7 @@ def _image_allowed(owner: str | None, image: dict) -> bool:
         if recorded == "legacy":
             return True
         return recorded is not None and recorded == owner
-    return _run_image_index().get(key) == owner
+    return owner in (_run_image_index().get(key) or set())
 
 
 @routes.get("/workbench")
@@ -4110,13 +4264,30 @@ async def api_prompts(request: web.Request) -> web.Response:
     """
     access = _request_access(request)
     kind = str(request.query.get("kind") or "").strip().lower()
+    limit: int | None = None
+    offset = 0
+    raw_limit = request.query.get("limit")
+    if raw_limit:
+        try:
+            limit = max(1, min(int(raw_limit), 1000))
+        except ValueError:
+            return _json_error("limit 参数不合法")
+    raw_offset = request.query.get("offset")
+    if raw_offset:
+        try:
+            offset = max(0, int(raw_offset))
+        except ValueError:
+            return _json_error("offset 参数不合法")
     prompts = _list_prompts(
         None if access["admin"] else _request_owner(request),
         kind if kind in PROMPT_KINDS else None,
+        limit=limit,
+        offset=offset,
     )
     return web.json_response({
         "ok": True,
         "prompts": prompts,
+        "next_offset": (offset + len(prompts)) if limit is not None and len(prompts) >= limit else None,
         "admin": access["admin"],
         "categories": [{"key": key, "label": label} for key, label in PROMPT_CATEGORIES],
         "themes": [
@@ -4170,6 +4341,7 @@ async def api_prompt_save(request: web.Request) -> web.Response:
                 return _json_error("没有这个工作流的权限", 403)
     # 共享只有管理员能开：普通账号存的一律只归自己；默认不共享，必须显式 opt-in
     shared = _as_flag(data.get("shared", False)) if access["admin"] else False
+    disabled = _as_flag(data.get("disabled", False))
     request_owner = _request_owner(request)
     request_kind = _prompt_kind(data.get("kind"))
     if request_kind == "positive" and not category_fragments and not _split_positive_prompt(text[:8000]):
@@ -4182,6 +4354,7 @@ async def api_prompt_save(request: web.Request) -> web.Response:
         request_kind,
         shared,
         category_fragments=category_fragments if request_kind == "positive" and category_fragments else None,
+        disabled=disabled,
     )
     pid = str(result.get("id") or "")
     inserted_ids = list(result.get("inserted_ids") or [])
@@ -4244,11 +4417,26 @@ async def api_prompt_update(request: web.Request) -> web.Response:
         fields["label"] = (str(data.get("label") or "").strip())[:60] or None
     if "kind" in data:
         fields["kind"] = _prompt_kind(data.get("kind"))
+    if "category" in data:
+        requested_category = str(data.get("category") or "").strip().lower()
+        target_kind = fields.get("kind") or _prompt_kind(row["kind"])
+        if target_kind != "positive":
+            if requested_category:
+                return _json_error("反向提示词没有分类")
+        elif requested_category:
+            if requested_category not in PROMPT_CATEGORY_KEYS:
+                return _json_error("不支持的提示词分类")
+            fields["category"] = requested_category
+        else:
+            # 空分类 = 解除手动锁定并按当前规则重新自动分类
+            fields["category"] = ""
     if "shared" in data:
         shared = _as_flag(data.get("shared"))
         if shared and not access["admin"]:
             return _json_error("只有管理员能共享提示词", 403)
         fields["shared"] = 1 if shared else 0
+    if "disabled" in data:
+        fields["disabled"] = 1 if _as_flag(data.get("disabled")) else 0
     theme_ids: list[str] = []
     old_text = str(row["text"] or "")
     old_kind = _prompt_kind(row["kind"])
@@ -4964,8 +5152,8 @@ async def api_account_create(request: web.Request) -> web.Response:
     role = "admin" if str(data.get("role") or "") == "admin" else "user"
     if not _ACCOUNT_NAME_RE.match(username):
         return _json_error("用户名 2~32 位，只能用中英文、数字、下划线、点和横线")
-    if len(password) < 4:
-        return _json_error("密码至少 4 位")
+    if len(password) < 8:
+        return _json_error("密码至少 8 位")
     raw_templates = data.get("templates")
     if role != "admin" and raw_templates is not None and not isinstance(raw_templates, list):
         return _json_error("templates 必须是数组或 null")
@@ -5021,8 +5209,8 @@ async def api_account_update(request: web.Request) -> web.Response:
     templates_raw: str | None = None
     if "password" in data:
         password = str(data.get("password") or "")
-        if len(password) < 4:
-            return _json_error("密码至少 4 位")
+        if len(password) < 8:
+            return _json_error("密码至少 8 位")
         updates.append("password_hash=?")
         params.append(_hash_password(password))
         updates.append("password_is_initial=0")
@@ -5241,8 +5429,8 @@ async def api_me_password(request: web.Request) -> web.Response:
     if not isinstance(data, dict):
         return _json_error("请求体必须是对象")
     password = str(data.get("password") or "")
-    if len(password) < 4:
-        return _json_error("密码至少 4 位")
+    if len(password) < 8:
+        return _json_error("密码至少 8 位")
     # 读完请求体后再确认会话仍然有效：防止请求体传输期间被踢下线/改密后仍用旧会话改密。
     live_account = _session_account(request.cookies.get(SESSION_COOKIE, ""), request)
     if live_account is None or str(live_account["id"]) != str(account["id"]):
@@ -5594,11 +5782,21 @@ async def api_template_sync(request: web.Request) -> web.Response:
     _blank_text_params(prompt, manifest.get("params") or [])
 
     new_hash = _prompt_hash(prompt)
+    # 乐观并发：客户端带上它看到的模板版本，若期间已被其它窗口/发布更新，拒绝覆盖并提示冲突。
+    base_hash = str(data.get("base_hash") or "").strip()
+    if base_hash and base_hash != (row["sync_hash"] or ""):
+        return web.json_response({
+            "ok": False,
+            "code": "conflict",
+            "error": "模板已被其它窗口或手动发布修改，本次未覆盖；请刷新画布后重试",
+            "sync_hash": row["sync_hash"],
+        }, status=409)
     if row["sync_hash"] == new_hash:
         return web.json_response({
             "ok": True,
             "changed": False,
             "params": len(manifest.get("params") or []),
+            "sync_hash": new_hash,
         })
 
     kept: list[dict] = []
@@ -5641,6 +5839,7 @@ async def api_template_sync(request: web.Request) -> web.Response:
         "changed": True,
         "params": len(kept),
         "dropped": dropped[:20],
+        "sync_hash": new_hash,
     })
 
 
@@ -5975,10 +6174,13 @@ def _export_payload() -> dict:
     不导出任何登录凭据、访问令牌或设备身份；旧版本备份里的相关字段恢复时直接忽略。
     """
     with closing(_connect()) as conn:
+        # 显式只读事务：四张表必须来自同一个快照，避免导出到一半有写入导致跨表不一致。
+        conn.execute("BEGIN")
         template_rows = conn.execute("SELECT * FROM templates ORDER BY created_at").fetchall()
         prompt_rows = conn.execute(
             "SELECT id, text, label, kind, template, owner, shared, disabled, created_at,"
-            " updated_at, category, parent_id, themes, themed_at FROM prompts ORDER BY created_at ASC, id ASC"
+            " updated_at, category, parent_id, themes, themed_at, category_locked"
+            " FROM prompts ORDER BY created_at ASC, id ASC"
         ).fetchall()
         favorite_rows = conn.execute(
             "SELECT key, owner, created_at FROM favorites ORDER BY created_at ASC, key ASC"
@@ -5986,6 +6188,7 @@ def _export_payload() -> dict:
         pack_rows = conn.execute(
             "SELECT * FROM prompt_packs ORDER BY created_at ASC, id ASC"
         ).fetchall()
+        conn.commit()
     templates = []
     for row in template_rows:
         try:
@@ -6022,6 +6225,7 @@ def _export_payload() -> dict:
             "parent_id": str(row["parent_id"] or ""),
             "themes": _prompt_themes(row["themes"]),
             "themed_at": float(row["themed_at"] or 0.0),
+            "category_locked": bool(row["category_locked"]) if "category_locked" in row.keys() else False,
         })
     favorites = [
         {"key": str(row["key"] or ""), "owner": row["owner"] if row["owner"] is not None else "", "created_at": row["created_at"]}
@@ -6102,14 +6306,7 @@ async def api_backup(request: web.Request) -> web.Response:
     )
 
 
-@routes.post("/workbench/api/backup")
-async def api_backup_restore(request: web.Request) -> web.Response:
-    try:
-        data = await request.json()
-    except json.JSONDecodeError:
-        return _json_error("请求体不是合法 JSON")
-    if not isinstance(data, dict):
-        return _json_error("备份格式不对")
+async def _restore_backup_data(data: dict, request: web.Request) -> web.Response:
     raw_version = data.get("version")
     if raw_version in (None, ""):
         payload_version = 2
@@ -6215,8 +6412,9 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO prompts"
                     "(id, text, label, kind, template, owner, shared, disabled, created_at,"
-                    " updated_at, category, parent_id, dedupe_key, dedupe_scope, themes, themed_at)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " updated_at, category, parent_id, dedupe_key, dedupe_scope, themes, themed_at,"
+                    " category_locked)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (
                         prompt_id_candidate
                         if _TEMPLATE_ID_RE.fullmatch(prompt_id_candidate)
@@ -6236,6 +6434,7 @@ async def api_backup_restore(request: web.Request) -> web.Response:
                         scope,
                         json.dumps(prompt_themes, ensure_ascii=False),
                         prompt_themed_at,
+                        1 if _as_flag(prompt.get("category_locked")) else 0,
                     ),
                 )
                 if cur.rowcount > 0:
@@ -6317,6 +6516,106 @@ async def api_backup_restore(request: web.Request) -> web.Response:
     _schedule_theme_backfill_startup()
 
     return web.json_response({"ok": True, "restored": restored, "skipped": skipped, "pre_restore": pre_restore})
+
+
+@routes.post("/workbench/api/backup")
+async def api_backup_restore(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("备份格式不对")
+    return await _restore_backup_data(data, request)
+
+
+@routes.get("/workbench/api/backup/pre-restore")
+async def api_pre_restore_list(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    return web.json_response({"ok": True, "items": _list_pre_restore_backups()})
+
+
+_PRE_RESTORE_RE = re.compile(r"^pre-restore-[0-9]{8}-[0-9]{6}-[0-9a-f]{6}\.json$")
+
+
+def _pre_restore_path(name: str) -> str | None:
+    if not _PRE_RESTORE_RE.fullmatch(str(name or "")):
+        return None
+    target_dir = os.path.join(_DATA_DIR, "backups")
+    path = os.path.join(target_dir, name)
+    try:
+        if os.path.dirname(os.path.abspath(path)) != os.path.abspath(target_dir) or not os.path.isfile(path):
+            return None
+    except OSError:
+        return None
+    return path
+
+
+@routes.get("/workbench/api/backup/pre-restore/{name}")
+async def api_pre_restore_download(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    path = _pre_restore_path(request.match_info["name"])
+    if path is None:
+        return _json_error("备份不存在", 404)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return _json_error("读取备份失败", 500)
+    return web.Response(
+        text=text,
+        content_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{os.path.basename(path)}"'},
+    )
+
+
+@routes.post("/workbench/api/backup/pre-restore/{name}/restore")
+async def api_pre_restore_restore(request: web.Request) -> web.Response:
+    blocked = _require_admin(request)
+    if blocked is not None:
+        return blocked
+    path = _pre_restore_path(request.match_info["name"])
+    if path is None:
+        return _json_error("备份不存在", 404)
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, ValueError):
+        return _json_error("备份文件损坏，无法读取", 400)
+    if not isinstance(payload, dict):
+        return _json_error("备份格式不对")
+    return await _restore_backup_data(payload, request)
+
+
+def _list_pre_restore_backups() -> list[dict]:
+    target_dir = os.path.join(_DATA_DIR, "backups")
+    items: list[dict] = []
+    try:
+        names = os.listdir(target_dir)
+    except OSError:
+        return items
+    for name in sorted(names, reverse=True):
+        if not _PRE_RESTORE_RE.fullmatch(name):
+            continue
+        full = os.path.join(target_dir, name)
+        try:
+            stat = os.stat(full)
+        except OSError:
+            continue
+        if not os.path.isfile(full):
+            continue
+        items.append({
+            "name": name,
+            "size": stat.st_size,
+            "created_at": stat.st_mtime,
+            "download_url": f"/workbench/api/backup/pre-restore/{name}",
+            "restore_url": f"/workbench/api/backup/pre-restore/{name}/restore",
+        })
+    return items
 
 _IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 _DISK_CACHE: dict[str, Any] = {"at": 0.0, "data": None}
@@ -6890,10 +7189,24 @@ async def api_runs(request: web.Request) -> web.Response:
         limit = int(request.rel_url.query.get("limit", 20))
     except ValueError:
         limit = 20
+    limit = max(1, min(limit, 100))
+    before: float | None = None
+    raw_before = request.rel_url.query.get("before")
+    if raw_before:
+        try:
+            before = float(raw_before)
+        except ValueError:
+            return _json_error("before 参数不合法")
+    before_id = str(request.rel_url.query.get("before_id") or "").strip() or None
     running_prompts = await _queue_running_prompts()
+    runs = _list_runs(limit, _view_owner(request), running_prompts, before=before, before_id=before_id)
+    next_before = runs[-1]["created_at"] if len(runs) >= limit and runs else None
+    next_before_id = runs[-1]["id"] if len(runs) >= limit and runs else None
     return web.json_response({
         "ok": True,
-        "runs": _list_runs(limit, _view_owner(request), running_prompts),
+        "runs": runs,
+        "next_before": next_before,
+        "next_before_id": next_before_id,
     })
 
 
@@ -7024,16 +7337,32 @@ async def api_gallery(request: web.Request) -> web.Response:
     except ValueError:
         limit = 60
     limit = max(1, min(limit, 200))
+    before: float | None = None
+    raw_before = request.rel_url.query.get("before")
+    if raw_before:
+        try:
+            before = float(raw_before)
+        except ValueError:
+            return _json_error("before 参数不合法")
 
     runs: list[dict] = []
     manifests: dict[str, list[dict]] = {}
     seen_images: set[str] = set()
     owner = _view_owner(request)
-    where = ""
-    where_params: tuple = ()
+    clauses: list[str] = []
+    where_params: list = []
     if owner is not None:
-        where = " WHERE owner=?"
-        where_params = (owner,)
+        clauses.append("owner=?")
+        where_params.append(owner)
+    before_id = str(request.rel_url.query.get("before_id") or "").strip() or None
+    if before is not None:
+        if before_id:
+            clauses.append("(created_at<? OR (created_at=? AND id<?))")
+            where_params.extend([before, before, before_id])
+        else:
+            clauses.append("created_at<?")
+            where_params.append(before)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with closing(_connect()) as conn:
         for row in conn.execute("SELECT id, manifest_json FROM templates"):
             try:
@@ -7103,7 +7432,14 @@ async def api_gallery(request: web.Request) -> web.Response:
     all_images = [image for run in runs for image in run["images"]]
     if all_images:
         await asyncio.get_running_loop().run_in_executor(None, _attach_image_facts, all_images)
-    return web.json_response({"ok": True, "runs": runs})
+    next_before = rows[-1]["created_at"] if len(rows) >= limit and rows else None
+    next_before_id = rows[-1]["id"] if len(rows) >= limit and rows else None
+    return web.json_response({
+        "ok": True,
+        "runs": runs,
+        "next_before": next_before,
+        "next_before_id": next_before_id,
+    })
 
 
 def _download_name(raw: str | None, fallback: str) -> str:
@@ -7160,7 +7496,7 @@ async def api_favorites(request: web.Request) -> web.Response:
             ).fetchall()
     keys = [row["key"] for row in rows]
     if owner is not None:
-        visible = {key for key, image_owner in _run_image_index().items() if image_owner == owner}
+        visible = {key for key, owners in _run_image_index().items() if owner in owners}
         keys = [key for key in keys if key in visible]
     return web.json_response({"ok": True, "favorites": keys})
 
@@ -7196,6 +7532,52 @@ async def api_favorite_toggle(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "on": on, "key": key})
 
 
+@routes.post("/workbench/api/favorites/bulk")
+async def api_favorite_bulk(request: web.Request) -> web.Response:
+    """批量收藏/取消收藏，避免手机端逐张发几十个请求。"""
+    try:
+        data = await request.json()
+    except json.JSONDecodeError:
+        return _json_error("请求体不是合法 JSON")
+    if not isinstance(data, dict):
+        return _json_error("请求体必须是对象")
+    raw_items = data.get("items")
+    if not isinstance(raw_items, list) or not raw_items:
+        return _json_error("缺少要处理的图片")
+    items = raw_items[:500]
+    viewer_owner = _view_owner(request)
+    admin = bool(_request_access(request)["admin"])
+    owner = _request_owner(request)
+    on = bool(data.get("on"))
+    keys: list[str] = []
+    for item in items:
+        if not isinstance(item, dict) or not item.get("filename"):
+            return _json_error("图片参数不合法")
+        if not _image_allowed(viewer_owner, item):
+            return _json_error("没有访问这张图片的权限", 403)
+        key = _fav_key(item)
+        if key and key not in keys:
+            keys.append(key)
+    if not keys:
+        return _json_error("缺少要处理的图片")
+    now = time.time()
+    with closing(_connect()) as conn:
+        if on:
+            conn.executemany(
+                "INSERT OR IGNORE INTO favorites(key, created_at, owner) VALUES(?,?,?)",
+                [(key, now, owner) for key in keys],
+            )
+        elif admin:
+            conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
+        else:
+            conn.executemany(
+                "DELETE FROM favorites WHERE key=? AND (owner=? OR owner IS NULL)",
+                [(key, owner) for key in keys],
+            )
+        conn.commit()
+    return web.json_response({"ok": True, "on": on, "updated": len(keys)})
+
+
 def _prune_runs(keys: set[str], owner: str | None = None) -> None:
     """删掉图片后同步清理 runs，避免图库里留下打不开的坏图。owner 非空时只动自己的记录。"""
     where = " WHERE owner=?" if owner is not None else ""
@@ -7225,7 +7607,7 @@ def _prune_runs(keys: set[str], owner: str | None = None) -> None:
             else:
                 conn.execute("DELETE FROM runs WHERE id=?", (row["id"],))
         conn.commit()
-    _bump_runs_version()
+    _invalidate_run_image_index()
 
 
 @routes.post("/workbench/api/images/delete")
@@ -7268,7 +7650,8 @@ async def api_images_delete(request: web.Request) -> web.Response:
     if keys:
         _DELETED_IMAGE_KEYS.update(keys)
         _prune_runs(keys, _view_owner(request))
-        _clear_thumbnail_cache()
+        # 缩略图文件名带源图 mtime，删图后旧缓存不会再被命中；不要清空全局缩略图，
+        # 否则删一张图会让所有人的图库缩略图重新生成。
         with closing(_connect()) as conn:
             conn.executemany("DELETE FROM favorites WHERE key=?", [(key,) for key in keys])
             conn.commit()
@@ -7619,8 +8002,14 @@ async def _ollama_ready(session: aiohttp.ClientSession) -> bool:
         return False
 
 
+_OLLAMA_START_FAILED_UNTIL = 0.0
+
+
 async def _ensure_ollama() -> bool:
-    global _OLLAMA_LAST_START
+    global _OLLAMA_LAST_START, _OLLAMA_START_FAILED_UNTIL
+    now = time.time()
+    if now < _OLLAMA_START_FAILED_UNTIL:
+        return False
     timeout = aiohttp.ClientTimeout(total=3)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         if await _ollama_ready(session):
@@ -7654,13 +8043,15 @@ async def _ensure_ollama() -> bool:
                 )
         except Exception:  # noqa: BLE001
             LOGGER.exception("workbench: start ollama failed")
-    deadline = time.time() + 20
+    deadline = time.time() + 12
     timeout = aiohttp.ClientTimeout(total=2)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         while time.time() < deadline:
             if await _ollama_ready(session):
                 return True
             await asyncio.sleep(0.5)
+    # 启动失败后冷却 30 秒，避免 Ollama 不可用时每个请求都卡十几秒等待。
+    _OLLAMA_START_FAILED_UNTIL = time.time() + 30
     return False
 
 
@@ -7782,8 +8173,8 @@ async def _ollama_expand(tags: str) -> dict:
     return {"prompt": _compose_expand_prompt(categories), "categories": categories}
 
 
-async def _ollama_unload() -> None:
-    """生成前释放 Ollama 占用的显存：模型已加载时发送 keep_alive=0。"""
+async def _post_ollama_unload() -> None:
+    """在持有 _EXPAND_LOCK 时真正发送 keep_alive=0。"""
     global _OLLAMA_LOADED_UNTIL
     if time.time() > _OLLAMA_LOADED_UNTIL:
         return
@@ -7797,6 +8188,34 @@ async def _ollama_unload() -> None:
             )
     except Exception:  # noqa: BLE001
         LOGGER.debug("workbench: unload ollama failed", exc_info=True)
+
+
+async def _deferred_ollama_unload() -> None:
+    async with _EXPAND_LOCK:
+        await _post_ollama_unload()
+
+
+async def _ollama_unload(wait_seconds: float = 8.0) -> None:
+    """生成前释放 Ollama 占用的显存：模型已加载时发送 keep_alive=0。
+
+    和扩写 / 标题 / 主题分类共用 _EXPAND_LOCK，避免卸载打断进行中的推理或推理结束后
+    又把“已加载”写回来。生成请求最多等一小段时间；推理仍在跑时改为后台排队卸载，
+    不能把生成提交无限期卡在 Ollama 推理后面。
+    """
+    if time.time() > _OLLAMA_LOADED_UNTIL:
+        return
+    try:
+        await asyncio.wait_for(_EXPAND_LOCK.acquire(), timeout=wait_seconds)
+    except asyncio.TimeoutError:
+        LOGGER.info("workbench: ollama busy, defer unload until current inference finishes")
+        task = asyncio.create_task(_deferred_ollama_unload())
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+        return
+    try:
+        await _post_ollama_unload()
+    finally:
+        _EXPAND_LOCK.release()
 
 
 @routes.post("/workbench/api/expand")
@@ -7946,7 +8365,7 @@ async def api_image(request: web.Request) -> web.Response:
     # 缩略图：图库/结果网格用，体积只有原图的几十分之一
     width_param = request.rel_url.query.get("w", "")
     if width_param.isdigit():
-        width = max(32, min(2048, int(width_param)))
+        width = _canonical_thumb_width(int(width_param))
         thumb = await _ensure_thumbnail(query, width)
         if thumb:
             return web.FileResponse(thumb, headers=_PRIVATE_NO_CACHE)
@@ -7972,6 +8391,18 @@ _THUMB_FORMAT: str | None = None
 _THUMB_MAX_PIXELS = 16_000_000
 _THUMB_MAX_SIDE = 8192
 _THUMB_RENDER_LIMIT = asyncio.Semaphore(2)
+
+
+_THUMB_WIDTHS = (96, 160, 240, 360, 480, 720, 960, 1280)
+
+
+def _canonical_thumb_width(width: int) -> int:
+    """只允许有限的尺寸档位，避免任意 w 参数生成无限多缓存文件。"""
+    try:
+        value = int(width)
+    except (TypeError, ValueError):
+        return 360
+    return min(_THUMB_WIDTHS, key=lambda item: (abs(item - value), -item))
 
 
 def _thumb_format() -> str:
@@ -8006,14 +8437,15 @@ def _thumbnail_path(query: dict, width: int) -> str:
     return os.path.join(_THUMB_DIR, f"{digest}.{_thumb_format()}")
 
 
-def _render_thumbnail(data: bytes, path: str, width: int) -> bool:
+def _render_thumbnail(data: bytes | str, path: str, width: int) -> bool:
     tmp = f"{path}.{uuid.uuid4().hex}.tmp"
     try:
         import io
 
         from PIL import Image
 
-        with Image.open(io.BytesIO(data)) as image:
+        source_arg = data if isinstance(data, str) else io.BytesIO(data)
+        with Image.open(source_arg) as image:
             source_w, source_h = image.size
             # 先看文件头里的尺寸，超限直接拒绝，绝不让 convert()/resize() 解码巨量像素。
             if (
@@ -8070,15 +8502,16 @@ def _read_file(path: str) -> bytes | None:
 
 
 async def _ensure_thumbnail(query: dict, width: int) -> str | None:
+    width = _canonical_thumb_width(width)
     path = _thumbnail_path(query, width)
     source = _image_source_path(query)
     if _thumbnail_is_current(path, source):
         return path
 
     loop = asyncio.get_running_loop()
-    # 本地文件直接读：省掉一次到 ComfyUI /view 的 HTTP 往返，也让并发缩略图快很多
-    data = await loop.run_in_executor(None, _read_file, source) if source else None
-    if data is None:
+    # 本地文件直接交给 Pillow 打开，不把整张原图读进内存；HTTP 回退时才读字节。
+    data: bytes | str | None = source
+    if data is None or not os.path.isfile(source):
         params = {k: v for k, v in query.items() if k in ("filename", "subfolder", "type")}
         timeout = aiohttp.ClientTimeout(total=120, connect=10)
         async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -8086,6 +8519,8 @@ async def _ensure_thumbnail(query: dict, width: int) -> str | None:
                 if response.status != 200:
                     return None
                 data = await response.read()
+        if data is None:
+            return None
 
     # 同时最多渲染 2 张缩略图，避免并发上传+请求把内存/CPU 打满
     async with _THUMB_RENDER_LIMIT:
@@ -8726,17 +9161,39 @@ async def _workbench_gate(request: web.Request) -> web.Response | None:
     return web.json_response({"ok": False, "error": "请先登录（没有有效会话）"}, status=401)
 
 
+def _apply_security_headers(response: Any) -> None:
+    # 基础安全响应头（管理页 / 手机网页 / API / 登录页 / 拦截响应都走这里）：
+    # 禁止 MIME 嗅探；允许同源 iframe（手机网页内置管理页），拒绝第三方嵌入；
+    # 收紧脚本与外部连接来源。
+    if not isinstance(response, web.StreamResponse):
+        return
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; "
+        "font-src 'self' data:; frame-ancestors 'self'; base-uri 'self'; form-action 'self'",
+    )
+
+
 @web.middleware
 async def _workbench_middleware(request: web.Request, handler):
     # 只治理工作台路由：不要影响 ComfyUI 自身的 API/扩展请求
     if not request.path.startswith("/workbench"):
         return await handler(request)
     if request.method in _UNSAFE_METHODS and _cross_site(request):
-        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        resp = web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        _apply_security_headers(resp)
+        return resp
     blocked = await _workbench_gate(request)
     if blocked is not None:
+        _apply_security_headers(blocked)
         return blocked
     response = await handler(request)
+    _apply_security_headers(response)
     # 滑动续期时同步刷新浏览器 Cookie 的 Max-Age；登录/登出自己会设置或清除 Cookie，不能覆盖。
     if (
         request.get("_wb_slide_session")
@@ -8884,10 +9341,13 @@ async def _lan_proxy(request: web.Request) -> web.Response:
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
     if request.method in _UNSAFE_METHODS and _cross_site(request):
-        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        resp = web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        _apply_security_headers(resp)
+        return resp
 
     blocked = await _workbench_gate(request)
     if blocked is not None:
+        _apply_security_headers(blocked)
         return blocked
     # 8189 来的所有请求（含本机浏览器）都显式标记为代理，绝不让核心当成本机超管
     headers = _core_headers(request)
@@ -8902,10 +9362,13 @@ async def _public_proxy(request: web.Request) -> web.Response:
     if not _safe_proxy_path(request):
         raise web.HTTPNotFound()
     if request.method in _UNSAFE_METHODS and _cross_site(request):
-        return web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        resp = web.json_response({"ok": False, "error": "跨站请求被拒绝"}, status=403)
+        _apply_security_headers(resp)
+        return resp
 
     blocked = await _workbench_gate(request)
     if blocked is not None:
+        _apply_security_headers(blocked)
         return blocked
 
     client_addr = _public_client_addr(request)

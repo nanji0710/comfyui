@@ -13,9 +13,12 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.Locale
 
 enum class InstallOutcome { Started, NeedsPermission, Failed }
+
+class ApkIntegrityException(message: String) : Exception(message)
 
 /** 下载并安装 GitHub Release 里的 APK；下载过程给出进度。 */
 class ApkDownloadManager(private val context: Context) {
@@ -37,6 +40,7 @@ class ApkDownloadManager(private val context: Context) {
     suspend fun download(
         url: String,
         fileName: String,
+        expectedSha256: String = "",
         onProgress: (Progress) -> Unit,
     ): Result<File> = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
@@ -56,30 +60,60 @@ class ApkDownloadManager(private val context: Context) {
             val target = File(dir, safeName)
             file = target
 
-            connection = (URL(url).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 15_000
-                readTimeout = 60_000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/vnd.android.package-archive")
-                setRequestProperty("User-Agent", "ComfyWorkbench/${BuildConfig.VERSION_NAME}")
+            val allowedHosts = setOf(
+                "github.com",
+                "objects.githubusercontent.com",
+                "release-assets.githubusercontent.com",
+                "github-releases.githubusercontent.com",
+            )
+            var currentUrl = URL(url)
+            var responseCode = -1
+            for (hop in 0..5) {
+                if (!currentUrl.protocol.equals("https", ignoreCase = true) ||
+                    currentUrl.host.lowercase() !in allowedHosts
+                ) {
+                    throw IllegalArgumentException("下载地址或重定向主机不在允许的范围内: ${currentUrl.host}")
+                }
+                connection = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 15_000
+                    readTimeout = 60_000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/vnd.android.package-archive")
+                    setRequestProperty("User-Agent", "ComfyWorkbench/${BuildConfig.VERSION_NAME}")
+                }
+                responseCode = connection.responseCode
+                if (responseCode in 300..399) {
+                    val location = connection.getHeaderField("Location")
+                    if (location.isNullOrBlank()) {
+                        throw Exception("服务器返回 $responseCode，请检查下载链接是否正确")
+                    }
+                    val next = URL(currentUrl, location)
+                    runCatching { connection?.disconnect() }
+                    connection = null
+                    currentUrl = next
+                    continue
+                }
+                break
             }
-            val responseCode = connection.responseCode
-            if (responseCode != HttpURLConnection.HTTP_OK) {
+            if (responseCode != HttpURLConnection.HTTP_OK || connection == null) {
                 throw Exception("服务器返回 $responseCode，请检查下载链接是否正确")
             }
-            val totalSize = connection.contentLengthLong
+            val active = connection
+            val totalSize = active.contentLengthLong
             var downloaded = 0L
+            val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(8192)
             var lastUpdateTime = System.currentTimeMillis()
             var lastUpdateBytes = 0L
 
-            connection.inputStream.use { input ->
+            active.inputStream.use { input ->
                 FileOutputStream(target).use { output ->
                     while (true) {
                         val bytesRead = input.read(buffer)
                         if (bytesRead < 0) break
                         output.write(buffer, 0, bytesRead)
+                        digest.update(buffer, 0, bytesRead)
                         downloaded += bytesRead
                         val now = System.currentTimeMillis()
                         val elapsed = now - lastUpdateTime
@@ -100,6 +134,13 @@ class ApkDownloadManager(private val context: Context) {
             runCatching { connection?.disconnect() }
             connection = null
 
+            val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
+            val expected = expectedSha256.trim().lowercase()
+            if (expected.isNotBlank()) {
+                if (!isValidSha256Hex(expected) || actualSha != expected) {
+                    throw ApkIntegrityException("APK 校验失败（SHA-256 不匹配），已删除下载文件")
+                }
+            }
             val total = if (totalSize > 0) totalSize else target.length()
             onProgress(Progress(target.length(), total, 100, 0.0))
             Result.success(target)

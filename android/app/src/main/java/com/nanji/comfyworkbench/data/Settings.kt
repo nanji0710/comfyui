@@ -37,11 +37,55 @@ class Settings(context: Context) {
         // 旧版本没有固定 server_id 的会话/设备凭据无法证明属于哪台服务器：全部作废，要求重新登录。
         val hasOldCredential = !prefs.getString("session_token", "").isNullOrBlank() ||
             !prefs.getString("known_accounts", "").isNullOrBlank()
-        if (hasOldCredential && prefs.getString("server_id", "").isNullOrBlank()) {
+        val invalidateLegacyCredential = hasOldCredential && prefs.getString("server_id", "").isNullOrBlank()
+        if (invalidateLegacyCredential) {
             edits.remove("session_token")
             edits.remove("known_accounts")
             edits.remove("cert_pins")
             edits.remove("lan_url")
+        }
+        // 旧版明文会话令牌迁移到 Android Keystore 加密存储；已作废的旧凭据不得再被迁移写回。
+        if (!invalidateLegacyCredential) {
+            val legacyToken = prefs.getString("session_token", null).orEmpty()
+            if (legacyToken.isNotBlank() && !LocalSecretBox.isEncrypted(legacyToken)) {
+                val encrypted = runCatching { LocalSecretBox.encrypt(legacyToken) }.getOrNull()
+                if (!encrypted.isNullOrBlank()) {
+                    edits.putString("session_token", encrypted)
+                } else {
+                    // Keystore 不可用时不把明文 token 留在磁盘上，要求重新登录。
+                    edits.remove("session_token")
+                    edits.remove("session_saved_at")
+                }
+            }
+            val legacyAccounts = prefs.getString("known_accounts", null).orEmpty()
+            if (legacyAccounts.isNotBlank()) {
+                val needsMigration = runCatching {
+                    val arr = JSONArray(legacyAccounts)
+                    (0 until arr.length()).any { i ->
+                        val token = arr.optJSONObject(i)?.optString("t").orEmpty()
+                        token.isNotBlank() && !LocalSecretBox.isEncrypted(token)
+                    }
+                }.getOrDefault(false)
+                if (needsMigration) {
+                    val converted = runCatching {
+                        val arr = JSONArray(legacyAccounts)
+                        for (i in 0 until arr.length()) {
+                            val item = arr.optJSONObject(i) ?: continue
+                            val token = item.optString("t").orEmpty()
+                            if (token.isNotBlank() && !LocalSecretBox.isEncrypted(token)) {
+                                item.put("t", LocalSecretBox.encrypt(token))
+                            }
+                        }
+                        arr.toString()
+                    }.getOrNull()
+                    if (converted != null) {
+                        edits.putString("known_accounts", converted)
+                    } else {
+                        // 解析或加密失败时同样不保留旧明文账号令牌。
+                        edits.remove("known_accounts")
+                    }
+                }
+            }
         }
         edits.apply()
     }
@@ -120,15 +164,24 @@ class Settings(context: Context) {
         sessionToken.isNotBlank() && serverId.isNotBlank() && baseUrl.isNotBlank()
 
     /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定） */
+    @Volatile
+    private var sessionTokenCache: String? = null
+
     var sessionToken: String
-        get() = prefs.getString("session_token", "").orEmpty()
+        get() {
+            sessionTokenCache?.let { return it }
+            val decoded = LocalSecretBox.decrypt(prefs.getString("session_token", "").orEmpty())
+            sessionTokenCache = decoded
+            return decoded
+        }
         set(value) {
+            val previous = sessionToken
+            sessionTokenCache = value
             val edit = prefs.edit()
             if (value.isBlank()) {
                 edit.remove("session_token").remove("session_saved_at")
             } else {
-                val previous = prefs.getString("session_token", "").orEmpty()
-                edit.putString("session_token", value)
+                edit.putString("session_token", LocalSecretBox.encrypt(value))
                 if (value != previous) edit.putLong("session_saved_at", System.currentTimeMillis())
             }
             edit.apply()
@@ -254,7 +307,7 @@ class Settings(context: Context) {
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
                 val user = o.optString("u")
-                val token = o.optString("t")
+                val token = LocalSecretBox.decrypt(o.optString("t"))
                 if (user.isBlank() || token.isBlank()) null else Triple(user, token, o.optString("r", "user"))
             }
         }.getOrDefault(emptyList())
@@ -266,7 +319,7 @@ class Settings(context: Context) {
             Triple(username, token, role)
         val arr = JSONArray()
         list.forEach { (u, t, r) ->
-            arr.put(JSONObject().put("u", u).put("t", t).put("r", r))
+            arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
         }
         prefs.edit().putString("known_accounts", arr.toString()).apply()
     }
@@ -275,7 +328,7 @@ class Settings(context: Context) {
         val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) }
         val arr = JSONArray()
         list.forEach { (u, t, r) ->
-            arr.put(JSONObject().put("u", u).put("t", t).put("r", r))
+            arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
         }
         prefs.edit().putString("known_accounts", arr.toString()).apply()
     }
@@ -285,6 +338,7 @@ class Settings(context: Context) {
 
     /** 清除当前服务器的所有凭据（不下线服务端会话时用于服务器切换/本地退出）。 */
     fun clearCredentials() {
+        sessionTokenCache = null
         prefs.edit()
             .remove("session_token")
             .remove("session_saved_at")

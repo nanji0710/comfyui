@@ -85,6 +85,19 @@ jobs:
           chmod 600 "$RUNNER_TEMP/signing/release.keystore"
           chmod +x android/gradlew
 
+      - name: 后端自检
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet aiohttp
+          python3 comfyui-workbench/selftest/run_all.py
+
+      - name: Android 单元测试与 Lint
+        run: |
+          set -euo pipefail
+          chmod +x android/gradlew
+          cd android
+          ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --stacktrace
+
       - name: 构建 Release APK
         env:
           COMFYWORKBENCH_KEYSTORE_PATH: ${{ runner.temp }}/signing/release.keystore
@@ -121,15 +134,46 @@ jobs:
           echo "APK: $APK_NAME ($(stat -c%s "$APK_NAME") 字节)"
           sha256sum "$APK_NAME"
 
+      - name: 写入 APK SHA-256 到 version.json
+        env:
+          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+        run: |
+          set -euo pipefail
+          SHA=$(sha256sum "$APK_NAME" | awk '{print $1}')
+          python3 - "$SHA" <<'PY'
+          import json, sys
+          path = "version.json"
+          with open(path, encoding="utf-8-sig") as handle:
+              data = json.load(handle)
+          data["apkSha256"] = sys.argv[1]
+          with open(path, "w", encoding="utf-8", newline="") as handle:
+              json.dump(data, handle, ensure_ascii=False, indent=2)
+              handle.write("\n")
+          print("apkSha256 =", sys.argv[1])
+          PY
+
       - name: 提交版本号、更新日志并打 Tag
-        if: ${{ steps.ver.outputs.reuse != '1' }}
         env:
           VERSION: ${{ steps.ver.outputs.version }}
           TAG: ${{ steps.ver.outputs.tag }}
+          REUSE: ${{ steps.ver.outputs.reuse }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if [ "${REUSE:-0}" = "1" ]; then
+            # 重跑复用已有 Tag 时，如果重新构建出的 APK 哈希变化，只更新 main 上的 version.json，
+            # 避免 App 校验值停留在旧文件上；不移动已有 Tag。
+            if git diff --quiet -- version.json; then
+              echo "version.json 无需更新"
+              exit 0
+            fi
+            git add version.json
+            git commit -m "chore(release): update apk checksum [skip ci]"
+            git push origin HEAD:refs/heads/main
+            echo "已更新 version.json 中的 APK 校验值"
+            exit 0
+          fi
           git add android/app/build.gradle.kts version.json
           git commit -m "chore(release): v${VERSION} [skip ci]"
           git push origin HEAD:refs/heads/main

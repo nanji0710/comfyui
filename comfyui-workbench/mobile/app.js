@@ -1,3 +1,9 @@
+// 装成 App 需要 service worker；只在安全上下文（HTTPS / 127.0.0.1）里能注册。
+// 放在外部脚本里才能让 CSP 使用严格的 script-src 'self'。
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/workbench/sw.js", { scope: "/workbench/" }).catch(() => {});
+}
+
 const view = document.getElementById("view");
 const titleEl = document.getElementById("title");
 const backBtn = document.getElementById("back");
@@ -107,6 +113,10 @@ function apiError(response, data) {
 function redirectToLoginOnce() {
   if (!navigator.onLine || window.__wbKicked) return;
   window.__wbKicked = true;
+  // 会话失效时清掉离线 API 缓存，避免下一个登录账号看到上一个账号的缓存数据。
+  if (window.caches) {
+    caches.keys().then((keys) => keys.filter((key) => key.startsWith("workbench-data-")).forEach((key) => caches.delete(key))).catch(() => {});
+  }
   location.href = "/workbench/";
 }
 
@@ -175,8 +185,8 @@ function ensurePasswordGate() {
       <h2 id="pw-title">设置新密码</h2>
       <p class="pw-desc">首次登录需要先设置新密码，设置后才能继续使用工作台。</p>
       <label class="pw-field">
-        <span>新密码（至少 4 位）</span>
-        <input id="pw-new" type="password" maxlength="64" autocomplete="new-password" placeholder="至少 4 位" />
+        <span>新密码（至少 8 位）</span>
+        <input id="pw-new" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="至少 8 位" />
       </label>
       <label class="pw-field">
         <span>确认新密码</span>
@@ -241,8 +251,8 @@ async function submitPasswordGate() {
     errBox.textContent = message || "";
     errBox.hidden = !message;
   };
-  if (next.length < 4) {
-    showError("新密码至少 4 位");
+  if (next.length < 8) {
+    showError("新密码至少 8 位");
     if (newInput) newInput.focus();
     return;
   }
@@ -1784,10 +1794,11 @@ function isAdvancedParam(param) {
   return ADVANCED_PATTERN.test(text);
 }
 
-/* 非管理员只能改提示词和参考图，其余参数由管理员锁定（服务端同样会拦） */
+/* 非管理员可以改提示词、参考图和随机种子（服务端同样允许），其余参数由管理员锁定 */
 function canEditParam(param) {
   if (state.admin) return true;
-  return param.type === "text" || param.type === "image";
+  if (param.type === "text" || param.type === "image") return true;
+  return param.type === "number" && Boolean(param.random);
 }
 
 const LOCK_TAG = '<span class="lock-tag">🔒</span>';
@@ -1837,7 +1848,7 @@ function fieldMarkup(param, index) {
             <label class="inline-check"><input id="${id}-random" type="checkbox" ${randomChecked ? "checked" : ""} /> 每次随机</label>
           </div>
           <input id="${id}" type="number" data-key="${escapeHtml(param.key)}"
-                 value="${escapeHtml(value)}" min="${min}" max="${max}" step="${step}" disabled />
+                 value="${escapeHtml(value)}" min="${min}" max="${max}" step="${step}"${off} />
         </div>`;
     }
     // 有明确区间就配一条滑块，手指比数字输入框好调得多
@@ -2295,11 +2306,22 @@ function pollRun(runId) {
   const serial = pollSerial;
   const generation = viewGeneration;
   state.activeRunId = runId;
+  let failures = 0;
+  const schedule = (delay) => {
+    if (serial !== pollSerial || generation !== viewGeneration) return;
+    state.pollTimer = setTimeout(tick, delay);
+  };
   const tick = async () => {
     if (passwordChangeRequired || serial !== pollSerial || generation !== viewGeneration) return;
+    // 页面在后台时降低轮询频率，避免常驻耗电；回到前台立即刷新。
+    if (document.hidden) {
+      schedule(5000);
+      return;
+    }
     try {
       const data = await request(`/workbench/api/runs/${runId}`);
       if (serial !== pollSerial || generation !== viewGeneration) return;
+      failures = 0;
       renderRun(data.run);
       if (["done", "error", "partial", "cancelled"].includes(data.run.status)) {
         state.activeRunId = null;
@@ -2314,16 +2336,27 @@ function pollRun(runId) {
         clearPoll();
         return;
       }
-      state.activeRunId = null;
+      // 只有任务确实不存在（404）才放弃跟踪；弱网/超时等临时错误继续重试，
+      // 绝不能在任务仍在跑时清掉 activeRunId，否则用户会重复提交。
+      if (error && error.status === 404) {
+        state.activeRunId = null;
+        const box = document.getElementById("result");
+        if (box) box.innerHTML = `<div class="status error-text">${escapeHtml(friendlyError(error.message)).replace(/\n/g, "<br />")}</div>`;
+        forgetActiveRun();
+        clearPoll();
+        setBusy(false);
+        return;
+      }
+      failures += 1;
       const box = document.getElementById("result");
-      if (box) box.innerHTML = `<div class="status error-text">${escapeHtml(friendlyError(error.message)).replace(/\n/g, "<br />")}</div>`;
-      forgetActiveRun();
-      clearPoll();
-      setBusy(false);
+      if (box && failures >= 2) {
+        const hint = box.querySelector(".run-progress-status") || box.querySelector(".status");
+        if (hint) hint.textContent = "网络不稳定，正在重试…";
+      }
+      schedule(Math.min(8000, 1500 + failures * 1000));
       return;
     }
-    if (serial !== pollSerial || generation !== viewGeneration) return;
-    state.pollTimer = setTimeout(tick, 1500);
+    schedule(1500);
   };
   tick();
 }
@@ -2497,6 +2530,7 @@ async function openPromptLibrary(param, textarea) {
   const render = () => {
     const query = (searchEl.value || "").trim().toLowerCase();
     const prompts = cache.filter((item) => {
+      if (item.disabled) return false;
       const themes = promptThemesOf(item);
       if (themeFilter !== "all" && !themes.includes(themeFilter)) return false;
       if (!query) return true;
@@ -2684,6 +2718,14 @@ view.addEventListener("click", async (event) => {
       await request("/workbench/api/logout", { method: "POST" });
     } catch {
       /* 服务端会话已经失效也不影响：本地照样回登录页 */
+    }
+    if (window.caches) {
+      try {
+        const keys = await caches.keys();
+        await Promise.all(keys.filter((key) => key.startsWith("workbench-data-")).map((key) => caches.delete(key)));
+      } catch {
+        /* 清缓存失败不阻塞退出 */
+      }
     }
     location.href = "/workbench/";
     return;

@@ -996,10 +996,10 @@ def main():
     status, data = jcall(
         f"{EXT}/workbench/api/accounts",
         "POST",
-        {"username": "bob", "password": "bob1234", "role": "user", "templates": []},
+        {"username": "bob", "password": "bob12345", "role": "user", "templates": []},
         headers=admin_h,
     )
-    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "bob", "password": "bob1234"})
+    status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "bob", "password": "bob12345"})
     bob_h = {"Cookie": f"wb_session={session_of(headers)}"}
     status, data = jcall(f"{EXT}/workbench/api/gallery?limit=20", headers=bob_h)
     check("account: 别的账户看不到 alice 的图", all(row.get("id") not in (alice_run, guest_seed_run) for row in data.get("runs") or []))
@@ -3101,6 +3101,172 @@ def main():
         "gate: 本页面统一重定向到 /workbench/（Service Worker scope 覆盖首页）",
         page_status == 302 and page_loc == "/workbench/",
         f"{page_status} {page_loc}",
+    )
+
+    # ---- 新增回归：提示词识别/分类、手动纠正、禁用、同步冲突、备份自动恢复、安全头、分页 ----
+    import importlib.util as _ilu
+
+    _pc_spec = _ilu.spec_from_file_location(
+        "wb_prompt_classifier_test", os.path.join(HERE, "..", "prompt_classifier.py")
+    )
+    _pc = _ilu.module_from_spec(_pc_spec)
+    _pc_spec.loader.exec_module(_pc)
+    _pc_parts = dict(_pc.split_positive_prompt(
+        "masterpiece, best quality, 1girl, standing, smile, classroom, from above, soft lighting, film grain"
+    ))
+    check(
+        "prompt classifier: 英文常见标签可归入对应分类",
+        {"character", "pose", "expression", "scene", "camera", "lighting", "style"} <= set(_pc_parts)
+        and "1girl" in _pc_parts.get("character", "")
+        and "from above" in _pc_parts.get("camera", "")
+        and "masterpiece" in _pc_parts.get("style", ""),
+        str(_pc_parts)[:240],
+    )
+    _pc_weighted = dict(_pc.split_positive_prompt("(masterpiece:1.2), (1girl:1.1), (smile:1.05)"))
+    check(
+        "prompt classifier: 括号权重标签仍可识别",
+        {"character", "expression", "style"} <= set(_pc_weighted),
+        str(_pc_weighted)[:160],
+    )
+
+    _xhh_short = _xhh.extract_prompt_fields("正向提示词：1girl, reading book\n反向提示词：blurry, lowres")
+    _xhh_md = _xhh.extract_prompt_fields("**Negative Prompt:** lowres, watermark\n**Prompt:** 1girl, classroom, smile")
+    _xhh_noneg = _xhh.extract_prompt_fields("不要文字，无水印，无标志，画面干净，1girl，微笑，教室")
+    check(
+        "xhh extract: 短正向标签提示词不因缺少信号词被丢弃",
+        "1girl" in _xhh_short["positive"] and "blurry" in _xhh_short["negative"]
+        and "classroom" in _xhh_md["positive"] and "lowres" in _xhh_md["negative"]
+        and _xhh_noneg["negative"] == "" and "画面干净" in _xhh_noneg["positive"],
+        f"{_xhh_short} | {_xhh_md} | {_xhh_noneg}",
+    )
+
+    status, data = jcall(
+        f"{EXT}/workbench/api/prompts", "POST",
+        {"text": "微笑", "label": "手动纠错测试", "kind": "positive"},
+        headers=fresh_admin_h,
+    )
+    fix_pid = ((data.get("prompt") or {}).get("id")) or ""
+    status2, data2 = jcall(
+        f"{EXT}/workbench/api/prompts/{fix_pid}", "PATCH",
+        {"category": "action"}, headers=fresh_admin_h,
+    )
+    fix_prompt = data2.get("prompt") or {}
+    status3, data3 = jcall(
+        f"{EXT}/workbench/api/prompts/{fix_pid}", "PATCH",
+        {"disabled": True}, headers=fresh_admin_h,
+    )
+    fix_disabled = data3.get("prompt") or {}
+    check(
+        "prompts: 手动纠正分类并锁定、可单独禁用",
+        status2 == 200 and fix_prompt.get("category") == "action"
+        and fix_prompt.get("category_locked") is True
+        and "动作" in (fix_prompt.get("label") or "")
+        and status3 == 200 and fix_disabled.get("disabled") is True,
+        f"{status2} {str(fix_prompt)[:160]} | {status3} {str(fix_disabled)[:120]}",
+    )
+    status4, data4 = jcall(
+        f"{EXT}/workbench/api/prompts/{fix_pid}", "PATCH",
+        {"category": ""}, headers=fresh_admin_h,
+    )
+    fix_unlocked = data4.get("prompt") or {}
+    check(
+        "prompts: 选择自动分类可解除锁定并重新分类（保留禁用状态）",
+        status4 == 200 and fix_unlocked.get("category_locked") is False
+        and fix_unlocked.get("category") == "expression"
+        and fix_unlocked.get("disabled") is True,
+        f"{status4} {str(fix_unlocked)[:180]}",
+    )
+    if fix_pid:
+        jcall(f"{EXT}/workbench/api/prompts/{fix_pid}", "DELETE", headers=fresh_admin_h)
+
+    # 同步冲突检测：旧 base_hash 必须 409，而不是覆盖其他窗口的修改
+    conflict_prompt = {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "hello", "seed": 1}}}
+    conflict_manifest = {"version": 1, "params": [
+        {"key": "1.text", "node": "1", "input": "text", "label": "正向提示词", "type": "text"},
+    ]}
+    status, data = jcall(
+        f"{EXT}/workbench/api/publish", "POST",
+        {"name": "同步冲突测试", "prompt": conflict_prompt, "manifest": conflict_manifest, "source": "file:conflict-test.json"},
+        headers=fresh_admin_h,
+    )
+    conflict_tid = data.get("id") or ""
+    status_c, data_c = jcall(
+        f"{EXT}/workbench/api/templates/{conflict_tid}/sync", "POST",
+        {"prompt": {"1": {"class_type": "CLIPTextEncode", "inputs": {"text": "changed", "seed": 1}}}, "base_hash": "stale-hash"},
+        headers=fresh_admin_h,
+    )
+    check(
+        "templates: 自动同步带旧 base_hash 返回 409 冲突",
+        status_c == 409 and (data_c.get("code") == "conflict"),
+        f"{status_c} {str(data_c)[:140]}",
+    )
+    if conflict_tid:
+        jcall(f"{EXT}/workbench/api/templates/{conflict_tid}", "DELETE", headers=fresh_admin_h)
+
+    # 备份自动恢复：导入前自动生成的备份可列出、下载、恢复
+    status, data = jcall(
+        f"{EXT}/workbench/api/backup", "POST",
+        {"version": 4, "templates": [], "prompts": [], "favorites": [], "packs": []},
+        headers=fresh_admin_h,
+    )
+    pre_name = ""
+    status2, data2 = jcall(f"{EXT}/workbench/api/backup/pre-restore", headers=fresh_admin_h)
+    pre_items = data2.get("items") or []
+    if pre_items:
+        pre_name = pre_items[0].get("name") or ""
+    status3, raw3, _h3 = call_full(f"{EXT}/workbench/api/backup/pre-restore/{pre_name}", headers=fresh_admin_h)
+    raw3_text = raw3.decode("utf-8", "replace") if isinstance(raw3, (bytes, bytearray)) else str(raw3)
+    status4, data4 = jcall(
+        f"{EXT}/workbench/api/backup/pre-restore/{pre_name}/restore", "POST", {},
+        headers=fresh_admin_h,
+    )
+    check(
+        "backup: 导入前自动备份可列出/下载/恢复",
+        status == 200 and status2 == 200 and bool(pre_name)
+        and status3 == 200 and "version" in raw3_text
+        and status4 == 200 and data4.get("ok") is True,
+        f"{status} {status2} {pre_name} {status3} {status4}",
+    )
+
+    # 安全响应头 & 密码最短 8 位
+    h_status, _h_raw, h_headers = call_full(f"{EXT}/workbench/api/health")
+    h_lower = {key.lower(): value for key, value in h_headers.items()}
+    check(
+        "security: 响应带 nosniff / frame / CSP 头",
+        h_lower.get("x-content-type-options") == "nosniff"
+        and h_lower.get("x-frame-options") == "SAMEORIGIN"
+        and "script-src 'self'" in (h_lower.get("content-security-policy") or ""),
+        str(h_lower)[:240],
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/accounts", "POST",
+        {"username": "shortpw1", "password": "short12", "role": "user", "templates": []},
+        headers=fresh_admin_h,
+    )
+    check(
+        "security: 新建账号密码少于 8 位被拒绝",
+        status == 400 and "8" in str(data.get("error") or ""),
+        f"{status} {str(data)[:120]}",
+    )
+    gate_status, _gate_raw, gate_headers = call_full(f"{EXT}/workbench/", local_auth=False)
+    gh = {key.lower(): value for key, value in gate_headers.items()}
+    check(
+        "security: 登录页/拦截响应同样带安全头",
+        gate_status == 401 and gh.get("x-content-type-options") == "nosniff"
+        and gh.get("x-frame-options") == "SAMEORIGIN"
+        and "frame-ancestors 'self'" in (gh.get("content-security-policy") or ""),
+        f"{gate_status} {str(gh)[:220]}",
+    )
+
+    # 分页参数：runs / gallery 的 before 与 prompts 的 limit/offset
+    status, data = jcall(f"{EXT}/workbench/api/runs?limit=1", headers=fresh_admin_h)
+    first_runs = data.get("runs") or []
+    next_before = data.get("next_before")
+    status2, data2 = jcall(f"{EXT}/workbench/api/runs?limit=1&before={next_before}", headers=fresh_admin_h) if next_before else (0, {})
+    check(
+        "runs: 支持 before 游标分页",
+        status == 200 and len(first_runs) <= 1 and (next_before is None or (status2 == 200 and len(data2.get("runs") or []) <= 1)),
+        f"{status} next={next_before} {status2}",
     )
 
     print()

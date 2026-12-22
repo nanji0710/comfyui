@@ -50,6 +50,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -121,10 +122,20 @@ internal fun HomeScreen(
     var reverseSourceSheet by remember { mutableStateOf(false) }
     var reverseAutoSource by remember { mutableStateOf<String?>(null) }
     val monitorState by RunMonitor.state.collectAsState()
+    val cacheRevision by WorkbenchStore.cacheRevision.collectAsState()
+    LaunchedEffect(cacheRevision) {
+        if (prompts == null) prompts = WorkbenchStore.prompts
+        if (gallery == null) gallery = WorkbenchStore.gallery
+        WorkbenchStore.favorites?.let { favorites = it }
+    }
     val queueRuns = monitorState?.runs ?: WorkbenchStore.queue
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val foregroundState = rememberAppForeground()
+    val networkAvailable by rememberNetworkAvailable()
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridColumns = remember(screenWidthDp) { (screenWidthDp / 110).coerceIn(2, 5) }
 
     DisposableEffect(Unit) {
         RunMonitor.watch("home")
@@ -275,7 +286,17 @@ internal fun HomeScreen(
     LaunchedEffect(Unit) {
         while (true) {
             delay(20_000)
-            if (!loading) refreshTemplateList(clearOnFailure = false)
+            if (foregroundState.value && networkAvailable && !loading) refreshTemplateList(clearOnFailure = false)
+        }
+    }
+    // 网络从不可用恢复后自动重试，不用用户手动点刷新。
+    var wasOffline by remember { mutableStateOf(false) }
+    LaunchedEffect(networkAvailable) {
+        if (!networkAvailable) {
+            wasOffline = true
+        } else if (wasOffline) {
+            wasOffline = false
+            reload += 1
         }
     }
 
@@ -452,7 +473,8 @@ internal fun HomeScreen(
                         if (list.isEmpty()) {
                             GlassCard(Modifier.fillMaxWidth()) {
                                 Text(
-                                    failed ?: "还没有可用的工作流",
+                                    if (!networkAvailable) "当前网络不可用，请检查网络或打开 Tailscale 后重试"
+                                    else failed ?: "还没有可用的工作流",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = GlassColors.InkSoft,
                                 )
@@ -463,7 +485,7 @@ internal fun HomeScreen(
                             val featured = list.first()
                             FeaturedTemplateCard(featured) { onOpenTemplate(featured.id) }
                             val rest = list.filter { it.id != featured.id }
-                            rest.chunked(3).forEach { row ->
+                            rest.chunked(gridColumns).forEach { row ->
                                 Row(
                                     Modifier.fillMaxWidth().padding(top = 10.dp),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -473,7 +495,7 @@ internal fun HomeScreen(
                                             TemplateCard(tpl) { onOpenTemplate(tpl.id) }
                                         }
                                     }
-                                    repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
+                                    repeat(gridColumns - row.size) { Spacer(Modifier.weight(1f)) }
                                 }
                             }
                         }

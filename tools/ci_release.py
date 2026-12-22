@@ -227,6 +227,7 @@ def main():
     update_log = f"v{version} 更新\n" + "\n".join(f"- {b}" for b in bullets)
     apk_url = f"{REPO_URL}/releases/download/{tag}/ComfyWorkbench-{version}.apk"
 
+    version_obj.pop("apkSha256", None)
     version_obj.update({
         "versionName": version,
         "versionCode": code,

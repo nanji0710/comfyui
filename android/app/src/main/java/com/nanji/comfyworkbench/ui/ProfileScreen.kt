@@ -1,6 +1,12 @@
 package com.nanji.comfyworkbench.ui
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings as AndroidSettings
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,6 +61,7 @@ import com.nanji.comfyworkbench.data.CrashLog
 import com.nanji.comfyworkbench.data.Endpoints
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.Settings
+import com.nanji.comfyworkbench.data.Notifications
 import com.nanji.comfyworkbench.data.Tailscale
 import com.nanji.comfyworkbench.data.UrlPolicy
 import com.nanji.comfyworkbench.data.WorkbenchApi
@@ -101,6 +108,29 @@ internal fun ProfileScreen(
     ) { granted ->
         LocalNetworkPermission.notifyChanged()
         if (!granted) LocalNetworkPermission.openSettings(context)
+    }
+    val notifyForeground = rememberAppForeground()
+    var notifyGranted by remember { mutableStateOf(Notifications.canNotify(context)) }
+    fun openNotificationSettings() {
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(AndroidSettings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(AndroidSettings.EXTRA_APP_PACKAGE, context.packageName)
+            } else {
+                Intent(AndroidSettings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                    .setData(android.net.Uri.parse("package:${context.packageName}"))
+            }
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+    }
+    val notifyPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        notifyGranted = Notifications.canNotify(context)
+        if (!granted) openNotificationSettings()
+    }
+    LaunchedEffect(notifyForeground.value) {
+        if (notifyForeground.value) notifyGranted = Notifications.canNotify(context)
     }
     var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
     var promptCount by remember { mutableStateOf(WorkbenchStore.prompts?.size ?: 0) }
@@ -157,10 +187,15 @@ internal fun ProfileScreen(
         }
     }
 
+    val profileForeground = rememberAppForeground()
     LaunchedEffect(Unit) {
         while (true) {
-            vpnOn = Tailscale.isVpnActive(context)
-            delay(2000)
+            if (profileForeground.value) {
+                vpnOn = Tailscale.isVpnActive(context)
+                delay(2000)
+            } else {
+                delay(5000)
+            }
         }
     }
 
@@ -451,6 +486,30 @@ internal fun ProfileScreen(
                             if (vpnOn) "已连接" else "未连接",
                             if (vpnOn) GlassColors.OkInk else GlassColors.InkSoft,
                             if (vpnOn) GlassColors.GreenSoft else GlassColors.Fill,
+                        )
+                    },
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = GlassIcon.Info,
+                    title = "生成完成通知",
+                    subtitle = if (notifyGranted) "已开启" else "未授权，后台完成时不会提醒",
+                    iconTint = GlassColors.Warn,
+                    iconBg = GlassColors.OrangeSoft,
+                    onClick = {
+                        if (notifyGranted) {
+                            openNotificationSettings()
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            openNotificationSettings()
+                        }
+                    },
+                    trailing = {
+                        IosPill(
+                            if (notifyGranted) "已开启" else "去开启",
+                            if (notifyGranted) GlassColors.OkInk else GlassColors.WarnInk,
+                            if (notifyGranted) GlassColors.GreenSoft else GlassColors.OrangeSoft,
                         )
                     },
                 )

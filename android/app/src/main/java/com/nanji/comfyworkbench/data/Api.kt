@@ -73,6 +73,13 @@ data class RunInfo(
     val createdAt: Double = 0.0,
 )
 
+/** 作品页一页数据：nextBefore 为空表示没有更早的作品了。 */
+data class GalleryPage(
+    val runs: List<GalleryRun>,
+    val nextBefore: Double? = null,
+    val nextBeforeId: String = "",
+)
+
 data class GalleryRun(
     val id: String,
     val templateId: String,
@@ -151,6 +158,8 @@ data class PromptItem(
     /** 正向提示词分类 key（character / clothing / ...）；反向提示词为空。 */
     val category: String = "",
     val categoryLabel: String = "",
+    /** 用户手动纠正过分类时服务端锁定，自动重分类不会再覆盖。 */
+    val categoryLocked: Boolean = false,
     /** 兼容旧接口保留的字段；现在正向提示词只保存分类片段，不再保留完整原文。 */
     val parentId: String = "",
     /** 当前登录账号能否编辑/删除/批量操作这条提示词（服务端按 owner/admin 计算）。 */
@@ -683,10 +692,23 @@ class WorkbenchApi(private val settings: Settings) {
         call("/workbench/api/runs/$id/cancel", "POST", "{}").optBoolean("cancelled", true)
     }
 
-    suspend fun gallery(limit: Int = 60): List<GalleryRun> = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/gallery?limit=$limit")
+    suspend fun gallery(limit: Int = 60): List<GalleryRun> = galleryPage(limit).runs
+
+    suspend fun galleryPage(
+        limit: Int = 60,
+        before: Double? = null,
+        beforeId: String = "",
+    ): GalleryPage = withContext(Dispatchers.IO) {
+        val query = StringBuilder("/workbench/api/gallery?limit=$limit")
+        if (before != null && before > 0) query.append("&before=").append(before)
+        if (beforeId.isNotBlank()) query.append("&before_id=").append(enc(beforeId))
+        val json = call(query.toString())
         val runs = json.optJSONArray("runs") ?: JSONArray()
-        (0 until runs.length()).map { i ->
+        val nextBefore = if (json.has("next_before") && !json.isNull("next_before")) {
+            json.optDouble("next_before", 0.0).takeIf { it > 0.0 }
+        } else null
+        val nextBeforeId = json.optString("next_before_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty()
+        val parsed = (0 until runs.length()).map { i ->
             val run = runs.getJSONObject(i)
             val images = run.optJSONArray("images")?.let { arr -> (0 until arr.length()).map { k -> parseImage(arr.getJSONObject(k)) } } ?: emptyList()
             val paramsJson = run.optJSONObject("params")
@@ -703,6 +725,7 @@ class WorkbenchApi(private val settings: Settings) {
                 } ?: emptyMap(),
             )
         }
+        GalleryPage(parsed, nextBefore, nextBeforeId)
     }
 
     suspend fun runs(
@@ -831,12 +854,16 @@ class WorkbenchApi(private val settings: Settings) {
         label: String? = null,
         kind: String? = null,
         shared: Boolean? = null,
+        category: String? = null,
+        disabled: Boolean? = null,
     ): PromptItem? = withContext(Dispatchers.IO) {
         val body = JSONObject().apply {
             if (text != null) put("text", text)
             if (label != null) put("label", label)
             if (kind != null) put("kind", kind)
             if (shared != null) put("shared", shared)
+            if (category != null) put("category", category)
+            if (disabled != null) put("disabled", disabled)
         }
         val json = call("/workbench/api/prompts/$id", "PATCH", body.toString())
         json.optJSONObject("prompt")?.let { parsePrompt(it) }
@@ -1116,6 +1143,7 @@ class WorkbenchApi(private val settings: Settings) {
             updatedAt = updated.takeIf { it > 0.0 } ?: created,
             category = item.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             categoryLabel = item.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            categoryLocked = item.optBoolean("category_locked", false),
             parentId = item.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             canManage = if (item.has("can_manage")) item.optBoolean("can_manage", false) else null,
             themes = themes,
@@ -1275,6 +1303,24 @@ class WorkbenchApi(private val settings: Settings) {
         }
         val body = JSONObject().put("items", arr).toString()
         call("/workbench/api/images/delete", "POST", body).optInt("removed")
+    }
+
+    suspend fun bulkFavorite(images: List<ImageRef>, on: Boolean): Int = withContext(Dispatchers.IO) {
+        if (images.isEmpty()) return@withContext 0
+        val body = JSONObject().apply {
+            put("on", on)
+            put("items", JSONArray().apply {
+                images.forEach { image ->
+                    put(JSONObject().apply {
+                        put("filename", image.filename)
+                        put("subfolder", image.subfolder)
+                        put("type", image.type)
+                        if (image.mtime > 0) put("v", image.mtime)
+                    })
+                }
+            })
+        }
+        call("/workbench/api/favorites/bulk", "POST", body.toString()).optInt("updated", 0)
     }
 
     suspend fun toggleFavorite(image: ImageRef, on: Boolean): Boolean = withContext(Dispatchers.IO) {

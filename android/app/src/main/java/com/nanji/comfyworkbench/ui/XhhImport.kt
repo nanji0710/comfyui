@@ -1277,6 +1277,7 @@ private fun XhhLoginPanel(
     var qrError by remember { mutableStateOf<String?>(null) }
     var qrNonce by remember { mutableStateOf(0) }
     var qrId by remember { mutableStateOf("") }
+    val xhhForeground = rememberAppForeground()
 
     // 手机验证码状态
     var phone by remember { mutableStateOf("") }
@@ -1316,15 +1317,29 @@ private fun XhhLoginPanel(
         qrId = start.qrId
         qrStatus = "waiting"
         var scanned = false
+        var pollErrors = 0
         while (true) {
+            if (!xhhForeground.value) {
+                pollErrors = 0
+                delay(2000)
+                continue
+            }
             delay(1200)
             val poll = try {
                 api.xhhQrPoll(qrId)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                // 偶发网络抖动重试，但连续失败要给出错误态，不能永远停在等待二维码。
+                pollErrors += 1
+                if (pollErrors >= 5) {
+                    qrStatus = "error"
+                    qrError = "网络错误，无法确认扫码状态，请刷新重试"
+                    return@LaunchedEffect
+                }
                 continue
             }
+            pollErrors = 0
             when (poll.status) {
                 "waiting" -> if (!scanned) qrStatus = "waiting"
                 "scanned" -> {

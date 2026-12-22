@@ -49,10 +49,13 @@ class MainActivity : ComponentActivity() {
         val notificationsGranted = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
         if (!notificationsGranted) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            requestLocalNetworkIfNeeded()
+            // 登录页不抢焦点弹通知权限；已登录用户才在启动时请求一次，其余可在「我的」里手动开启。
+            if (Settings(applicationContext).hasStoredSession()) {
+                notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
         }
+        requestLocalNetworkIfNeeded()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
