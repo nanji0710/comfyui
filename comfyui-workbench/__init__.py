@@ -3654,8 +3654,8 @@ def _apply_filename_policy(prompt: dict, template_name: str, run_id: str) -> Non
     """统一出图文件名：`image/<日期>/<时分秒>_<模板名>_<runid 前 6 位>`。
 
     ComfyUI 会在后面追加 `_00001_` 序号。这样：
-    - 文件名里永远带时间戳，**删图之后再生成不会复用旧名字**（旧代码只对 zimage 做了，qwen / qwen-t2i
-      还是固定前缀，删图后序号从 00001 重来，客户端的图片缓存就指向了历史图）；
+    - 文件名里永远带时间戳，**删图之后再生成不会复用旧名字**（旧代码只对个别工作流做了特殊前缀，
+      其他工作流删图后序号从 00001 重来，客户端的图片缓存就指向了历史图）；
     - runid 后缀保证同一秒内的两次提交也不会撞名；
     - 不管工作流自己写的是什么 prefix，这里统一覆盖，新模板也不会漏。
     """
@@ -7519,7 +7519,7 @@ async def api_tagger(request: web.Request) -> web.Response:
 
 
 _OLLAMA_DEFAULT_URL = "http://127.0.0.1:11434"
-_OLLAMA_DEFAULT_MODEL = "qwen-expander"
+_OLLAMA_DEFAULT_MODEL = "local-chat-model"
 _OLLAMA_LAST_START = 0.0
 _OLLAMA_LOADED_UNTIL = 0.0
 _EXPAND_LOCK = asyncio.Lock()
@@ -7586,7 +7586,11 @@ def _ollama_base() -> str:
 
 
 def _ollama_model() -> str:
-    return os.environ.get("COMFYUI_OLLAMA_MODEL", _OLLAMA_DEFAULT_MODEL)
+    env_model = os.environ.get("COMFYUI_OLLAMA_MODEL", "").strip()
+    if env_model:
+        return env_model
+    configured = str(_workbench_config().get("ollama_model") or "").strip()
+    return configured or _OLLAMA_DEFAULT_MODEL
 
 
 def _ollama_root() -> str:

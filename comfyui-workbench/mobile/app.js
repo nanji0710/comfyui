@@ -531,7 +531,7 @@ function imageUrl(image, width) {
   return `/workbench/api/image?${params.toString()}`;
 }
 
-/** 长边超过 maxSide 的图先压下来，免得 Qwen 按手机原图尺寸出图（慢且容易爆显存） */
+/** 长边超过 maxSide 的图先压下来，免得模型按手机原图尺寸出图（慢且容易爆显存） */
 async function compressImage(file, maxSide = 1280, quality = 0.92) {
   if (!file.type.startsWith("image/") || file.type === "image/gif") return file;
   try {

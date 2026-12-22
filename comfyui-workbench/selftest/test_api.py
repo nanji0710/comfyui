@@ -153,14 +153,14 @@ def seed():
         (
             "run-test",
             "tpl1",
-            "zimage",
+            "demo",
             "{}",
             "done",
             json.dumps([{"images": [{"filename": "a.png", "subfolder": "image/2026-12-08", "type": "output"}]}]),
             now - 10,
             now,
             "acct:localadmin001",
-            "100.64.0.11",
+            "198.51.100.11",
         ),
     )
     # 批量生成的回归模板：种子参数（random=true）+ 一个普通数字
@@ -176,7 +176,7 @@ def seed():
     }
     conn.execute(
         "INSERT OR REPLACE INTO templates(id,name,prompt_json,manifest_json,created_at,updated_at,source,sync_hash)"
-        " VALUES('tpl1','zimage',?,?,?,?,?,?)",
+        " VALUES('tpl1','demo',?,?,?,?,?,?)",
         (json.dumps(prompt), json.dumps(manifest), now - 100, now, "file:selftest", "x"),
     )
     conn.execute("DELETE FROM favorites")
@@ -304,7 +304,7 @@ def main():
             "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
-                rid, "tpl1", "zimage", "{}", status, json.dumps(items),
+                rid, "tpl1", "demo", "{}", status, json.dumps(items),
                 created, None if status in ("queued", "running") else created + 1,
                 None, None,
             ),
@@ -361,7 +361,7 @@ def main():
         "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
         " VALUES(?,?,?,?,?,?,?,?,?,?)",
         (
-            "run-progress-test", "tpl1", "zimage", "{}", "running",
+            "run-progress-test", "tpl1", "demo", "{}", "running",
             json.dumps(progress_items), progress_now, None, None, None,
         ),
     )
@@ -436,7 +436,7 @@ def main():
             "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
-                "run-progress-test", "tpl1", "zimage", "{}", "running",
+                "run-progress-test", "tpl1", "demo", "{}", "running",
                 json.dumps([{"index": 0, "status": "running", "prompt_id": "pg-pending",
                              "images": [], "error": None}]),
                 time.time(), None, None, None,
@@ -2457,7 +2457,7 @@ def main():
     )
     check(
         "ollama: 标题接口正向生效",
-        status == 200 and data.get("title") == "测试标题" and data.get("model") == "qwen-expander",
+        status == 200 and data.get("title") == "测试标题" and data.get("model") == "test-model",
         f"{status} {str(data)[:120]}",
     )
     status, data = jcall(
@@ -2495,12 +2495,12 @@ def main():
     status, data = jcall(
         f"{EXT}/workbench/api/prompt-packs",
         "POST",
-        {"name": "越权模板", "template": "zimage", "positive_text": "【人物】25岁女性"},
+        {"name": "越权模板", "template": "demo", "positive_text": "【人物】25岁女性"},
         headers=theme_other_h,
     )
     check("packs: 无权访问的模板不能建包", status == 403, f"{status} {str(data)[:120]}")
 
-    pack_tpl = "zimage"
+    pack_tpl = "demo"
     status, data = jcall(
         f"{EXT}/workbench/api/prompt-packs",
         "POST",
@@ -2967,7 +2967,7 @@ def main():
         conn.execute(
             "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("active-delete-run", "tpl1", "zimage", "{}", "running", json.dumps(active_items),
+            ("active-delete-run", "tpl1", "demo", "{}", "running", json.dumps(active_items),
              time.time(), None, f"acct:{admin_id}", ""),
         )
         conn.commit()
@@ -2998,7 +2998,7 @@ def main():
         conn.execute(
             "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("broken-items-run", "tpl1", "zimage", "{}", "error", "{not-json", time.time(), time.time(), "", ""),
+            ("broken-items-run", "tpl1", "demo", "{}", "error", "{not-json", time.time(), time.time(), "", ""),
         )
         conn.commit()
     status, listed_broken = jcall(f"{BASE}/workbench/api/runs?limit=10", headers=fresh_admin_h)
@@ -3022,7 +3022,7 @@ def main():
         conn.execute(
             "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
             " VALUES(?,?,?,?,?,?,?,?,?,?)",
-            ("ghost-run", "tpl1", "zimage", "{}", "running", json.dumps(stale_items), time.time(), None, "", ""),
+            ("ghost-run", "tpl1", "demo", "{}", "running", json.dumps(stale_items), time.time(), None, "", ""),
         )
         conn.commit()
     status, data = jcall(f"{BASE}/workbench/api/runs/ghost-run/cancel", "POST", {}, headers=fresh_admin_h)

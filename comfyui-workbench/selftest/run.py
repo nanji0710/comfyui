@@ -24,7 +24,7 @@ PORT = int(os.environ.get("WB_TEST_PORT", "8199"))
 TEST_TOKEN = os.environ.get("WB_TEST_TOKEN", "selftest-token")
 # 主题分类走自带假 Ollama 接口：离线、确定性，不碰本机真实模型
 os.environ["COMFYUI_OLLAMA_URL"] = f"http://127.0.0.1:{PORT}/__ollama"
-os.environ["COMFYUI_OLLAMA_MODEL"] = "qwen-expander"
+os.environ["COMFYUI_OLLAMA_MODEL"] = "test-model"
 
 # 口令门必须要有一个口令，否则限流/跨站这些用例测不到
 _config_dir = os.path.join(_stub_paths.USER, "workbench")
@@ -165,7 +165,7 @@ def _mock_theme_labels(text: str) -> list[str]:
 
 
 async def mock_ollama_tags(request: web.Request) -> web.Response:
-    return web.json_response({"models": [{"name": "qwen-expander:latest"}]})
+    return web.json_response({"models": [{"name": "test-model:latest"}]})
 
 
 async def mock_ollama_stats(request: web.Request) -> web.Response:

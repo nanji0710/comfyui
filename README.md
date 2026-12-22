@@ -71,6 +71,6 @@ ComfyUI Workbench 是一个给 ComfyUI 用的手机远程创作工具：
 
 ### 5. 可选能力配置（按需）
 
-- **图片反推（WD14）**：ComfyUI 需安装 `ComfyUI-WD14-Tagger` 节点，并把 `wd-eva02-large-tagger-v3.onnx` 与 `wd-eva02-large-tagger-v3.csv` 放到该节点的 `models` 目录。
-- **提示词扩写 / 标题 / 自动主题分类（Ollama）**：需要本机 Ollama 和一个本地对话模型（默认模型名 `qwen-expander`）。插件会自动尝试拉起 ComfyUI 同级的 `ollama/ollama.exe`，也可用环境变量 `COMFYUI_OLLAMA_URL`、`COMFYUI_OLLAMA_MODEL`、`COMFYUI_OLLAMA_DIR` 指定；提交图片生成前会卸载模型释放显存。
+- **图片反推（WD14）**：ComfyUI 需安装 `ComfyUI-WD14-Tagger` 节点，并按该节点说明放置 WD14 识别模型文件。
+- **提示词扩写 / 标题 / 自动主题分类（Ollama）**：需要本机 Ollama 和一个本地对话模型；模型名通过环境变量 `COMFYUI_OLLAMA_MODEL` 或 `config.json` 的 `ollama_model` 配置，服务地址和安装目录可用 `COMFYUI_OLLAMA_URL`、`COMFYUI_OLLAMA_DIR` 指定。插件会自动尝试拉起 ComfyUI 同级的 `ollama/ollama.exe`；提交图片生成前会卸载模型释放显存。
 - 没有启动 Ollama 时，图片反推仍会返回 WD14 英文标签并允许重试扩写，提示词标题会回退到原命名策略。
