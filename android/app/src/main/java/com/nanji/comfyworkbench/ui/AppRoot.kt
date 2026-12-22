@@ -1563,6 +1563,7 @@ private fun LoginField(
                 Modifier
                     .weight(1f)
                     .heightIn(min = 26.dp)
+                    .containVerticalScroll()
                     .pointerInput(Unit) {
                         awaitEachGesture {
                             // Initial 阶段监听按下但不消费，让输入框继续负责光标定位；

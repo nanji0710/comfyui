@@ -35,6 +35,9 @@ class WorkbenchApp : Application(), ImageLoaderFactory {
                     .build()
             }
             .crossfade(true)
+            // 服务端图片接口返回 private/no-store 防止中间代理缓存；App 端缓存 key 已包含身份与线路，
+            // 忽略响应缓存头，让 Coil 按自身策略把缩略图/原图落到磁盘缓存。
+            .respectCacheHeaders(false)
             .build()
     }
 }

@@ -1211,7 +1211,7 @@ private fun PromptSearchBox(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         GlassIconView(GlassIcon.Search, Modifier.size(17.dp), tint = GlassColors.InkFaint)
-        Box(Modifier.weight(1f)) {
+        Box(Modifier.weight(1f).containVerticalScroll()) {
             if (value.isEmpty()) {
                 Text(
                     placeholder,
