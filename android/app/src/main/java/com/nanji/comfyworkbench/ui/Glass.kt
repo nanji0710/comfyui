@@ -48,9 +48,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -61,6 +65,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
@@ -422,6 +427,17 @@ fun GlassCard(
 
 /* ───────────────────────── 输入框 ───────────────────────── */
 
+/**
+ * 输入框内部滚到内容顶部/底部后，剩余垂直手势留在输入框内，不再带动外层页面滚动。
+ */
+internal fun Modifier.containVerticalScroll(): Modifier = nestedScroll(object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        Offset(0f, available.y)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(0f, available.y)
+})
+
 /** 方案 B 输入框：浅灰底 + 细描边，聚焦变蓝；label 为空时不占位。 */
 @Composable
 fun GlassTextField(
@@ -440,13 +456,24 @@ fun GlassTextField(
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     // 内部保留完整 TextFieldValue（选区/光标/输入法组合态）；只有外部真正替换了正文
-    // （抽卡、词库选择、小黑盒导入等）才同步并重置光标，避免调整光标时被父级重组弹回开头。
+    // （抽卡、词库选择、小黑盒导入等）才同步并重置光标。
+    // 外部替换正文后光标放在开头，长提示词从顶部开始展示，不要定位到末尾。
     var fieldValue by remember {
-        mutableStateOf(TextFieldValue(text = value, selection = TextRange(value.length)))
+        mutableStateOf(TextFieldValue(text = value, selection = TextRange(0)))
     }
-    LaunchedEffect(value, fieldValue.text) {
-        if (fieldValue.text != value) {
-            fieldValue = TextFieldValue(text = value, selection = TextRange(value.length))
+    // 记录最近一次本地输入发出的正文，区分「父级回写自己的输入」和「外部替换正文」，
+    // 避免快速输入时被过期 value 回写导致光标跳回开头、文字顺序错乱。
+    val pendingEmitted = remember { arrayOfNulls<String>(1) }
+    LaunchedEffect(value) {
+        val pending = pendingEmitted[0]
+        pendingEmitted[0] = null
+        when {
+            pending != null && pending == value -> Unit
+            pending != null -> if (fieldValue.text != value) {
+                // 父级过滤/改写了本次输入（如数字框过滤非法字符）：同步正文，光标放末尾。
+                fieldValue = TextFieldValue(text = value, selection = TextRange(value.length))
+            }
+            value != fieldValue.text -> fieldValue = TextFieldValue(text = value, selection = TextRange(0))
         }
     }
     val shape = RoundedCornerShape(13.dp)
@@ -474,13 +501,19 @@ fun GlassTextField(
                 .fillMaxWidth()
                 .background(fieldBg, shape)
                 .border(1.dp, borderColor, shape)
+                .containVerticalScroll()
                 .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
             BasicTextField(
                 value = fieldValue,
                 onValueChange = { next ->
+                    val textChanged = next.text != fieldValue.text
                     fieldValue = next
-                    if (next.text != value) onValueChange(next.text)
+                    // 仅移动光标/选区不算本地改动，不能记成待回写，否则会误伤随后外部抽卡重置。
+                    if (textChanged && next.text != value) {
+                        pendingEmitted[0] = next.text
+                        onValueChange(next.text)
+                    }
                 },
                 enabled = enabled,
                 interactionSource = interaction,
