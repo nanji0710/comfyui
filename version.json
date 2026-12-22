@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.7",
-  "versionCode": 113,
+  "versionName": "1.1.8",
+  "versionCode": 114,
   "updateDate": "2026-12-22",
-  "updateLog": "v1.1.7 更新\n- 提示词分类规则增强与手动纠错锁定，补齐正反向识别与分类解锁\n- 禁用提示词过滤、运行超时取消与队列缺失检测、Ollama 卸载竞态修复\n- 自动同步冲突检测与子图签名、备份自动恢复、游标分页与批量收藏\n- 安全响应头、密码最短 8 位、会话令牌加密存储、APK SHA-256 校验\n- Android 生命周期轮询与省电、离线重试、作品搜索分享分页、通知权限、读屏语义与自适应布局\n- CI 增加后端自检、Android 单测与 Lint 门禁并同步更新文档",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.7/ComfyWorkbench-1.1.7.apk",
-  "apkSha256": "dfb9375de67741f751b81f36c6f764438ec439694184cce55176878cf68943f1"
+  "updateLog": "v1.1.8 更新\n- 推荐工作流卡片压缩，工作流改两列等高卡片，最后单张铺满整行\n- 提示词库、提示词反推、小黑盒提示词保留独立按钮并排成一行\n- 切回创作页复用服务端已确认列表并静默刷新，修复刷新失败提示与请求竞态\n- 修复列表底部被悬浮导航遮挡、大字体卡片裁切和提示词计数缓存刷新",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.8/ComfyWorkbench-1.1.8.apk",
+  "apkSha256": "b93f9d50cbeb62ec87341edd74c09f2f251e4b362502422db267fc2353e396ad"
 }
