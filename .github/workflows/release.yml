@@ -85,6 +85,11 @@ jobs:
           chmod 600 "$RUNNER_TEMP/signing/release.keystore"
           chmod +x android/gradlew
 
+      - name: 安装 Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
       - name: 后端自检
         run: |
           set -euo pipefail
