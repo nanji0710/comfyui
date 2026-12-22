@@ -2,7 +2,7 @@
   "versionName": "1.1.9",
   "versionCode": 115,
   "updateDate": "2026-12-22",
-  "updateLog": "v1.1.9 更新\n- 输入框滚动到顶/底不再带动外层页面\\n- 抽卡等外部回填后光标回到开头\\n- Coil 忽略图片接口 no-store 写入磁盘缓存",
+  "updateLog": "v1.1.9 更新\n- 输入框滚动到顶/底不再带动外层页面\n- 抽卡等外部回填后光标回到开头\n- Coil 忽略图片接口 no-store 写入磁盘缓存",
   "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.9/ComfyWorkbench-1.1.9.apk",
   "apkSha256": "57f6c964c5fabd99f949dc176342dba346f41455a30b88a88b16625ed29535d4"
 }
