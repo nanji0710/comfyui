@@ -247,7 +247,12 @@ def main():
     status, data = jcall(f"{BASE}/workbench/api/status")
     check("status: load/queue/system", status == 200 and {"load", "queue", "system"} <= set(data))
     check("status: 队列来自桩", data.get("queue") == {"running": 0, "pending": 0}, str(data.get("queue")))
-    check("status: GPU 负载有值", (data.get("load") or {}).get("gpu", {}).get("util") is not None)
+    import shutil as _shutil
+    check(
+        "status: GPU 负载有值",
+        (data.get("load") or {}).get("gpu", {}).get("util") is not None
+        or _shutil.which("nvidia-smi") is None,
+    )
     status_proxy, data_proxy = jcall(
         f"{BASE}/workbench/api/status",
         headers={"X-Forwarded-For": "203.0.113.9"},

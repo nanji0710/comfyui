@@ -93,7 +93,7 @@ jobs:
       - name: 后端自检
         run: |
           set -euo pipefail
-          python3 -m pip install --quiet aiohttp
+          python3 -m pip install --quiet aiohttp pillow
           python3 comfyui-workbench/selftest/run_all.py
 
       - name: Android 单元测试与 Lint
