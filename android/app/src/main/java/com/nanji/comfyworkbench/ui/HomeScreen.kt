@@ -13,13 +13,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -54,6 +57,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -101,19 +105,22 @@ internal fun HomeScreen(
     onOpenXhhFeed: () -> Unit = {},
     refreshKey: Int = 0,
 ) {
-    // 只有本次向服务端确认过的列表才渲染；磁盘缓存只作为详情/草稿存储，不直接当可用工作流
-    var items by remember { mutableStateOf<List<TemplateInfo>?>(null) }
-    var templatesConfirmed by remember { mutableStateOf(false) }
+    // 只有向服务端确认过的列表才渲染；同进程内从其它页切回创作页时直接复用已确认列表，
+    // 后台静默刷新，不再整页转圈；磁盘缓存仅用于详情/草稿，不直接当可用工作流。
+    var templatesConfirmed by remember { mutableStateOf(WorkbenchStore.templatesConfirmed) }
+    var items by remember {
+        mutableStateOf(if (WorkbenchStore.templatesConfirmed) WorkbenchStore.templates else null)
+    }
     var failed by remember { mutableStateOf<String?>(null) }
     var checks by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
     var remainingNow by remember { mutableStateOf(remaining ?: WorkbenchStore.me?.remaining) }
     var loading by remember { mutableStateOf(false) }
+    val loadSerial = remember { intArrayOf(0) }
     var updatedAt by remember { mutableStateOf(WorkbenchStore.templatesAt) }
     var reload by remember { mutableStateOf(0) }
     var handledReload by remember { mutableStateOf(0) }
     val listState = WorkbenchStore.templatesScroll
 
-    var prompts by remember { mutableStateOf(WorkbenchStore.prompts) }
     var gallery by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
@@ -124,7 +131,6 @@ internal fun HomeScreen(
     val monitorState by RunMonitor.state.collectAsState()
     val cacheRevision by WorkbenchStore.cacheRevision.collectAsState()
     LaunchedEffect(cacheRevision) {
-        if (prompts == null) prompts = WorkbenchStore.prompts
         if (gallery == null) gallery = WorkbenchStore.gallery
         WorkbenchStore.favorites?.let { favorites = it }
     }
@@ -135,11 +141,16 @@ internal fun HomeScreen(
     val foregroundState = rememberAppForeground()
     val networkAvailable by rememberNetworkAvailable()
     val screenWidthDp = LocalConfiguration.current.screenWidthDp
-    val gridColumns = remember(screenWidthDp) { (screenWidthDp / 110).coerceIn(2, 5) }
+    // 手机 2 列等宽卡片，宽屏/平板 3 列；避免 3 列在手机上挤压标题。
+    val gridColumns = remember(screenWidthDp) { if (screenWidthDp >= 600) 3 else 2 }
 
     DisposableEffect(Unit) {
         RunMonitor.watch("home")
         onDispose { RunMonitor.unwatch("home") }
+    }
+
+    fun updateTemplateCheck(label: String) {
+        checks = checks?.map { (key, value) -> if (key == "模板") key to label else key to value }
     }
 
     suspend fun refreshTemplateList(clearOnFailure: Boolean) {
@@ -152,8 +163,10 @@ internal fun HomeScreen(
                 updatedAt = WorkbenchStore.templatesAt
                 templatesConfirmed = true
                 failed = null
+                updateTemplateCheck("✅ ${list.size} 个")
             }
             .onFailure { failure ->
+                if (failure is kotlinx.coroutines.CancellationException) throw failure
                 if (!WorkbenchStore.acceptLoad(ticket)) return@onFailure
                 val apiError = failure as? ApiException
                 if (apiError?.errorCode == "password_change_required") {
@@ -164,20 +177,40 @@ internal fun HomeScreen(
                     items = emptyList()
                     templatesConfirmed = false
                 }
-                failed = failure.message ?: "读取工作流失败"
+                val message = failure.message ?: "读取工作流失败"
+                failed = message
+                updateTemplateCheck("❌ $message")
             }
     }
 
     LaunchedEffect(reload) {
-        // 每次进入/刷新都向服务端确认已发布的工作流列表，缓存只用于首帧占位
-        loading = true
+        val mySerial = ++loadSerial[0]
+        val hasConfirmed = templatesConfirmed && items != null
+        // 已有本次进程确认过的列表时静默刷新；只有首次进入或手动点刷新才显示加载态。
+        if (!hasConfirmed || reload > 0) loading = true
         failed = null
         val meTicket = WorkbenchStore.beginLoad("home", "me")
         val templatesTicket = WorkbenchStore.beginLoad("home", "templates")
         try {
             coroutineScope {
-                val meDeferred = async { runCatching { api.me() } }
-                val templatesDeferred = async { runCatching { api.templates() } }
+                val meDeferred = async {
+                    try {
+                        Result.success(api.me())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                val templatesDeferred = async {
+                    try {
+                        Result.success(api.templates())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
                 val me = meDeferred.await()
                 val meFresh = WorkbenchStore.acceptLoad(meTicket)
                 if (meFresh) {
@@ -211,43 +244,38 @@ internal fun HomeScreen(
                         updatedAt = WorkbenchStore.templatesAt
                         templatesConfirmed = true
                         failed = null
+                        updateTemplateCheck("✅ ${list.size} 个")
                     }.onFailure {
                         val apiError = it as? ApiException
                         if (apiError?.errorCode == "password_change_required") {
                             onPasswordRequired()
                         } else {
-                            items = emptyList()
-                            templatesConfirmed = false
-                            failed = it.message ?: "读取工作流失败"
+                            val message = it.message ?: "读取工作流失败"
+                            if (templatesConfirmed && items != null) {
+                                // 保留上一次服务端确认过的列表，只展示刷新失败提示。
+                                failed = message
+                            } else {
+                                items = emptyList()
+                                templatesConfirmed = false
+                                failed = message
+                            }
+                            updateTemplateCheck("❌ $message")
                         }
                     }
                 }
             }
         } finally {
-            loading = false
+            // 只有当前最新的刷新流程才能清掉 loading，防止旧协程取消时覆盖新请求的状态。
+            if (loadSerial[0] == mySerial) loading = false
         }
     }
 
-    // 预热词库 / 画廊 / 队列计数和最近作品；切回页面、从二级页返回或手动全局刷新时
-    // 各区块并行刷新，尤其最近作品不再排在词库后面等；画廊始终重新拉取，避免旧缓存
-    // 命中 TTL 后界面一直停在旧列表。
+    // 预热画廊 / 队列计数和最近作品；切回页面、从二级页返回或手动全局刷新时
+    // 各区块并行刷新，画廊始终重新拉取，避免旧缓存命中 TTL 后界面一直停在旧列表。
     LaunchedEffect(refreshKey, reload) {
         val force = reload != handledReload
         if (force) handledReload = reload
         coroutineScope {
-            launch {
-                if (force || WorkbenchStore.prompts == null || WorkbenchStore.isStale(WorkbenchStore.promptsAt, WorkbenchStore.TTL_PROMPTS)) {
-                    val ticket = WorkbenchStore.beginLoad("home", "prompts")
-                    runCatching { api.prompts() }.onSuccess {
-                        if (WorkbenchStore.acceptLoad(ticket)) {
-                            WorkbenchStore.savePrompts(it)
-                            prompts = it
-                        }
-                    }
-                } else {
-                    prompts = WorkbenchStore.prompts
-                }
-            }
             launch {
                 // 最近作品：先用内存缓存立即显示，再拉最新覆盖；收藏与作品并行，不因 TTL 跳过
                 coroutineScope {
@@ -400,7 +428,7 @@ internal fun HomeScreen(
             else -> LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 112.dp),
+                contentPadding = PaddingValues(bottom = 136.dp),
             ) {
                 item(key = "home-head") {
                     LargeHead(
@@ -461,7 +489,13 @@ internal fun HomeScreen(
 
                 if (failed != null && list.isNotEmpty()) {
                     item(key = "home-diag") {
-                        Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                            Text(
+                                failed ?: "刷新工作流失败",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = GlassColors.Danger,
+                            )
+                            Spacer(Modifier.height(7.dp))
                             DiagCard(checks) { reload += 1 }
                         }
                     }
@@ -486,61 +520,62 @@ internal fun HomeScreen(
                             FeaturedTemplateCard(featured) { onOpenTemplate(featured.id) }
                             val rest = list.filter { it.id != featured.id }
                             rest.chunked(gridColumns).forEach { row ->
+                                // 手机 2 列时最后单张铺满整行；平板 3 列保持按列宽对齐，避免出现过宽卡片。
+                                val lone = row.size == 1 && gridColumns == 2
                                 Row(
-                                    Modifier.fillMaxWidth().padding(top = 10.dp),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 9.dp)
+                                        .height(IntrinsicSize.Min),
+                                    horizontalArrangement = Arrangement.spacedBy(9.dp),
                                 ) {
                                     row.forEach { tpl ->
-                                        Box(Modifier.weight(1f)) {
-                                            TemplateCard(tpl) { onOpenTemplate(tpl.id) }
-                                        }
+                                        TemplateCard(
+                                            tpl = tpl,
+                                            modifier = Modifier.weight(1f).fillMaxHeight(),
+                                            onClick = { onOpenTemplate(tpl.id) },
+                                        )
                                     }
-                                    repeat(gridColumns - row.size) { Spacer(Modifier.weight(1f)) }
+                                    if (!lone) {
+                                        repeat(gridColumns - row.size) { Spacer(Modifier.weight(1f)) }
+                                    }
                                 }
                             }
                         }
                     }
                 }
 
-                item(key = "home-resources") {
+                item(key = "home-tools") {
                     Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        val promptList = prompts.orEmpty()
-                        ResourceCard(
-                            modifier = Modifier.weight(1f),
+                        ToolBarButton(
                             icon = GlassIcon.Book,
                             iconTint = GlassColors.Purple,
                             iconBg = GlassColors.PurpleSoft,
                             title = "提示词库",
-                            subtitle = "${promptList.count { !it.isNegative }} 正向 · ${promptList.count { it.isNegative }} 反向",
                             onClick = onOpenPrompts,
-                        )
-                        ResourceCard(
                             modifier = Modifier.weight(1f),
+                        )
+                        ToolBarButton(
                             icon = GlassIcon.Image,
                             iconTint = GlassColors.Purple,
                             iconBg = GlassColors.PurpleSoft,
                             title = "提示词反推",
-                            subtitle = "",
                             onClick = { reverseSourceSheet = true },
+                            modifier = Modifier.weight(1f),
                         )
-                    }
-                }
-
-                item(key = "home-tools") {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 10.dp),
-                    ) {
-                        ResourceCard(
-                            modifier = Modifier.fillMaxWidth(),
+                        ToolBarButton(
                             icon = GlassIcon.Sparkles,
                             iconTint = GlassColors.BlueDeep,
                             iconBg = GlassColors.BlueSoft,
                             title = "小黑盒提示词",
-                            subtitle = "",
                             onClick = onOpenXhhFeed,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
@@ -1004,11 +1039,11 @@ private fun lookOf(tpl: TemplateInfo): TemplateLook {
 @Composable
 private fun FeaturedTemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
     val look = lookOf(tpl)
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(21.dp)
     Box(
         Modifier
             .fillMaxWidth()
-            .height(160.dp)
+            .heightIn(min = 112.dp)
             .clip(shape)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
@@ -1025,116 +1060,125 @@ private fun FeaturedTemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
         Box(
             Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 0.dp, end = 0.dp)
-                .size(160.dp)
+                .size(136.dp)
                 .background(
                     Brush.radialGradient(
                         listOf(Color(0xCC82D0FF).copy(alpha = 0.55f), Color.Transparent),
-                        center = Offset(300f, 40f),
-                        radius = 360f,
+                        center = Offset(260f, 30f),
+                        radius = 300f,
                     ),
                 ),
         )
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
+                .size(34.dp)
+                .background(Color.White.copy(alpha = 0.92f), CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            GlassIconView(GlassIcon.ChevronRight, Modifier.size(17.dp), tint = Color(0xFF0C3B90))
+        }
+        Row(
+            Modifier
+                .align(Alignment.TopStart)
+                .padding(start = 13.dp, top = 11.dp, end = 54.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color.White.copy(alpha = 0.16f))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            GlassIconView(look.icon, Modifier.size(11.dp), tint = Color.White)
+            Text(
+                "推荐 · ${look.tag}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Column(
             Modifier
-                .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.SpaceBetween,
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 13.dp, end = 54.dp, bottom = 11.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Row(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    GlassIconView(look.icon, Modifier.size(12.dp), tint = Color.White)
-                    Text(
-                        "推荐 · ${look.tag}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                    )
-                }
-                Spacer(Modifier.weight(1f))
-                Box(
-                    Modifier
-                        .size(35.dp)
-                        .background(Color.White.copy(alpha = 0.92f), CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    GlassIconView(GlassIcon.ChevronRight, Modifier.size(18.dp), tint = Color(0xFF0C3B90))
-                }
-            }
-            Column {
-                Text(
-                    look.headline,
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 22.sp,
-                        lineHeight = 24.sp,
-                        letterSpacing = (-0.5).sp,
-                    ),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    "${tpl.name} · ${tpl.paramCount} 个参数",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = Color.White.copy(alpha = 0.76f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            Text(
+                look.headline.replace("\n", ""),
+                style = MaterialTheme.typography.titleLarge.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 23.sp,
+                    letterSpacing = (-0.4).sp,
+                ),
+                fontWeight = FontWeight.Bold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(3.dp))
+            Text(
+                "${tpl.name} · ${tpl.paramCount} 个参数",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = Color.White.copy(alpha = 0.78f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
 
 @Composable
-private fun TemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
+private fun TemplateCard(
+    tpl: TemplateInfo,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
     val look = lookOf(tpl)
     Column(
-        Modifier
+        modifier
             .fillMaxWidth()
-            .height(114.dp)
-            .liquidGlass(RoundedCornerShape(19.dp), GlassTone.Frost, elevation = 3.dp)
+            .heightIn(min = 116.dp)
+            .liquidGlass(RoundedCornerShape(18.dp), GlassTone.Frost, elevation = 3.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .padding(10.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
+            .padding(horizontal = 11.dp, vertical = 10.dp),
     ) {
-        Box(
-            Modifier
-                .size(34.dp)
-                .background(look.bg, RoundedCornerShape(11.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            GlassIconView(look.icon, Modifier.size(18.dp), tint = look.tint)
-        }
-        Column {
-            Text(
-                tpl.name,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, lineHeight = 15.sp),
-                fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier
+                    .size(28.dp)
+                    .background(look.bg, RoundedCornerShape(9.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                GlassIconView(look.icon, Modifier.size(15.dp), tint = look.tint)
+            }
+            Spacer(Modifier.width(7.dp))
             Text(
                 look.desc,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
-                color = GlassColors.InkSoft,
-                maxLines = 2,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 12.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.InkFaint,
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
             )
         }
+        Spacer(Modifier.height(7.dp))
+        Text(
+            tpl.name,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 16.sp),
+            fontWeight = FontWeight.Bold,
+            color = GlassColors.Ink,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.weight(1f))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
                 "${tpl.paramCount} 个参数",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkFaint,
+                color = GlassColors.InkSoft,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
             )
@@ -1144,52 +1188,41 @@ private fun TemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
 }
 
 @Composable
-private fun ResourceCard(
-    modifier: Modifier,
+private fun ToolBarButton(
     icon: GlassIcon,
     iconTint: Color,
     iconBg: Color,
     title: String,
-    subtitle: String = "",
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    Row(
+    Column(
         modifier
-            .height(76.dp)
-            .liquidGlass(RoundedCornerShape(19.dp), GlassTone.Frost, elevation = 3.dp)
+            .heightIn(min = 70.dp)
+            .liquidGlass(RoundedCornerShape(17.dp), GlassTone.Frost, elevation = 3.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .padding(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
         Box(
             Modifier
-                .size(34.dp)
-                .background(iconBg, RoundedCornerShape(11.dp)),
+                .size(30.dp)
+                .background(iconBg, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(icon, Modifier.size(18.dp), tint = iconTint)
+            GlassIconView(icon, Modifier.size(16.dp), tint = iconTint)
         }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                title,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (subtitle.isNotBlank()) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    subtitle,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = GlassColors.InkSoft,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
+        Spacer(Modifier.height(5.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+            fontWeight = FontWeight.Bold,
+            color = GlassColors.Ink,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 

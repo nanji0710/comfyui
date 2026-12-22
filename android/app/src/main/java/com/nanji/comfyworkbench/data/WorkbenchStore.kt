@@ -66,6 +66,10 @@ object WorkbenchStore {
     @Volatile
     var templatesAdmin: Boolean = false
         private set
+    /** 本次进程内是否已向服务端确认过 templates；切页回来可立即复用，不必重新转圈。 */
+    @Volatile
+    var templatesConfirmed: Boolean = false
+        private set
     @Volatile
     var templatesAt: Long = 0L
         private set
@@ -180,6 +184,8 @@ object WorkbenchStore {
     fun load(context: Context, server: String) {
         val sp = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = sp
+        // Activity 重建（配置变化等）时进程内已有服务端确认过的列表，直接保留，别退回磁盘旧数据。
+        if (this.server == server && templatesConfirmed && templates != null) return
         this.server = server
         // 服务器或账号变了就丢弃旧缓存，避免串台
         if (sp.getString(KEY_SERVER, null) != server) {
@@ -188,6 +194,8 @@ object WorkbenchStore {
             epoch += 1
             return
         }
+        // 磁盘缓存只是上次运行的数据；本次进程仍需服务端确认后才能当作可用工作流。
+        templatesConfirmed = false
         runCatching {
             sp.getString("templates", null)?.let { text ->
                 val obj = JSONObject(text)
@@ -307,6 +315,7 @@ object WorkbenchStore {
     fun saveTemplates(list: List<TemplateInfo>, admin: Boolean) {
         templates = list
         templatesAdmin = admin
+        templatesConfirmed = true
         templatesAt = System.currentTimeMillis()
         persist("templates", JSONObject().apply {
             put("at", templatesAt)
@@ -529,6 +538,7 @@ object WorkbenchStore {
     private fun resetMemory() {
         templates = null
         templatesAdmin = false
+        templatesConfirmed = false
         templatesAt = 0
         details.clear()
         prompts = null
