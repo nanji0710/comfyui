@@ -146,6 +146,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var routeVersion by remember { mutableStateOf(0) }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     var updateDownload by remember { mutableStateOf(UpdateDownloadState()) }
+    var downloadSerial by remember { mutableStateOf(0) }
+    var downloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
     var updateAutoChecked by remember { mutableStateOf(false) }
     val updateDownloader = remember { ApkDownloadManager(context) }
@@ -176,11 +178,19 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 onSuccess = { info ->
                     if (info == null) {
                         updateState = UpdateUiState.UpToDate(checkedAt)
+                        downloadSerial += 1
+                        downloadJob?.cancel()
+                        downloadJob = null
                         updateDownload = UpdateDownloadState()
                     } else {
                         val sameVersion = previousInfo?.versionName == info.versionName
                         updateState = UpdateUiState.Available(info, checkedAt)
-                        if (!sameVersion) updateDownload = UpdateDownloadState()
+                        if (!sameVersion) {
+                            downloadSerial += 1
+                            downloadJob?.cancel()
+                            downloadJob = null
+                            updateDownload = UpdateDownloadState()
+                        }
                     }
                 },
                 onFailure = { error ->
@@ -203,17 +213,22 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             return
         }
         val fileName = "ComfyWorkbench-${info.versionName}.apk"
+        val serial = ++downloadSerial
+        downloadJob?.cancel()
         updateDownload = UpdateDownloadState(
             running = true,
             fileName = fileName,
             progress = ApkDownloadManager.Progress(),
         )
-        scope.launch {
+        downloadJob = scope.launch {
             val result = updateDownloader.download(info.apkDownloadUrl, fileName) { progress ->
-                if (updateDownload.running && updateDownload.fileName == fileName) {
+                if (serial == downloadSerial && updateDownload.running && updateDownload.fileName == fileName) {
                     updateDownload = updateDownload.copy(progress = progress)
                 }
             }
+            if (serial != downloadSerial) return@launch
+            val currentInfo = (updateState as? UpdateUiState.Available)?.info
+            if (currentInfo?.versionName != info.versionName) return@launch
             result.fold(
                 onSuccess = { file ->
                     updateDownload = updateDownload.copy(
@@ -295,12 +310,24 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             // 模板参数可能被服务端更新（如新增提示词输入框）：先显示缓存，后台拉最新详情。
             scope.launch {
                 val epoch = WorkbenchStore.epoch
-                runCatching { api.template(id) }.onSuccess {
-                    if (epoch == WorkbenchStore.epoch) {
-                        WorkbenchStore.saveDetail(it)
-                        if (detail?.id == id) detail = it
+                runCatching { api.template(id) }
+                    .onSuccess {
+                        if (epoch == WorkbenchStore.epoch) {
+                            WorkbenchStore.saveDetail(it)
+                            if (detail?.id == id) detail = it
+                        }
                     }
-                }
+                    .onFailure { failure ->
+                        if (epoch != WorkbenchStore.epoch) return@onFailure
+                        val code = (failure as? ApiException)?.code
+                        if (code == 404 || code == 403) {
+                            WorkbenchStore.removeDetail(id)
+                            if (detail?.id == id) {
+                                detail = null
+                                error = if (code == 404) "工作流已下线或不存在" else "没有这个工作流的权限"
+                            }
+                        }
+                    }
             }
         } else {
             scope.launch {
@@ -312,17 +339,18 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             detail = it
                         }
                     }
-                    .onFailure { if (epoch == WorkbenchStore.epoch) error = it.message }
+                    .onFailure { failure ->
+                        if (epoch != WorkbenchStore.epoch) return@onFailure
+                        val code = (failure as? ApiException)?.code
+                        if (code == 404 || code == 403) WorkbenchStore.removeDetail(id)
+                        error = failure.message ?: "读取工作流失败"
+                    }
             }
         }
     }
 
     fun openTemplateByName(name: String) {
-        val cached = WorkbenchStore.templates?.firstOrNull { it.name == name }?.id
-        if (cached != null) {
-            openTemplate(cached)
-            return
-        }
+        // 历史任务按名字回退时以服务端当前列表为准，避免命中已删除/改名的缓存
         scope.launch {
             val ticket = WorkbenchStore.beginLoad("root", "templates")
             runCatching { api.templates() }
@@ -332,7 +360,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     val id = list.firstOrNull { it.name == name }?.id
                     if (id != null) openTemplate(id) else error = "找不到工作流「$name」，可能已下线"
                 }
-                .onFailure { if (WorkbenchStore.acceptLoad(ticket)) error = it.message }
+                .onFailure { if (WorkbenchStore.acceptLoad(ticket)) error = it.message ?: "读取工作流失败" }
         }
     }
 
@@ -515,8 +543,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             if (active && info.templateId.isNotBlank()) {
                 val started = if (info.createdAt > 0) (info.createdAt * 1000).toLong() else System.currentTimeMillis()
                 WorkbenchStore.saveActiveRun(info.id, info.templateId, started, "")
-                val templateDetail = WorkbenchStore.detail(info.templateId)
-                    ?: runCatching { api.template(info.templateId) }.getOrNull()
+                val templateDetail = runCatching { api.template(info.templateId) }.getOrNull()
                 if (templateDetail != null) {
                     WorkbenchStore.saveDetail(templateDetail)
                     detail = templateDetail

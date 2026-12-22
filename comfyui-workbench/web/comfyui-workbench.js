@@ -34,37 +34,91 @@ let publishedMap = {};
 let dialogOutput = null;
 let dialogTempGraph = null;
 
-function allNodes() {
-  const graph = app.graph || app.rootGraph;
-  return graph?._nodes || [];
+function flattenNodes(nodes, path = [], out = [], seen = new Set()) {
+  for (const node of nodes || []) {
+    if (!node || seen.has(node)) continue;
+    seen.add(node);
+    const flatId = path.length ? `${path.join(":")}:${node.id}` : String(node.id);
+    out.push({ node, id: flatId });
+    const sub = node.subgraph || node._subgraph;
+    if (sub) {
+      flattenNodes(sub.nodes || sub._nodes || [], [...path, node.id], out, seen);
+    }
+  }
+  return out;
 }
 
-function widgetKind(widget) {
-  const type = widget?.type;
-  if (type === "text" || type === "customtext") return "text";
+function allNodes() {
+  const graph = app.graph || app.rootGraph;
+  return flattenNodes(graph?._nodes || []);
+}
+
+const IMAGE_FILE_EXT = /\.(?:png|jpe?g|webp|bmp|gif|tiff?|avif)$/i;
+
+function isImageFileValue(value) {
+  return typeof value === "string" && IMAGE_FILE_EXT.test(value.trim().split(/[?#]/, 1)[0]);
+}
+
+/* 参考图参数按实际控件识别，不依赖某个具体工作流或写死的节点名：
+   - combo 选项包含图片文件（LoadImage 等）；
+   - 控件名/节点标题表明是图片输入（image / image1 / image_1 / ref_image / 参考图…）；
+   - 图片加载类节点上的 image/file 输入。 */
+function isImageWidget(widget, node) {
+  const rawType = String(widget?.type || "").toLowerCase();
+  const name = String(widget?.name || "").toLowerCase();
+  if (!name || name === "upload" || rawType === "button") return false;
+  let values = [];
+  try {
+    const raw = widget?.options?.values;
+    values = Array.isArray(raw) ? raw.filter((item) => typeof item === "string" && item.trim()) : [];
+  } catch {
+    values = [];
+  }
+  if (values.length && values.every(isImageFileValue)) return true;
+  const looksImageName =
+    /(?:^|[._\-\s])(?:image|images|img|photo|picture)(?:[._\-\s]?(?:\d+|input|file|filename|path|name|url|src|data))*$/.test(name) ||
+    /(?:^|[._\-\s])(?:ref|reference)[._\-\s]?(?:image|images|img|photo|picture)(?:[._\-\s]?\d+)?$/.test(name);
+  if (looksImageName && (!values.length || values.every(isImageFileValue))) return true;
+  const nodeType = String(node?.type || node?.comfyClass || "").toLowerCase();
+  const nodeTitle = String(node?.title || "").toLowerCase();
+  const imageLoader = nodeType.includes("loadimage") || nodeType.includes("imageload") || nodeType.includes("imageinput")
+    || nodeTitle.includes("load image") || nodeTitle.includes("加载图像") || nodeTitle.includes("图片");
+  return imageLoader && (name.includes("image") || name === "file");
+}
+
+function widgetKind(widget, node) {
+  const type = String(widget?.type || "").toLowerCase();
+  if (type === "button") return null;
+  if (type === "text" || type === "customtext" || type === "string") return "text";
   if (type === "number" || type === "slider") return "number";
-  if (type === "toggle") return "bool";
-  if (type === "combo") return widget.name === "image" ? "image" : "select";
+  if (type === "toggle" || type === "boolean") return "bool";
+  if (type === "combo") return isImageWidget(widget, node) ? "image" : "select";
+  if (type === "image") return "image";
+  if (["imageupload", "image_upload", "imageinput", "image_input"].includes(type)) {
+    return String(widget?.name || "").toLowerCase() === "upload" ? null : "image";
+  }
   return null;
 }
 
-function eligibleWidgets(node) {
+function eligibleWidgets(entry) {
+  const { node } = entry;
   return (node.widgets || []).filter((widget) => {
     if (!widget || !widget.name) return false;
     if (widget.name === "control_after_generate") return false;
     if (widget.name === "filename_prefix") return false;
-    return widgetKind(widget) !== null;
+    return widgetKind(widget, node) !== null;
   });
 }
 
-function describe(node, widget) {
-  const kind = widgetKind(widget);
+function describe(entry, widget) {
+  const { node, id } = entry;
+  const kind = widgetKind(widget, node);
   return {
-    key: `${node.id}.${widget.name}`,
-    node: String(node.id),
+    key: `${id}.${widget.name}`,
+    node: id,
     input: widget.name,
     label: `${node.title || "节点"} · ${widget.name}`,
-    nodeTitle: node.title || `节点 ${node.id}`,
+    nodeTitle: node.title || `节点 ${id}`,
     type: kind,
     default: widget.value,
     min: widget.options?.min,
@@ -77,19 +131,23 @@ function describe(node, widget) {
   };
 }
 
-function collectCandidatesFrom(nodes) {
+function collectEntries(entries) {
   const items = [];
-  for (const node of nodes) {
-    for (const widget of eligibleWidgets(node)) {
-      const spec = describe(node, widget);
-      items.push({ spec, checked: AUTO_CHECK.test(widget.name) });
+  for (const entry of entries) {
+    for (const widget of eligibleWidgets(entry)) {
+      const spec = describe(entry, widget);
+      items.push({ spec, checked: spec.type === "image" || AUTO_CHECK.test(widget.name) });
     }
   }
   return items;
 }
 
+function collectCandidatesFrom(nodes) {
+  return collectEntries(flattenNodes(nodes));
+}
+
 function collectCandidates() {
-  return collectCandidatesFrom(allNodes());
+  return collectEntries(allNodes());
 }
 
 function isAdvancedParam(spec) {
@@ -407,7 +465,10 @@ function graphSignature() {
       .filter((widget) => widget && widget.name)
       .map((widget) => `${widget.name}=${String(widget.value)}`)
       .join(",");
-    return `${node.id}:${node.type}:${node.mode}:${widgets}`;
+    const inputs = (node.inputs || [])
+      .map((input) => `${input?.name || ""}:${input?.link ?? ""}`)
+      .join(",");
+    return `${node.id}:${node.type}:${node.mode}:${widgets}:${inputs}`;
   });
   parts.sort();
   const text = parts.join(";");
@@ -421,9 +482,11 @@ function graphSignature() {
 function templateMatchesCanvas(template, canvasName) {
   if (!template || !canvasName) return false;
   const base = String(canvasName).replace(/\.json$/i, "");
-  if (template.name === base) return true;
   const source = String(template.source || "").replace(/\.json$/i, "");
-  return source === `canvas:${base}` || source === `file:${base}`;
+  if (source) {
+    return source === `canvas:${base}` || source === `file:${base}` || source.endsWith(`/${base}`);
+  }
+  return template.name === base;
 }
 
 function shorten(text, max) {
@@ -500,19 +563,30 @@ function applyAutoSyncEnabled(enabled) {
   setSyncState("idle");
 }
 
-async function runAutoSync() {
+async function runAutoSync(signatureOverride = "") {
   autoSyncTimer = null;
   if (!autoSyncEnabled || autoSyncBusy) return;
-  if (document.getElementById("wb-overlay")) return;
+  if (document.getElementById("wb-overlay")) {
+    lastGraphSignature = "";
+    return;
+  }
 
   const canvasName = app.graph?.name;
   if (!canvasName) return;
 
   const templates = await fetchTemplates();
+  if (!templates.length) {
+    // 读取失败/空列表时保留待同步标记，下一轮轮询会重试
+    lastGraphSignature = "";
+    return;
+  }
   const match = templates.find((template) => templateMatchesCanvas(template, canvasName));
-  if (!match) return;
+  if (!match) {
+    lastGraphSignature = graphSignature();
+    return;
+  }
 
-  const signature = graphSignature();
+  const signature = signatureOverride || graphSignature();
   if (signature === lastSyncedSignature) return;
 
   autoSyncBusy = true;
@@ -552,10 +626,11 @@ function startAutoSync() {
   setInterval(() => {
     if (!autoSyncEnabled || autoSyncBusy || !app.graph) return;
     const signature = graphSignature();
-    if (!signature || signature === lastGraphSignature) return;
+    if (!signature || signature === lastSyncedSignature) return;
+    if (signature === lastGraphSignature) return;
     lastGraphSignature = signature;
     if (autoSyncTimer) clearTimeout(autoSyncTimer);
-    autoSyncTimer = setTimeout(runAutoSync, AUTO_SYNC_DEBOUNCE_MS);
+    autoSyncTimer = setTimeout(() => runAutoSync(signature), AUTO_SYNC_DEBOUNCE_MS);
   }, AUTO_SYNC_POLL_MS);
 }
 
@@ -780,7 +855,7 @@ async function openDialog() {
 
   const setAll = (mode) => {
     dialogItems.forEach((item) => {
-      item.checked = mode === "all" ? true : mode === "none" ? false : AUTO_CHECK.test(item.spec.input);
+      item.checked = mode === "all" ? true : mode === "none" ? false : (item.spec.type === "image" || AUTO_CHECK.test(item.spec.input));
     });
     buildList();
   };

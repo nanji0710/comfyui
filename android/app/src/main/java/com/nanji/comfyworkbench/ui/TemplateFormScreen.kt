@@ -137,6 +137,7 @@ internal fun TemplateFormScreen(
     // 正向抽卡：可用自动主题（词库划分）或自己保存的搭配主题；空字符串 = 随机。
     var packs by remember(template.id) { mutableStateOf<List<PromptPack>>(emptyList()) }
     var libraryThemes by remember(template.id) { mutableStateOf<List<PromptThemeOption>>(emptyList()) }
+    var packCatalogSerial by remember(template.id) { mutableStateOf(0) }
     var selectedChoice by remember(template.id) { mutableStateOf("") }
     var themeSheetSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var savePackSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
@@ -227,9 +228,11 @@ internal fun TemplateFormScreen(
     }
 
     fun loadPacks() {
+        val serial = ++packCatalogSerial
         scope.launch {
             try {
                 val catalog = api.promptPacks(template.name)
+                if (serial != packCatalogSerial) return@launch
                 packs = catalog.packs
                 libraryThemes = catalog.themes
                 if (selectedChoice.startsWith("pack:") && catalog.packs.none { "pack:${it.id}" == selectedChoice }) {
@@ -246,7 +249,7 @@ internal fun TemplateFormScreen(
         }
     }
 
-    LaunchedEffect(template.id) { loadPacks() }
+    LaunchedEffect(template.id, template.name) { loadPacks() }
 
     /** 抽卡：反向随机抽一条反向；正向从选中的词库主题/搭配主题（默认随机）里每类抽一条。 */
     fun drawRandomPrompt(spec: ParamSpec, negative: Boolean, choiceOverride: String? = null) {
@@ -258,6 +261,7 @@ internal fun TemplateFormScreen(
                 val last = lastDrawnPrompts[spec.key].orEmpty().trim()
                 if (!negative) {
                     val chosenChoice = choiceOverride ?: selectedChoice
+                    val catalogSerial = ++packCatalogSerial
                     val fetchedCatalog = try {
                         api.promptPacks(template.name)
                     } catch (e: CancellationException) {
@@ -273,7 +277,7 @@ internal fun TemplateFormScreen(
                         }
                         null
                     }
-                    if (fetchedCatalog != null) {
+                    if (fetchedCatalog != null && catalogSerial == packCatalogSerial) {
                         packs = fetchedCatalog.packs
                         libraryThemes = fetchedCatalog.themes
                         if (selectedChoice.startsWith("pack:") && fetchedCatalog.packs.none { "pack:${it.id}" == selectedChoice }) {
@@ -510,6 +514,37 @@ internal fun TemplateFormScreen(
             }
             fallbackFailures = 0
             if (queued.isActive) {
+                val snapshotFresh = RunMonitor.state.value?.let { snapshot ->
+                    snapshot.lastSuccessAt > 0 &&
+                        System.currentTimeMillis() - snapshot.lastSuccessAt < 5000L
+                } == true
+                if (!snapshotFresh) {
+                    // 共享轮询停更（后台/网络中断）时不能一直等旧快照，直接单查后端
+                    val probe = try {
+                        api.run(id)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        val code = (e as? ApiException)?.code
+                        if (code == 404 || code == 403) {
+                            WorkbenchStore.clearActiveRun(template.id)
+                            returnToForm(clearResult = true)
+                            error = if (code == 404) "任务不存在或已结束" else "没有访问该任务的权限"
+                            return@poll
+                        }
+                        null
+                    }
+                    if (probe != null) {
+                        if (probe.status == "queued" || probe.status == "running") {
+                            run = probe
+                            delay(1000L)
+                        } else {
+                            finishTerminalRun(id, started, probe)
+                            return@poll
+                        }
+                        continue
+                    }
+                }
                 delay(500L)
                 continue
             }
@@ -556,6 +591,33 @@ internal fun TemplateFormScreen(
         }
     }
 
+    val paramShape = remember(template.params) {
+        template.params.joinToString("|") { spec ->
+            "${spec.key}:${spec.type}:${spec.default}:${spec.options.joinToString(",")}:${spec.random}:${spec.integer}"
+        }
+    }
+    // 服务端模板更新（自动同步/重新发布）带来新参数时补默认值，不覆盖用户已编辑的值
+    LaunchedEffect(template.id, paramShape) {
+        val allowed = template.params.map { it.key }.toSet()
+        values.keys.filter { it !in allowed }.forEach { key ->
+            values.remove(key)
+            randomSeeds.remove(key)
+            lastDrawnPrompts.remove(key)
+        }
+        template.params.forEach { spec ->
+            if (spec.random && !randomSeeds.containsKey(spec.key)) randomSeeds[spec.key] = true
+            if (!values.containsKey(spec.key)) {
+                values[spec.key] = when (spec.type) {
+                    "number" -> spec.default ?: 0
+                    "bool" -> spec.default ?: false
+                    "select" -> (spec.default as? String)?.takeIf { it.isNotBlank() }
+                        ?: spec.options.firstOrNull().orEmpty()
+                    "image" -> ""
+                    else -> spec.default ?: ""
+                }
+            }
+        }
+    }
     LaunchedEffect(template.id) {
         // 先铺模板默认值，再用上次草稿覆盖（进程被系统回收 / App 被杀后回来输入不丢）
         template.params.forEach { spec ->
@@ -950,13 +1012,15 @@ internal fun TemplateFormScreen(
                                     Spacer(Modifier.height(8.dp))
                                     images.forEachIndexed { index, spec ->
                                         if (index > 0) Spacer(Modifier.height(12.dp))
-                                        ParamField(
-                                            api = api,
-                                            context = context,
-                                            spec = spec,
-                                            value = values[spec.key],
-                                            isAdmin = isAdmin,
-                                        ) { values[spec.key] = it }
+                                        key(spec.key) {
+                                            ParamField(
+                                                api = api,
+                                                context = context,
+                                                spec = spec,
+                                                value = values[spec.key],
+                                                isAdmin = isAdmin,
+                                            ) { values[spec.key] = it }
+                                        }
                                     }
                                 }
                             }
@@ -2523,7 +2587,19 @@ private fun ReferenceImageField(
         }
     }
 
+    val fieldLabel = spec.label.trim()
     Column(Modifier.fillMaxWidth()) {
+        if (fieldLabel.isNotEmpty() && fieldLabel != "参考图" && fieldLabel != "图片") {
+            Text(
+                fieldLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = GlassColors.InkSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(5.dp))
+        }
         if (name.isBlank()) {
             Row(
                 Modifier

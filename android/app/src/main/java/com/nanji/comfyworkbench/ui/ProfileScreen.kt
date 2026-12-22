@@ -1,6 +1,7 @@
 package com.nanji.comfyworkbench.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -103,7 +104,9 @@ internal fun ProfileScreen(
     }
     var statusJson by remember { mutableStateOf(WorkbenchStore.status) }
     var promptCount by remember { mutableStateOf(WorkbenchStore.prompts?.size ?: 0) }
-    var galleryCount by remember { mutableStateOf(0) }
+    var galleryCount by remember {
+        mutableStateOf(WorkbenchStore.gallery?.sumOf { it.images.size } ?: 0)
+    }
     var vpnOn by remember { mutableStateOf(Tailscale.isVpnActive(context)) }
     var showSwitch by remember { mutableStateOf(false) }
     var switchAccounts by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
@@ -784,25 +787,41 @@ internal fun ConnectionScreen(
         return Triple(normalizedBase, fallbackValue, lanValue)
     }
 
-    val handleBack: () -> Unit = {
-        val normalized = normalizeUrl(lanUrl)
-        if (lanUrl.isNotBlank() && normalized.isBlank()) {
-            result = "局域网地址只支持 https://"
-        } else {
-            val bindingCleared = settings.updateServerAddresses(settings.baseUrl, settings.fallbackUrl, normalized)
-            settings.autoRoute = autoRoute
-            lanUrl = settings.lanUrl
-            if (bindingCleared) {
-                onBindingCleared()
-                onBack()
-            } else {
-                // 离开页面时把地址落盘并重新选一次线路，返回主页立刻生效
-                if (autoRoute) onRequestResolve()
-                onBack()
+    val handleBack: () -> Unit = handleBack@{
+        if (busy) return@handleBack
+        val normalized = normalizeUrl(url)
+        val normalizedFallback = normalizeUrl(fallback)
+        val normalizedLan = normalizeUrl(lanUrl)
+        when {
+            normalized.isBlank() -> {
+                result = "主地址必须是有效的 https:// 地址（不支持 http://）"
+            }
+            fallback.isNotBlank() && normalizedFallback.isBlank() -> {
+                result = "备用地址只支持 https://"
+            }
+            lanUrl.isNotBlank() && normalizedLan.isBlank() -> {
+                result = "局域网地址只支持 https://"
+            }
+            else -> {
+                val (baseToSave, fallbackToSave, lanToSave) =
+                    effectiveAddresses(normalized, normalizedFallback, normalizedLan)
+                val bindingCleared = settings.updateServerAddresses(baseToSave, fallbackToSave, lanToSave)
+                settings.autoRoute = autoRoute
+                url = settings.baseUrl
+                fallback = settings.fallbackUrl
+                lanUrl = settings.lanUrl
+                onSave(settings.baseUrl, bindingCleared)
+                if (bindingCleared) {
+                    onBindingCleared()
+                } else {
+                    if (autoRoute) onRequestResolve()
+                    onBack()
+                }
             }
         }
     }
 
+    BackHandler(enabled = !busy) { handleBack() }
     Column(Modifier.fillMaxSize()) {
         IosNavBar(title = "服务器与诊断", backLabel = "我的", onBack = handleBack)
         Column(
@@ -944,20 +963,16 @@ internal fun ConnectionScreen(
                     GlassSwitch(checked = autoRoute, onCheckedChange = { on ->
                         autoRoute = on
                         settings.autoRoute = on
-                        val cleared = settings.updateServerAddresses(
-                            settings.baseUrl,
-                            settings.fallbackUrl,
-                            normalizeUrl(lanUrl),
-                        )
-                        lanUrl = settings.lanUrl
-                        if (cleared) {
-                            onBindingCleared()
-                        } else {
-                            scope.launch {
-                                Endpoints.resolve(context, settings)
-                                lanUrl = settings.lanUrl
-                                onRouteChanged()
-                                routeInfo = routeText()
+                        if (on) {
+                            if (lanUrl.isNotBlank() && normalizeUrl(lanUrl).isBlank()) {
+                                result = "局域网地址只支持 https://"
+                            } else {
+                                scope.launch {
+                                    Endpoints.resolve(context, settings)
+                                    lanUrl = settings.lanUrl
+                                    onRouteChanged()
+                                    routeInfo = routeText()
+                                }
                             }
                         }
                     })

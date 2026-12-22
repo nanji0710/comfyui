@@ -66,8 +66,11 @@ internal fun AuthedImage(
     val context = LocalContext.current
     val identity = api.requestIdentity()
     val request = remember(identity, image.filename, image.subfolder, image.type, image.mtime, width) {
+        val cacheKey = "img|$identity|${image.type}|${image.subfolder}|${image.filename}|${image.mtime}|$width"
         ImageRequest.Builder(context)
             .data(api.imageUrl(image, width))
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .apply {
                 api.authHeaders().forEach { (key, value) -> addHeader(key, value) }
                 crossfade(true)
@@ -98,8 +101,11 @@ internal fun ViewerImage(
     var attempt by remember(image) { mutableStateOf(0) }
     val identity = api.requestIdentity()
     val request = remember(identity, image.filename, image.subfolder, image.type, image.mtime, attempt) {
+        val cacheKey = "view|$identity|${image.type}|${image.subfolder}|${image.filename}|${image.mtime}|$attempt"
         ImageRequest.Builder(context)
             .data(api.imageUrl(image, 1280))
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .apply {
                 api.authHeaders().forEach { (key, value) -> addHeader(key, value) }
                 crossfade(true)
@@ -172,6 +178,8 @@ internal suspend fun saveImageToGallery(context: android.content.Context, bytes:
         val mime = when {
             safeName.endsWith(".jpg", true) || safeName.endsWith(".jpeg", true) -> "image/jpeg"
             safeName.endsWith(".webp", true) -> "image/webp"
+            safeName.endsWith(".gif", true) -> "image/gif"
+            safeName.endsWith(".bmp", true) -> "image/bmp"
             else -> "image/png"
         }
         val values = ContentValues().apply {

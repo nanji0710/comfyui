@@ -11,14 +11,16 @@ import java.net.URL
  */
 object UrlPolicy {
     fun normalize(raw: String): String {
-        val trimmed = raw.trim().trimEnd('/')
-        if (trimmed.isBlank()) return ""
-        val lower = trimmed.lowercase()
-        return when {
-            lower.startsWith("https://") -> trimmed
-            lower.startsWith("http://") -> ""
-            else -> "https://$trimmed"
+        val text = raw.trim()
+        if (text.isBlank()) return ""
+        val lower = text.lowercase()
+        val candidate = when {
+            lower.startsWith("https://") -> text
+            lower.startsWith("http://") -> return ""
+            else -> "https://$text"
         }
+        val normalized = candidate.trimEnd('/')
+        return if (isHttps(normalized)) normalized else ""
     }
 
     fun isHttps(url: String): Boolean {

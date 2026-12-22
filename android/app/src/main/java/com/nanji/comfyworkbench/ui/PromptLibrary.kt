@@ -663,9 +663,13 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
 
-    LaunchedEffect(filter, categoryFilter, themeFilter) {
+    LaunchedEffect(filter, categoryFilter, themeFilter, query) {
         selectedIds = emptySet()
         bulkDeleting = false
+    }
+    LaunchedEffect(library) {
+        val known = library.map { it.id }.toSet()
+        if (selectedIds.any { it !in known }) selectedIds = selectedIds.filter { it in known }.toSet()
     }
 
     LaunchedEffect(reload) {
@@ -732,7 +736,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     fun doBulk(action: String) {
-        val targetIds = library.filter { it.id in selectedIds && canManage(it) }.map { it.id }
+        val targetIds = filtered.filter { it.id in selectedIds && canManage(it) }.map { it.id }
         if (targetIds.isEmpty() || bulkBusy) return
         bulkBusy = true
         scope.launch {
@@ -1027,21 +1031,20 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             isAdmin = isAdmin,
             onDismiss = { creating = false; editing = null },
             onSave = { text, label, kind, shared ->
+                if (target == null) {
+                    val result = api.createPrompt(text = text, label = label, kind = kind, shared = shared)
+                    if (result.saved <= 0) {
+                        val msg = if (result.duplicate || result.skipped > 0) "提示词已存在，已跳过" else "未新增提示词"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    } else if (result.skipped > 0) {
+                        Toast.makeText(context, "已存 ${result.saved} 条，跳过 ${result.skipped} 条重复", Toast.LENGTH_SHORT).show()
+                    }
+                } else {
+                    api.updatePrompt(target.id, text = text, label = label, kind = kind, shared = shared)
+                }
                 creating = false
                 editing = null
-                act {
-                    if (target == null) {
-                        val result = api.createPrompt(text = text, label = label, kind = kind, shared = shared)
-                        if (result.saved <= 0) {
-                            val msg = if (result.duplicate || result.skipped > 0) "提示词已存在，已跳过" else "未新增提示词"
-                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                        } else if (result.skipped > 0) {
-                            Toast.makeText(context, "已存 ${result.saved} 条，跳过 ${result.skipped} 条重复", Toast.LENGTH_SHORT).show()
-                        }
-                    } else {
-                        api.updatePrompt(target.id, text = text, label = label, kind = kind, shared = shared)
-                    }
-                }
+                reload += 1
             },
         )
     }
@@ -1067,7 +1070,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             message = "删除后不可恢复。",
             confirmLabel = "删除",
             danger = true,
-            onConfirm = { doBulk("delete") },
+            onConfirm = { bulkDeleting = false; doBulk("delete") },
             onDismiss = { bulkDeleting = false },
         )
     }
@@ -1361,8 +1364,10 @@ private fun PromptEditDialog(
     startKind: String,
     isAdmin: Boolean,
     onDismiss: () -> Unit,
-    onSave: (text: String, label: String, kind: String, shared: Boolean?) -> Unit,
+    onSave: suspend (text: String, label: String, kind: String, shared: Boolean?) -> Unit,
 ) {
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
     var text by remember(initial?.id) { mutableStateOf(initial?.text.orEmpty()) }
     var label by remember(initial?.id) { mutableStateOf(initial?.label.orEmpty()) }
     var kind by remember(initial?.id) {
@@ -1467,23 +1472,37 @@ private fun PromptEditDialog(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+            GlassButton(onClick = onDismiss, enabled = !saving, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
                 Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
             GlassButton(
                 onClick = {
+                    if (saving) return@GlassButton
                     val body = text.trim()
                     if (body.isBlank()) {
                         localError = "正文不能为空"
                     } else {
-                        onSave(body, label.trim(), kind, if (isAdmin) shared else null)
+                        scope.launch {
+                            saving = true
+                            localError = null
+                            try {
+                                onSave(body, label.trim(), kind, if (isAdmin) shared else null)
+                            } catch (e: kotlinx.coroutines.CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                localError = e.message ?: "保存失败"
+                            } finally {
+                                saving = false
+                            }
+                        }
                     }
                 },
+                enabled = !saving,
                 filled = true,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             ) {
                 Text(
-                    "保存",
+                    if (saving) "保存中…" else "保存",
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
                     style = MaterialTheme.typography.labelLarge,

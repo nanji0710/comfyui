@@ -201,6 +201,10 @@ def seed():
 
 def main():
     global ADMIN_PASSWORD, LOCAL_SESSION
+    # 全新沙箱初始化必须是空模板库：只有管理员发布后才出现工作流
+    with sqlite3.connect(DB) as conn:
+        fresh_templates = conn.execute("SELECT COUNT(*) FROM templates").fetchone()[0]
+    check("template: 全新初始化的服务器没有任何预置工作流", fresh_templates == 0, str(fresh_templates))
     seed()
     pw_file = os.path.join(HOME, "user", "workbench", "admin-initial-password.txt")
     try:
@@ -709,6 +713,200 @@ def main():
     ADMIN_PASSWORD = new_admin_password
     admin_h = {"Cookie": f"wb_session={admin_session}"}
 
+    # ---- 任意工作流发布：图片参数识别/空白化、能力字段、保存默认值不烘焙提示词与参考图 ----
+    custom_prompt = {
+        "1": {"class_type": "LoadImage", "inputs": {"image": "sample.png", "image_1": "slides.jpg"}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"prompt": "baked prompt"}},
+        "3": {"class_type": "KSampler", "inputs": {"steps": 8}},
+    }
+    custom_manifest = {
+        "version": 1,
+        "params": [
+            {"key": "1.image", "node": "1", "input": "image", "label": "参考图", "type": "select",
+             "default": "sample.png", "options": ["sample.png", "other.jpg"]},
+            {"key": "1.image_1", "node": "1", "input": "image_1", "label": "第二张参考图", "type": "select",
+             "default": "slides.jpg", "options": []},
+            {"key": "2.prompt", "node": "2", "input": "prompt", "label": "正向提示词", "type": "text",
+             "default": "baked prompt"},
+            {"key": "3.steps", "node": "3", "input": "steps", "label": "步数", "type": "number",
+             "default": 8, "min": 1, "max": 100, "step": 1},
+        ],
+    }
+    status, bad_publish = jcall(
+        f"{EXT}/workbench/api/publish",
+        "POST",
+        {"name": "坏参数", "prompt": custom_prompt,
+         "manifest": {"params": [{"key": ["bad"], "node": "3", "input": "steps", "type": "number"}]}},
+        headers=admin_h,
+    )
+    check("template: 发布拒绝非字符串/重复 key 的坏参数清单", status == 400, f"{status} {str(bad_publish)[:120]}")
+    status, data = jcall(
+        f"{EXT}/workbench/api/publish",
+        "POST",
+        {"name": "任意图生图测试", "prompt": custom_prompt, "manifest": custom_manifest, "source": "file:custom-i2i.json"},
+        headers=admin_h,
+    )
+    custom_tid = data.get("id") or ""
+    check(
+        "template: 管理员发布任意图生图工作流成功",
+        status == 200 and bool(custom_tid) and data.get("params") == 4,
+        f"{status} {str(data)[:160]}",
+    )
+    status, listed = jcall(f"{EXT}/workbench/api/templates", headers=admin_h)
+    listed_custom = next((item for item in listed.get("templates") or [] if item.get("id") == custom_tid), None)
+    check(
+        "template: 列表按 manifest 能力返回 has_image / has_text",
+        status == 200 and listed_custom is not None
+        and listed_custom.get("has_image") is True and listed_custom.get("has_text") is True,
+        f"{status} {str(listed_custom)[:180]}",
+    )
+    status, detail = jcall(f"{EXT}/workbench/api/templates/{custom_tid}", headers=admin_h)
+    custom_detail = detail.get("template") or {}
+    custom_params = {p.get("key"): p for p in (custom_detail.get("manifest") or {}).get("params") or []}
+    with sqlite3.connect(DB) as conn:
+        custom_prompt_row = json.loads(
+            conn.execute("SELECT prompt_json FROM templates WHERE id=?", (custom_tid,)).fetchone()[0]
+        )
+    check(
+        "template: 发布时把图片下拉升级为 image 并清空提示词/参考图默认值",
+        status == 200
+        and (custom_params.get("1.image") or {}).get("type") == "image"
+        and (custom_params.get("1.image") or {}).get("default") == ""
+        and (custom_params.get("1.image_1") or {}).get("type") == "image"
+        and (custom_params.get("1.image_1") or {}).get("default") == ""
+        and (custom_params.get("2.prompt") or {}).get("default") == ""
+        and (custom_prompt_row.get("1", {}).get("inputs") or {}).get("image") == ""
+        and (custom_prompt_row.get("1", {}).get("inputs") or {}).get("image_1") == ""
+        and (custom_prompt_row.get("2", {}).get("inputs") or {}).get("prompt") == "",
+        f"{status} {str(custom_params)[:280]} prompt={str(custom_prompt_row)[:160]}",
+    )
+    check(
+        "template: 发布保留数值参数的 min/max/step",
+        (custom_params.get("3.steps") or {}).get("min") == 1
+        and (custom_params.get("3.steps") or {}).get("max") == 100
+        and (custom_params.get("3.steps") or {}).get("step") == 1,
+        str(custom_params.get("3.steps")),
+    )
+    status_collect, list_collect = jcall(f"{EXT}/workbench/api/templates", headers=admin_h)
+    check(
+        "template: 新发布模板在列表可见",
+        status_collect == 200 and any(
+            item.get("id") == custom_tid for item in list_collect.get("templates") or []
+        ),
+        str(status_collect),
+    )
+    status_bad_list, bad_values = jcall(
+        f"{EXT}/workbench/api/templates/{custom_tid}/values",
+        "POST",
+        {"values": {"3.steps": []}},
+        headers=admin_h,
+    )
+    status_nan, nan_values = jcall(
+        f"{EXT}/workbench/api/templates/{custom_tid}/values",
+        "POST",
+        {"values": {"3.steps": float("nan")}},
+        headers=admin_h,
+    )
+    check(
+        "template: 保存默认值拒绝非法数值而不是 500/写入 NaN",
+        status_bad_list == 400 and status_nan == 400,
+        f"{status_bad_list} {status_nan} {str(bad_values)[:100]} {str(nan_values)[:100]}",
+    )
+    status, data = jcall(
+        f"{EXT}/workbench/api/templates/{custom_tid}/values",
+        "POST",
+        {"values": {"1.image": "hack.png", "2.prompt": "saved prompt", "3.steps": 12}},
+        headers=admin_h,
+    )
+    with sqlite3.connect(DB) as conn:
+        row = conn.execute("SELECT prompt_json, manifest_json FROM templates WHERE id=?", (custom_tid,)).fetchone()
+        saved_prompt = json.loads(row[0])
+        saved_params = {p.get("key"): p for p in json.loads(row[1]).get("params") or []}
+    check(
+        "template: 保存默认值跳过提示词和参考图，只保存其它参数",
+        status == 200 and data.get("updated") == 1
+        and (saved_prompt.get("1", {}).get("inputs") or {}).get("image") == ""
+        and (saved_prompt.get("2", {}).get("inputs") or {}).get("prompt") == ""
+        and (saved_prompt.get("3", {}).get("inputs") or {}).get("steps") == 12
+        and (saved_params.get("1.image") or {}).get("default") == ""
+        and (saved_params.get("2.prompt") or {}).get("default") == ""
+        and (saved_params.get("3.steps") or {}).get("default") == 12,
+        f"{status} {str(data)[:120]} prompt={str(saved_prompt)[:160]} params={str(saved_params)[:160]}",
+    )
+    if custom_tid:
+        with sqlite3.connect(DB) as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO runs(id,template_id,template_name,params_json,status,items_json,created_at,finished_at,owner,addr)"
+                " VALUES(?,?,?,?,?,?,?,?,?,?)",
+                ("custom-rename-run", custom_tid, "任意图生图测试", "{}", "done", "[]", time.time(), time.time(), "", ""),
+            )
+            conn.commit()
+        status, data = jcall(
+            f"{EXT}/workbench/api/templates/{custom_tid}",
+            "PATCH",
+            {"name": "任意图生图改名"},
+            headers=admin_h,
+        )
+        with sqlite3.connect(DB) as conn:
+            renamed_run = conn.execute(
+                "SELECT template_name FROM runs WHERE id='custom-rename-run'"
+            ).fetchone()
+        check(
+            "template: 重命名同步历史运行里的工作流显示名",
+            status == 200 and renamed_run is not None and renamed_run[0] == "任意图生图改名",
+            f"{status} {renamed_run}",
+        )
+        status_acc, data_acc = jcall(
+            f"{EXT}/workbench/api/accounts",
+            "POST",
+            {"username": "custom_perm_user", "password": "custom1234", "role": "user", "templates": [custom_tid]},
+            headers=admin_h,
+        )
+        custom_perm_id = (data_acc.get("account") or {}).get("id") or ""
+        jcall(f"{EXT}/workbench/api/templates/{custom_tid}", "DELETE", headers=admin_h)
+        with sqlite3.connect(DB) as conn:
+            after_delete_perm = conn.execute(
+                "SELECT templates FROM accounts WHERE id=?", (custom_perm_id,)
+            ).fetchone()
+            conn.execute("DELETE FROM runs WHERE id='custom-rename-run'")
+            conn.commit()
+        check(
+            "template: 删除模板时清理账号权限里的遗留 id",
+            status_acc == 200 and custom_perm_id and after_delete_perm is not None
+            and json.loads(after_delete_perm[0] or "[]") == [],
+            f"{status_acc} {after_delete_perm}",
+        )
+        if custom_perm_id:
+            jcall(f"{EXT}/workbench/api/accounts/{custom_perm_id}", "DELETE", headers=admin_h)
+
+    # 备份恢复同样校验模板参数，坏 manifest 跳过而不是导入零参数模板
+    status, data = jcall(
+        f"{EXT}/workbench/api/backup",
+        "POST",
+        {
+            "version": 4,
+            "templates": [{
+                "id": "bad-restore-tpl",
+                "name": "坏恢复模板",
+                "prompt": {"1": {"class_type": "LoadImage", "inputs": {"image": "x.png"}}},
+                "manifest": {"version": 1, "params": []},
+            }],
+            "prompts": [],
+            "favorites": [],
+            "packs": [],
+        },
+        headers=admin_h,
+    )
+    with sqlite3.connect(DB) as conn:
+        bad_restore_row = conn.execute(
+            "SELECT id FROM templates WHERE id='bad-restore-tpl'"
+        ).fetchone()
+    check(
+        "backup: 恢复拒绝无参数/坏 manifest 的模板",
+        status == 200 and data.get("skipped", 0) >= 1 and bad_restore_row is None,
+        f"{status} skipped={data.get('skipped')} row={bad_restore_row}",
+    )
+
     status, data = jcall(
         f"{EXT}/workbench/api/accounts",
         "POST",
@@ -768,8 +966,32 @@ def main():
         owner = conn.execute("SELECT owner FROM runs WHERE id=?", (alice_run,)).fetchone()[0]
     check("account: 出图归属 acct:id", owner == f"acct:{alice_id}", str(owner))
 
+    # 普通账号允许固定随机种子（只锁非种子参数），固定值必须按用户提交的原样下发
+    before_guest_seed = len(jcall(f"{BASE}/__submitted")[1].get("prompts") or [])
+    status, data = jcall(
+        f"{EXT}/workbench/api/generate",
+        "POST",
+        {"template_id": "tpl1", "params": {"3.seed": 424242, "3.steps": 8}, "batch": 1, "random_seeds": []},
+        headers=alice_h,
+    )
+    guest_seed_run = data.get("run_id") or ""
+    for _ in range(40):
+        _, guest_seed_detail = jcall(f"{EXT}/workbench/api/runs/{guest_seed_run}", headers=alice_h)
+        if (guest_seed_detail.get("run") or {}).get("status") in ("done", "error", "partial", "cancelled"):
+            break
+        time.sleep(0.25)
+    guest_seed_prompts = (jcall(f"{BASE}/__submitted")[1].get("prompts") or [])[before_guest_seed:]
+    guest_seed = (guest_seed_prompts[0].get("3") or {}).get("inputs", {}).get("seed") if guest_seed_prompts else None
+    check(
+        "account: 普通账号固定种子按提交值生效且非种子参数仍锁定",
+        status == 200 and guest_seed == 424242
+        and len(guest_seed_prompts) == 1
+        and (guest_seed_prompts[0].get("3") or {}).get("inputs", {}).get("steps") == 8,
+        f"{status} seed={guest_seed} prompts={str(guest_seed_prompts)[:160]}",
+    )
+
     status, data = jcall(f"{EXT}/workbench/api/gallery?limit=20", headers=admin_h)
-    check("account: 管理员能看到所有图", any(row.get("id") == alice_run for row in data.get("runs") or []))
+    check("account: 管理员能看到所有图", any(row.get("id") in (alice_run, guest_seed_run) for row in data.get("runs") or []))
 
     status, data = jcall(
         f"{EXT}/workbench/api/accounts",
@@ -780,7 +1002,7 @@ def main():
     status, raw, headers = call_full(f"{EXT}/workbench/api/login", "POST", {"username": "bob", "password": "bob1234"})
     bob_h = {"Cookie": f"wb_session={session_of(headers)}"}
     status, data = jcall(f"{EXT}/workbench/api/gallery?limit=20", headers=bob_h)
-    check("account: 别的账户看不到 alice 的图", all(row.get("id") != alice_run for row in data.get("runs") or []))
+    check("account: 别的账户看不到 alice 的图", all(row.get("id") not in (alice_run, guest_seed_run) for row in data.get("runs") or []))
     status, data = jcall(f"{EXT}/workbench/api/runs/{alice_run}", headers=bob_h)
     check("account: 越权读别人的 run 403", status == 403, str(status))
 

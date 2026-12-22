@@ -86,11 +86,7 @@ import kotlinx.coroutines.launch
 internal data class GalleryItem(val image: ImageRef, val run: GalleryRun)
 private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
-private fun shortTemplateLabel(name: String): String = when {
-    name.isBlank() -> "未命名"
-    name.contains("upscale", true) || name.contains("放大") -> "2K / 4K"
-    else -> name
-}
+private fun shortTemplateLabel(name: String): String = name.ifBlank { "未命名" }
 
 /** 方案 B 的作品页：筛选胶囊 + 3 列按日分组 + 多选底部操作栏 + 深色全屏看图器。 */
 @Composable
@@ -221,26 +217,42 @@ internal fun GalleryScreen(
     }
 
     fun applyDelete(images: List<ImageRef>) {
-        if (images.isEmpty()) return
+        if (images.isEmpty() || batchBusy) return
+        confirmDelete = null
+        val keys = images.map { favKey(it) }.toSet()
         scope.launch {
             val epoch = WorkbenchStore.epoch
             try {
                 val removed = api.deleteImages(images)
                 if (epoch != WorkbenchStore.epoch) return@launch
-                val keys = images.map { favKey(it) }.toSet()
-                val next = runs.orEmpty()
-                    .map { run -> run.copy(images = run.images.filter { favKey(it) !in keys }) }
-                    .filter { it.images.isNotEmpty() }
-                runs = next
-                favorites = favorites - keys
-                WorkbenchStore.saveGallery(next, favorites)
+                val allRemoved = removed >= images.size
+                if (allRemoved) {
+                    val next = runs.orEmpty()
+                        .map { run -> run.copy(images = run.images.filter { favKey(it) !in keys }) }
+                        .filter { it.images.isNotEmpty() }
+                    runs = next
+                    favorites = favorites - keys
+                    WorkbenchStore.saveGallery(next, favorites)
+                    viewer?.let { if (favKey(it.image) in keys) viewer = null }
+                } else {
+                    // 服务端可能跳过无法删除的文件：重新拉取权威作品与收藏，避免隐藏仍在的图
+                    val freshRuns = runCatching { api.gallery(GALLERY_FETCH_LIMIT) }.getOrNull()
+                    val freshFavs = runCatching { api.favorites() }.getOrNull()
+                    if (epoch != WorkbenchStore.epoch) return@launch
+                    if (freshRuns != null) {
+                        runs = freshRuns
+                        WorkbenchStore.saveGallery(freshRuns, freshFavs ?: favorites)
+                    }
+                    if (freshFavs != null) favorites = freshFavs
+                }
                 Toast.makeText(context, "已删除 $removed 张", Toast.LENGTH_SHORT).show()
                 selected = emptySet()
                 selecting = false
-                confirmDelete = null
-                viewer?.let { if (favKey(it.image) in keys) viewer = null }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Toast.makeText(context, "删除失败：${e.message}", Toast.LENGTH_LONG).show()
+                confirmDelete = null
             }
         }
     }
@@ -951,14 +963,16 @@ internal fun GalleryViewer(
                     }
                 }
                 Spacer(Modifier.height(9.dp))
+                val templateStillPublished = run.templateId.isNotBlank() &&
+                    (WorkbenchStore.templates?.any { it.id == run.templateId } != false)
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(min = 46.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(GlassColors.Surface)
-                        .clickable(enabled = !busy && run.templateId.isNotBlank()) {
-                            if (!busy && run.templateId.isNotBlank()) {
+                        .clickable(enabled = !busy && templateStillPublished) {
+                            if (!busy && templateStillPublished) {
                                 busy = true
                                 scope.launch {
                                     try {
@@ -989,7 +1003,11 @@ internal fun GalleryViewer(
                     GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = GlassColors.Ink)
                     Spacer(Modifier.width(7.dp))
                     Text(
-                        if (busy) "提交中…" else "按这张的参数再来一张",
+                        when {
+                            busy -> "提交中…"
+                            !templateStillPublished -> "工作流已下线"
+                            else -> "按这张的参数再来一张"
+                        },
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         fontWeight = FontWeight.Bold,
                         color = GlassColors.Ink,

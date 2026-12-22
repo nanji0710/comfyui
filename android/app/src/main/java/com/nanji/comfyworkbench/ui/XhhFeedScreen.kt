@@ -110,7 +110,7 @@ internal fun XhhFeedScreen(
             } catch (e: Exception) {
                 if (generation != requestGeneration) return@launch
                 val apiError = e as? ApiException
-                if (apiError?.code == 401 || apiError?.errorCode == "need_login") {
+                if (apiError?.errorCode == "need_login" || apiError?.errorCode == "captcha") {
                     posts = emptyList()
                     cursor = ""
                     hasMore = true

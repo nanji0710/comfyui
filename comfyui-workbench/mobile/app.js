@@ -1794,7 +1794,9 @@ const LOCK_TAG = '<span class="lock-tag">🔒</span>';
 
 function fieldMarkup(param, index) {
   const id = `param-${index}`;
-  const value = state.values[param.key] ?? param.default ?? "";
+  const value = param.type === "image"
+    ? (state.values[param.key] ?? "")
+    : (state.values[param.key] ?? param.default ?? "");
   const label = escapeHtml(param.label || param.input || param.key);
   const locked = !canEditParam(param);
   const tag = locked ? LOCK_TAG : "";
@@ -1966,6 +1968,21 @@ function applyPresetValues(values) {
       return;
     }
     if (!values || !(param.key in values)) return;
+    if (param.type === "image") {
+      // 文件输入框不能由脚本赋值：直接把已上传文件名写回状态并刷新提示与缩略图
+      const selected = values[param.key];
+      if (typeof selected === "string" && selected.trim()) {
+        state.values[param.key] = selected;
+        const hint = document.getElementById(`param-${index}-hint`);
+        if (hint) hint.textContent = "已上传";
+        const thumb = document.getElementById(`param-${index}-thumb`);
+        if (thumb) {
+          thumb.src = `${imageUrl({ filename: selected, type: "input" }, 160)}&t=${Date.now()}`;
+          thumb.style.display = "";
+        }
+      }
+      return;
+    }
     if (param.type === "bool") input.checked = Boolean(values[param.key]);
     else input.value = values[param.key];
     const range = document.getElementById(`param-${index}-range`);
