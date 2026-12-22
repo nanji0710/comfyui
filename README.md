@@ -69,7 +69,19 @@ ComfyUI Workbench 是一个给 ComfyUI 用的手机远程创作工具：
 
 直接用手机浏览器打开 `https://<电脑局域网IP>:8189/workbench`，或从公网/Tailscale 地址打开；支持添加到主屏幕（PWA）。
 
-### 5. 可选能力配置（按需）
+### 5. 配置 Tailscale（外出访问）
+
+Tailscale 用来让手机在**不在家 / 不同 Wi-Fi** 时也能连回电脑上的工作台：
+
+1. **电脑端**：安装 [Tailscale](https://tailscale.com/download) 客户端（Windows 默认安装路径为 `C:\Program Files\Tailscale`，或确保 `tailscale` 命令在 PATH 中），登录你的 Tailscale 账号并保持在线。
+2. **手机端**：安装 Tailscale App，登录**同一个 Tailscale 账号**并打开连接开关（App 内「我的 → Tailscale」也可以直接拉起 Tailscale）。
+3. **获取地址**：打开电脑管理页「连接与公网」，页面会显示 Tailscale 地址（形如 `https://100.x.y.z:8189/workbench`）。手机 App 登录时把这个地址填到「服务器地址」；同一 Wi-Fi 下的局域网地址会自动探测，外出时自动走 Tailscale，无需手动切换。
+4. **防火墙**：Windows 防火墙需允许工作台的 HTTPS 端口 `8189`（局域网和 Tailscale 接口）。自签证书会自动包含当前局域网 IP 和 Tailscale IP；如果使用自定义地址/域名，可在 `config.json` 的 `tls_hosts` 里追加。
+5. **可选公网兜底（Tailscale Funnel）**：在 Tailscale 管理后台为该节点开启 Funnel（需要开启 MagicDNS，只需一次），然后在管理页「连接与公网 → 公网试用」选择「Tailscale Funnel」并开启，得到固定地址 `https://<节点名>.<tailnet>.ts.net/workbench`。把这个地址填到手机 App 连接页的「备用地址」，只有局域网和 Tailscale 都不可达时才会使用。
+
+> 不安装 Tailscale 也能使用：同一 Wi-Fi 下走局域网 HTTPS，或者用管理页里的临时公网隧道兜底。
+
+### 6. 可选能力配置（按需）
 
 - **图片反推（WD14）**：ComfyUI 需安装 `ComfyUI-WD14-Tagger` 节点，并按该节点说明放置 WD14 识别模型文件。
 - **提示词扩写 / 标题 / 自动主题分类（Ollama）**：需要本机 Ollama 和一个本地对话模型；模型名通过环境变量 `COMFYUI_OLLAMA_MODEL` 或 `config.json` 的 `ollama_model` 配置，服务地址和安装目录可用 `COMFYUI_OLLAMA_URL`、`COMFYUI_OLLAMA_DIR` 指定。插件会自动尝试拉起 ComfyUI 同级的 `ollama/ollama.exe`；提交图片生成前会卸载模型释放显存。
