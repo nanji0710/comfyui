@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.8",
-  "versionCode": 114,
+  "versionName": "1.1.9",
+  "versionCode": 115,
   "updateDate": "2026-12-22",
-  "updateLog": "v1.1.8 更新\n- 推荐工作流卡片压缩，工作流改两列等高卡片，最后单张铺满整行\n- 提示词库、提示词反推、小黑盒提示词保留独立按钮并排成一行\n- 切回创作页复用服务端已确认列表并静默刷新，修复刷新失败提示与请求竞态\n- 修复列表底部被悬浮导航遮挡、大字体卡片裁切和提示词计数缓存刷新",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.8/ComfyWorkbench-1.1.8.apk",
-  "apkSha256": "b93f9d50cbeb62ec87341edd74c09f2f251e4b362502422db267fc2353e396ad"
+  "updateLog": "v1.1.9 更新\n- 输入框滚动到顶/底不再带动外层页面\\n- 抽卡等外部回填后光标回到开头\\n- Coil 忽略图片接口 no-store 写入磁盘缓存",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.9/ComfyWorkbench-1.1.9.apk",
+  "apkSha256": "57f6c964c5fabd99f949dc176342dba346f41455a30b88a88b16625ed29535d4"
 }
