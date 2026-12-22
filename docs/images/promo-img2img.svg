@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="470" viewBox="0 0 1200 470" role="img" aria-label="任意图生图工作流参考图宣传图">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0A1020"/>
+      <stop offset="0.5" stop-color="#101C36"/>
+      <stop offset="1" stop-color="#1B153A"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.13"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="btn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3F7BFF"/>
+      <stop offset="1" stop-color="#7B62FF"/>
+    </linearGradient>
+    <radialGradient id="g1" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#4FB2FF" stop-opacity="0.42"/>
+      <stop offset="1" stop-color="#4FB2FF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="g2" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#9A6BFF" stop-opacity="0.4"/>
+      <stop offset="1" stop-color="#9A6BFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="20" flood-color="#000000" flood-opacity="0.42"/>
+    </filter>
+    <style>
+      .zh { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif; }
+      .en { font-family: "Segoe UI", "SF Pro Display", Arial, sans-serif; }
+    </style>
+  </defs>
+  <rect width="1200" height="470" fill="url(#bg)"/>
+  <circle cx="160" cy="90" r="260" fill="url(#g1)"/>
+  <circle cx="1020" cy="400" r="260" fill="url(#g2)"/>
+
+  <g transform="translate(60 50)">
+    <rect x="0" y="0" width="196" height="32" rx="16" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+    <text x="98" y="21" text-anchor="middle" class="zh" font-size="12" fill="#DCE5FF">任意图生图工作流</text>
+    <text x="0" y="92" class="zh" font-size="40" font-weight="800" fill="#FFFFFF">每个图生图工作流</text>
+    <text x="0" y="142" class="zh" font-size="40" font-weight="800" fill="url(#btn)">都有「从作品选择」</text>
+    <text x="0" y="184" class="zh" font-size="14.5" fill="#A8B3D4">发布时自动识别图片参数，不绑定具体工作流名称；</text>
+    <text x="0" y="208" class="zh" font-size="14.5" fill="#A8B3D4">换了新的图生图工作流，参考图区照样出现双入口。</text>
+
+    <g transform="translate(0 248)">
+      <rect x="0" y="0" width="132" height="36" rx="18" fill="#FFFFFF" fill-opacity="0.09"/>
+      <text x="66" y="23" text-anchor="middle" class="zh" font-size="11.5" fill="#DCE5FF">相册上传</text>
+      <rect x="142" y="0" width="132" height="36" rx="18" fill="url(#btn)"/>
+      <text x="208" y="23" text-anchor="middle" class="zh" font-size="11.5" font-weight="700" fill="#FFFFFF">从作品选择</text>
+      <rect x="284" y="0" width="132" height="36" rx="18" fill="#FFFFFF" fill-opacity="0.09"/>
+      <text x="350" y="23" text-anchor="middle" class="zh" font-size="11.5" fill="#DCE5FF">多图独立标签</text>
+    </g>
+  </g>
+
+  <!-- flow: workflow -> reference image card -> picker -->
+  <g transform="translate(470 92)" filter="url(#shadow)">
+    <rect x="0" y="0" width="180" height="102" rx="20" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.18"/>
+    <text x="18" y="30" class="zh" font-size="11" fill="#9EB3E0">已发布工作流</text>
+    <text x="18" y="54" class="zh" font-size="15" font-weight="800" fill="#FFFFFF">任意图片输入</text>
+    <text x="18" y="76" class="zh" font-size="10.5" fill="#A8B3D4">LoadImage / 自定义控件</text>
+    <path d="M188 51 H224" stroke="#8EB0FF" stroke-width="2" stroke-dasharray="5 6" stroke-linecap="round"/>
+    <path d="M215 44 L224 51 L215 58" fill="none" stroke="#8EB0FF" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <g transform="translate(706 74)" filter="url(#shadow)">
+    <rect x="0" y="0" width="210" height="138" rx="22" fill="url(#glass)" stroke="#FFFFFF" stroke-opacity="0.2"/>
+    <rect x="16" y="16" width="14" height="14" rx="5" fill="#7F9DFF"/>
+    <text x="38" y="28" class="zh" font-size="11.5" fill="#E5ECFF">参考图</text>
+    <rect x="150" y="16" width="42" height="18" rx="9" fill="#394980"/>
+    <text x="171" y="29" text-anchor="middle" class="zh" font-size="8.5" fill="#DCE5FF">可选</text>
+    <rect x="16" y="48" width="82" height="60" rx="12" fill="#FFFFFF" fill-opacity="0.07" stroke="#9AB6FF" stroke-opacity="0.25" stroke-dasharray="4 4"/>
+    <text x="57" y="76" text-anchor="middle" class="zh" font-size="10" fill="#DCE5FF">相册上传</text>
+    <text x="57" y="92" text-anchor="middle" class="zh" font-size="8.5" fill="#90A2D0">本地图片</text>
+    <rect x="110" y="48" width="82" height="60" rx="12" fill="#FFFFFF" fill-opacity="0.07" stroke="#9AB6FF" stroke-opacity="0.25" stroke-dasharray="4 4"/>
+    <text x="151" y="76" text-anchor="middle" class="zh" font-size="10" fill="#FFFFFF">从作品选择</text>
+    <text x="151" y="92" text-anchor="middle" class="zh" font-size="8.5" fill="#90A2D0">已生成作品</text>
+  </g>
+
+  <g transform="translate(944 120)" filter="url(#shadow)">
+    <rect x="0" y="0" width="206" height="270" rx="24" fill="#111832" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <text x="18" y="34" class="zh" font-size="13" font-weight="800" fill="#FFFFFF">从作品选择</text>
+    <text x="18" y="54" class="zh" font-size="9.5" fill="#8FA2D0">120 张</text>
+    <g transform="translate(16 68)">
+      <rect x="0" y="0" width="82" height="76" rx="12" fill="#283865"/>
+      <circle cx="45" cy="30" r="12" fill="#8CA8FF" fill-opacity="0.65"/>
+      <path d="M20 66 L38 42 L54 60 L64 50 L82 76 Z" fill="#6A86E8" fill-opacity="0.65"/>
+      <rect x="92" y="0" width="82" height="76" rx="12" fill="#41325F"/>
+      <circle cx="132" cy="28" r="11" fill="#C39BFF" fill-opacity="0.65"/>
+      <path d="M104 66 L122 44 L139 60 L148 52 L164 76 Z" fill="#9B7BE8" fill-opacity="0.65"/>
+      <rect x="0" y="88" width="82" height="76" rx="12" fill="#1F4C5A"/>
+      <circle cx="40" cy="118" r="11" fill="#75E0D0" fill-opacity="0.55"/>
+      <path d="M16 164 L36 132 L54 152 L66 142 L82 164 Z" fill="#4FB7B2" fill-opacity="0.6"/>
+      <rect x="92" y="88" width="82" height="76" rx="12" fill="#53324B"/>
+      <circle cx="132" cy="116" r="11" fill="#FFA9C9" fill-opacity="0.55"/>
+      <path d="M106 164 L124 136 L141 154 L150 146 L166 164 Z" fill="#D47BA5" fill-opacity="0.6"/>
+    </g>
+    <rect x="18" y="232" width="170" height="24" rx="10" fill="#FFFFFF" fill-opacity="0.08"/>
+    <text x="103" y="248" text-anchor="middle" class="zh" font-size="9.5" fill="#C7D8FF">选中后自动上传为参考图</text>
+  </g>
+</svg>

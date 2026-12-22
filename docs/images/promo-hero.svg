@@ -1,0 +1,126 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="520" viewBox="0 0 1200 520" role="img" aria-label="ComfyUI Workbench 宣传主图">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#090D1C"/>
+      <stop offset="0.55" stop-color="#111837"/>
+      <stop offset="1" stop-color="#1B1240"/>
+    </linearGradient>
+    <linearGradient id="title" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="0.6" stop-color="#BFE3FF"/>
+      <stop offset="1" stop-color="#C7B8FF"/>
+    </linearGradient>
+    <linearGradient id="card" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.05"/>
+    </linearGradient>
+    <linearGradient id="btn" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#3D7BFF"/>
+      <stop offset="1" stop-color="#7B5CFF"/>
+    </linearGradient>
+    <radialGradient id="glow1" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#4A8CFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#4A8CFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glow2" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#9A6BFF" stop-opacity="0.5"/>
+      <stop offset="1" stop-color="#9A6BFF" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <style>
+      .zh { font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif; }
+      .en { font-family: "Segoe UI", "SF Pro Display", Arial, sans-serif; }
+      .mut { fill: #A8B3D4; }
+      .soft { fill: #DCE5FF; }
+    </style>
+  </defs>
+  <rect width="1200" height="520" fill="url(#bg)"/>
+  <circle cx="980" cy="110" r="260" fill="url(#glow1)"/>
+  <circle cx="780" cy="430" r="230" fill="url(#glow2)"/>
+  <g opacity="0.18" stroke="#7AA7FF" stroke-width="1">
+    <path d="M0 90 H1200 M0 180 H1200 M0 270 H1200 M0 360 H1200 M0 450 H1200"/>
+    <path d="M100 0 V520 M300 0 V520 M500 0 V520 M700 0 V520 M900 0 V520 M1100 0 V520"/>
+  </g>
+
+  <g transform="translate(64 68)">
+    <rect x="0" y="0" width="238" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.16"/>
+    <circle cx="20" cy="17" r="5" fill="#6FE3A1"/>
+    <text x="34" y="22" class="zh" font-size="13" fill="#DCE5FF">ComfyUI 插件 + Android App</text>
+
+    <text x="0" y="112" class="en" font-size="58" font-weight="800" fill="url(#title)">ComfyUI Workbench</text>
+    <text x="2" y="160" class="zh" font-size="25" font-weight="700" fill="#FFFFFF">把电脑上的 ComfyUI 工作流</text>
+    <text x="2" y="197" class="zh" font-size="25" font-weight="700" fill="#C7D8FF">变成手机里的简易创作台</text>
+    <text x="2" y="236" class="zh" font-size="14.5" fill="#A8B3D4">不用碰节点图：选工作流、填提示词、点生成，手机上直接看图、保存、继续出图。</text>
+
+    <g transform="translate(2 272)">
+      <rect x="0" y="0" width="112" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+      <text x="56" y="22" text-anchor="middle" class="zh" font-size="13" fill="#DCE5FF">工作流发布</text>
+      <rect x="122" y="0" width="112" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+      <text x="178" y="22" text-anchor="middle" class="zh" font-size="13" fill="#DCE5FF">主题抽卡</text>
+      <rect x="244" y="0" width="112" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+      <text x="300" y="22" text-anchor="middle" class="zh" font-size="13" fill="#DCE5FF">参考图生图</text>
+      <rect x="366" y="0" width="112" height="34" rx="17" fill="#FFFFFF" fill-opacity="0.09" stroke="#FFFFFF" stroke-opacity="0.14"/>
+      <text x="422" y="22" text-anchor="middle" class="zh" font-size="13" fill="#DCE5FF">多端同步</text>
+    </g>
+  </g>
+
+  <!-- workflow nodes behind phone -->
+  <g transform="translate(690 54)" opacity="0.85">
+    <g stroke="#7EA6FF" stroke-width="2" fill="none" opacity="0.55">
+      <path d="M45 70 C 120 70, 130 24, 198 24"/>
+      <path d="M45 70 C 120 70, 130 118, 198 118"/>
+      <path d="M274 24 C 350 24, 360 74, 430 74"/>
+      <path d="M274 118 C 350 118, 360 74, 430 74"/>
+    </g>
+    <g filter="url(#shadow)">
+      <rect x="0" y="42" width="68" height="56" rx="14" fill="#151D3D" stroke="#6C8FF0" stroke-opacity="0.5"/>
+      <text x="34" y="70" text-anchor="middle" class="en" font-size="10" fill="#BFD4FF">MODEL</text>
+      <text x="34" y="84" text-anchor="middle" class="en" font-size="8" fill="#7E97D8">LOAD</text>
+      <rect x="198" y="0" width="76" height="48" rx="14" fill="#171F42" stroke="#7C8FF2" stroke-opacity="0.5"/>
+      <text x="236" y="28" text-anchor="middle" class="zh" font-size="11" fill="#DCE5FF">提示词</text>
+      <rect x="198" y="94" width="76" height="48" rx="14" fill="#171F42" stroke="#8A7CF2" stroke-opacity="0.5"/>
+      <text x="236" y="122" text-anchor="middle" class="zh" font-size="11" fill="#E5DCFF">参考图</text>
+      <rect x="358" y="48" width="64" height="52" rx="14" fill="#1A2148" stroke="#61C8FF" stroke-opacity="0.5"/>
+      <text x="390" y="78" text-anchor="middle" class="en" font-size="10" fill="#BFE8FF">KS</text>
+    </g>
+  </g>
+
+  <!-- phone -->
+  <g transform="translate(840 38)" filter="url(#shadow)">
+    <rect x="0" y="0" width="286" height="444" rx="36" fill="#0B1022" stroke="#8FA8FF" stroke-opacity="0.35" stroke-width="1.5"/>
+    <rect x="10" y="10" width="266" height="424" rx="28" fill="#10162F"/>
+    <rect x="106" y="20" width="74" height="18" rx="9" fill="#050712"/>
+    <text x="26" y="66" class="zh" font-size="21" font-weight="800" fill="#FFFFFF">创作</text>
+    <text x="26" y="86" class="zh" font-size="11" fill="#92A2CC">已连接 · 一键开始创作</text>
+    <circle cx="250" cy="64" r="17" fill="#232D57" stroke="#7FA4FF" stroke-opacity="0.45"/>
+
+    <rect x="22" y="104" width="242" height="94" rx="20" fill="url(#btn)"/>
+    <text x="38" y="134" class="zh" font-size="10" fill="#DCE9FF">推荐 · 文生图</text>
+    <text x="38" y="158" class="zh" font-size="18" font-weight="800" fill="#FFFFFF">把一句话</text>
+    <text x="38" y="181" class="zh" font-size="18" font-weight="800" fill="#FFFFFF">变成一幅画</text>
+    <circle cx="222" cy="154" r="22" fill="#FFFFFF" fill-opacity="0.18"/>
+    <path d="M214 154 H230 M223 147 L230 154 L223 161" stroke="#FFFFFF" stroke-width="2.4" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <g transform="translate(22 214)">
+      <rect x="0" y="0" width="116" height="78" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <text x="12" y="24" class="zh" font-size="11" font-weight="700" fill="#FFFFFF">参考图编辑</text>
+      <text x="12" y="42" class="zh" font-size="9" fill="#A8B3D4">上传参考图</text>
+      <text x="12" y="58" class="zh" font-size="9" fill="#A8B3D4">按描述修改</text>
+      <rect x="126" y="0" width="116" height="78" rx="16" fill="url(#card)" stroke="#FFFFFF" stroke-opacity="0.12"/>
+      <text x="138" y="24" class="zh" font-size="11" font-weight="700" fill="#FFFFFF">图片处理</text>
+      <text x="138" y="42" class="zh" font-size="9" fill="#A8B3D4">上传图片</text>
+      <text x="138" y="58" class="zh" font-size="9" fill="#A8B3D4">按模板处理</text>
+    </g>
+
+    <rect x="22" y="306" width="242" height="52" rx="16" fill="#171F3E" stroke="#FFFFFF" stroke-opacity="0.09"/>
+    <text x="36" y="327" class="zh" font-size="10" fill="#90A2D0">提示词库</text>
+    <text x="36" y="345" class="zh" font-size="11" font-weight="600" fill="#E5ECFF">九大分类 · 主题抽卡</text>
+    <rect x="204" y="317" width="48" height="30" rx="12" fill="#2B376C"/>
+    <text x="228" y="337" text-anchor="middle" class="zh" font-size="9" fill="#C7D8FF">抽卡</text>
+
+    <rect x="22" y="372" width="242" height="44" rx="15" fill="url(#btn)"/>
+    <text x="143" y="399" text-anchor="middle" class="zh" font-size="14" font-weight="800" fill="#FFFFFF">开始生成</text>
+  </g>
+</svg>

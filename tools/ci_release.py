@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""自动发版脚本：递增版本号、写 version.json、更新 README 版本日志。
+"""自动发版脚本：递增版本号、写 version.json（更新日志写入 version.json，不再修改 README）。
 
 由 .github/workflows/release.yml 在 push 到 main 时调用。只使用 Python 标准库。
 输出（写入 $GITHUB_OUTPUT）：version / code / tag / apk_name / reuse。
@@ -24,7 +24,6 @@ from datetime import datetime, timedelta, timezone
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GRADLE = os.path.join(ROOT, "android", "app", "build.gradle.kts")
 VERSION_JSON = os.path.join(ROOT, "version.json")
-README = os.path.join(ROOT, "README.md")
 REPO_URL = "https://github.com/nanji0710/comfyui"
 
 
@@ -153,30 +152,6 @@ def collect_changelog(base_tag):
     return bullets
 
 
-def update_readme(text, version, date, bullets):
-    lines = text.splitlines(keepends=True)
-    head_index = None
-    for i, line in enumerate(lines):
-        if line.strip() == "## 版本日志":
-            head_index = i
-            break
-    if head_index is None:
-        raise SystemExit("README.md 找不到「## 版本日志」标题")
-    insert_at = None
-    for i in range(head_index + 1, len(lines)):
-        if lines[i].startswith("### "):
-            insert_at = i
-            break
-    if insert_at is None:
-        insert_at = head_index + 1
-    body = f"### {version}（{date}）\n\n" + "".join(f"- {b}\n" for b in bullets) + "\n"
-    # 保持标题前有且只有一个空行
-    if insert_at > 0 and lines[insert_at - 1].strip() != "":
-        body = "\n" + body
-    lines.insert(insert_at, body)
-    return "".join(lines)
-
-
 def write_outputs(values):
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
@@ -261,7 +236,6 @@ def main():
     })
     write_text(VERSION_JSON, json.dumps(version_obj, ensure_ascii=False, indent=2) + "\n")
     write_text(GRADLE, update_gradle(gradle_text, version, code))
-    write_text(README, update_readme(read_text(README), version, date, bullets))
 
     print(f"准备发布版本: {version} / versionCode {code} / tag {tag}")
     print("更新日志:")
