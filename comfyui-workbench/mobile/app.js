@@ -26,6 +26,41 @@ const cmpB = document.getElementById("cmp-b");
 const cmpSlider = document.getElementById("cmp-slider");
 const viewerReuse = document.getElementById("viewer-reuse");
 
+/* 外观：默认深色；可切换 深色 / 浅色 / 跟随系统（写入 localStorage） */
+const THEME_KEY = "wb-mobile-theme";
+const THEME_CYCLE = ["dark", "light", "system"];
+function themePreference() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return THEME_CYCLE.includes(saved) ? saved : "dark";
+  } catch {
+    return "dark";
+  }
+}
+function themeLabel(pref) {
+  return pref === "light" ? "浅色" : pref === "system" ? "跟随系统" : "深色";
+}
+function applyThemePreference(pref) {
+  const resolved =
+    pref === "light" || pref === "dark"
+      ? pref
+      : window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches
+        ? "dark"
+        : "light";
+  document.documentElement.dataset.theme = resolved;
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", resolved === "dark" ? "#0F0F12" : "#F2F2F7");
+}
+applyThemePreference(themePreference());
+if (window.matchMedia) {
+  const themeMq = window.matchMedia("(prefers-color-scheme: dark)");
+  const onThemeSystemChange = () => {
+    if (themePreference() === "system") applyThemePreference("system");
+  };
+  if (themeMq.addEventListener) themeMq.addEventListener("change", onThemeSystemChange);
+  else if (themeMq.addListener) themeMq.addListener(onThemeSystemChange);
+}
+
 const state = {
   templates: [],
   template: null,
@@ -1766,6 +1801,15 @@ async function showSettings() {
     <div class="card">
       <div class="card-row">
         <div class="grow">
+          <div class="name">外观</div>
+          <div class="meta">当前：${themeLabel(themePreference())}（点击切换 深色 / 浅色 / 跟随系统）</div>
+        </div>
+        <button class="mini-btn" data-theme-cycle>切换</button>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-row">
+        <div class="grow">
           <div class="name">管理</div>
           <div class="meta">${admin ? "发布模板、管账号、看运行状态" : "只有管理员能打开"}</div>
         </div>
@@ -2704,6 +2748,20 @@ view.addEventListener("click", async (event) => {
       if (generation !== viewGeneration) return;
       toast(`取消失败：${error.message}`, true);
     }
+    return;
+  }
+
+  const themeButton = event.target.closest("[data-theme-cycle]");
+  if (themeButton) {
+    const next = THEME_CYCLE[(THEME_CYCLE.indexOf(themePreference()) + 1) % THEME_CYCLE.length];
+    try {
+      localStorage.setItem(THEME_KEY, next);
+    } catch {
+      /* 无痕模式禁用存储时只在本次生效 */
+    }
+    applyThemePreference(next);
+    const meta = themeButton.closest(".card")?.querySelector(".meta");
+    if (meta) meta.textContent = `当前：${themeLabel(next)}（点击切换 深色 / 浅色 / 跟随系统）`;
     return;
   }
 

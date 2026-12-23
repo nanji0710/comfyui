@@ -1,0 +1,594 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>工作台管理</title>
+  <link rel="stylesheet" href="/workbench/static/tokens.css?v=12" />
+  <link rel="stylesheet" href="/workbench/static/admin/admin.css?v=12" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="side" id="side" aria-label="侧栏">
+      <div class="brand-row">
+        <a class="brand" href="#overview" data-panel-link="overview" aria-label="工作台管理首页">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </span>
+          <span class="brand-text"><b>工作台</b><small>管理控制台</small></span>
+        </a>
+        <button class="icon-btn side-toggle" id="side-toggle" type="button" aria-label="折叠或展开侧栏" title="折叠或展开侧栏">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M9 4v16"/><path d="m15 9-3 3 3 3"/></svg>
+        </button>
+      </div>
+
+      <div class="nav-label">工作区</div>
+      <nav class="side-nav" aria-label="管理导航">
+        <a class="nav-item is-active" href="#overview" data-panel-link="overview" aria-label="概览">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></svg>
+          <span>概览</span>
+        </a>
+        <a class="nav-item" href="#templates" data-panel-link="templates" aria-label="模板">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></svg>
+          <span>模板</span><span class="nav-count" id="nav-tpl-count" hidden></span>
+        </a>
+        <a class="nav-item" href="#prompts" data-panel-link="prompts" aria-label="提示词库">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 0 2 2h13v-4"/><path d="M9 7h6M9 11h4"/></svg>
+          <span>提示词库</span><span class="nav-count" id="nav-prompt-count" hidden></span>
+        </a>
+        <a class="nav-item" href="#accounts" data-panel-link="accounts" aria-label="账号">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6a4.2 4.2 0 0 1 4.5 4.4"/></svg>
+          <span>账号</span><span class="nav-count" id="nav-acc-count" hidden></span>
+        </a>
+      </nav>
+
+      <div class="nav-label">连接与系统</div>
+      <nav class="side-nav" aria-label="连接与系统">
+        <a class="nav-item" href="#connection" data-panel-link="connection" aria-label="连接与公网">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg>
+          <span>连接与公网</span>
+        </a>
+        <a class="nav-item" href="#system" data-panel-link="system" aria-label="系统">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></svg>
+          <span>系统</span>
+        </a>
+      </nav>
+
+      <div class="side-foot">
+        <div class="side-user">
+          <span class="avatar" id="side-avatar" aria-hidden="true">A</span>
+          <div class="side-user-text"><b id="side-user-name">-</b><small id="side-user-role">管理员</small></div>
+        </div>
+        <div class="side-foot-actions">
+          <button class="icon-btn" id="theme-btn" type="button" aria-label="切换浅色或深色主题" title="切换浅色/深色">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5Z"/></svg>
+          </button>
+          <button class="icon-btn" id="logout-btn" type="button" aria-label="退出登录" title="退出登录">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4"/><path d="M15 8l4 4-4 4M19 12H9"/></svg>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <div class="content">
+      <header class="topbar">
+        <div class="top-title">
+          <h1 id="page-title">概览</h1>
+          <p class="sub" id="page-subtitle">运行状态与最近任务</p>
+        </div>
+        <div class="top-actions">
+          <span class="poll-state" id="poll-state">自动刷新中</span>
+          <button class="btn primary" id="refresh-all" type="button" aria-label="刷新当前面板">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></svg>
+            <span>刷新当前页</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="main">
+        <!-- ══════════ 概览 ══════════ -->
+        <section class="panel" data-panel="overview">
+          <div class="kpi-row">
+            <div class="kpi">
+              <div class="kpi-label">队列</div>
+              <div class="kpi-val" id="kpi-queue">-</div>
+              <div class="kpi-sub" id="kpi-queue-sub">读取中…</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">GPU</div>
+              <div class="kpi-val" id="kpi-gpu">-</div>
+              <div class="bar"><i id="kpi-gpu-bar"></i></div>
+              <div class="kpi-sub" id="kpi-gpu-sub">-</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">显存</div>
+              <div class="kpi-val" id="kpi-vram">-</div>
+              <div class="bar"><i id="kpi-vram-bar"></i></div>
+              <div class="kpi-sub" id="kpi-vram-sub">-</div>
+            </div>
+            <div class="kpi">
+              <div class="kpi-label">今日运行</div>
+              <div class="kpi-val" id="kpi-today">-</div>
+              <div class="kpi-sub" id="kpi-today-sub">-</div>
+            </div>
+          </div>
+
+          <div class="grid-main">
+            <section class="card">
+              <div class="card-head">
+                <h2>最近运行 <span class="badge" id="run-count">0</span></h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="runs" hidden>读取失败</span>
+                  <span class="upd" data-upd="runs">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="filters">
+                <select id="run-tpl-filter" class="input" aria-label="按模板筛选运行记录"><option value="">全部模板</option></select>
+                <select id="run-status-filter" class="input" aria-label="按状态筛选运行记录"><option value="">全部状态</option></select>
+                <input id="run-search" class="input" type="search" placeholder="搜索模板 / 归属 / 备注" aria-label="搜索运行记录" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="table-wrap">
+                <table class="runs-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">时间</th>
+                      <th scope="col">模板</th>
+                      <th scope="col">归属</th>
+                      <th scope="col">状态</th>
+                      <th scope="col">耗时</th>
+                      <th scope="col">备注</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="run-body"></tbody>
+                </table>
+              </div>
+              <div class="empty" id="run-empty" hidden>还没有运行记录</div>
+              <p class="note">最多显示最近 30 条；失败原因显示在备注列，点击「取消」可中止排队/生成中的任务。</p>
+            </section>
+
+            <div class="stack">
+              <section class="card">
+                <div class="card-head">
+                  <h2>运行状态 <span class="badge" id="status-badge">读取中…</span></h2>
+                  <div class="card-meta">
+                    <span class="card-err" data-err="status" hidden>读取失败</span>
+                    <span class="upd" data-upd="status">更新于 --:--:--</span>
+                  </div>
+                </div>
+                <div class="status-body" aria-live="polite">
+                  <div class="row">
+                    <span class="label">队列</span>
+                    <span class="val" id="status-queue">-</span>
+                    <span class="badge" id="queue-badge">-</span>
+                  </div>
+                  <div class="metric">
+                    <div class="row"><span class="label">GPU</span><span class="val" id="status-gpu">-</span></div>
+                    <div class="bar" id="bar-gpu-wrap" role="progressbar" aria-label="GPU 利用率" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-gpu"></i></div>
+                  </div>
+                  <div class="metric">
+                    <div class="row"><span class="label">显存</span><span class="val" id="status-vram">-</span></div>
+                    <div class="bar" id="bar-vram-wrap" role="progressbar" aria-label="显存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-vram"></i></div>
+                  </div>
+                  <div class="metric">
+                    <div class="row"><span class="label">内存</span><span class="val" id="status-ram">-</span></div>
+                    <div class="bar" id="bar-ram-wrap" role="progressbar" aria-label="内存占用" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="bar-ram"></i></div>
+                  </div>
+                  <div class="status-list">
+                    <div class="row"><span class="label">CPU</span><span class="val" id="status-cpu">-</span></div>
+                    <div class="row"><span class="label">磁盘</span><span class="val" id="status-disk">-</span></div>
+                    <div class="row"><span class="label">Tailscale</span><span class="val" id="status-ts">-</span></div>
+                    <div class="row"><span class="label">版本</span><span class="val" id="status-version">-</span></div>
+                  </div>
+                </div>
+                <p class="note">每 3 秒自动刷新；切到其他面板或后台标签页时暂停。</p>
+              </section>
+
+              <section class="card">
+                <div class="card-head"><h2>快捷操作</h2></div>
+                <div class="quick-actions">
+                  <button class="btn" type="button" data-quick="accounts">创建账号并分配工作流</button>
+                  <button class="btn" type="button" data-quick="new-prompt">新建提示词</button>
+                  <button class="btn" type="button" data-quick="export-backup">导出备份</button>
+                </div>
+              </section>
+            </div>
+          </div>
+        </section>
+
+        <!-- ══════════ 模板 ══════════ -->
+        <section class="panel" data-panel="templates" hidden>
+          <section class="card">
+            <div class="card-head">
+              <h2>已发布模板 <span class="badge" id="tpl-count">0</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="templates" hidden>读取失败</span>
+                <span class="upd" data-upd="templates">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="filters">
+              <input id="tpl-filter" class="input" type="search" placeholder="搜索模板名 / 来源工作流" aria-label="搜索已发布模板" autocomplete="off" spellcheck="false" />
+              <select id="tpl-source-filter" class="input" aria-label="按来源筛选模板"><option value="">全部来源</option></select>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">模板名</th>
+                    <th scope="col">参数</th>
+                    <th scope="col">能力</th>
+                    <th scope="col">更新时间</th>
+                    <th scope="col"><span class="sr-only">操作</span></th>
+                  </tr>
+                </thead>
+                <tbody id="tpl-body"></tbody>
+              </table>
+            </div>
+            <div class="empty" id="tpl-empty" hidden>还没有发布任何模板</div>
+            <p class="note">新增或修改模板：回到 ComfyUI 打开工作流，点右上角「发布到工作台」；画布改动会自动同步到已发布模板。</p>
+          </section>
+        </section>
+
+        <!-- ══════════ 提示词库 ══════════ -->
+        <section class="panel" data-panel="prompts" hidden>
+          <section class="card">
+            <div class="card-head">
+              <h2>提示词库 <span class="badge" id="lib-count">0</span></h2>
+              <div class="card-meta">
+                <span class="card-err" data-err="prompts" hidden>读取失败</span>
+                <span class="upd" data-upd="prompts">更新于 --:--:--</span>
+              </div>
+            </div>
+            <div class="subtabs" role="tablist" aria-label="提示词库视图">
+              <button class="subtab is-active" type="button" role="tab" data-prompt-tab="library" aria-selected="true">词库</button>
+              <button class="subtab" type="button" role="tab" data-prompt-tab="packs" aria-selected="false">主题与搭配</button>
+            </div>
+
+            <div id="prompt-library-view">
+              <div class="toolbar">
+                <button class="btn primary" id="lib-new" type="button">新建提示词</button>
+                <button class="btn" id="lib-theme-run" type="button">补全主题</button>
+                <span class="note" id="lib-theme-status">主题分类：读取中…</span>
+              </div>
+              <div class="filters">
+                <select id="lib-filter" class="input" aria-label="按类型筛选提示词">
+                  <option value="all">全部类型</option>
+                  <option value="positive">正向</option>
+                  <option value="negative">反向</option>
+                </select>
+                <select id="lib-theme-filter" class="input" aria-label="按主题筛选提示词">
+                  <option value="all">全部主题</option>
+                </select>
+                <input id="lib-search" class="input" type="search" placeholder="搜索名字 / 内容 / 来源模板 / 主题" aria-label="搜索提示词" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="table-wrap">
+                <table class="lib-table">
+                  <thead>
+                    <tr>
+                      <th scope="col">提示词</th>
+                      <th scope="col">类型</th>
+                      <th scope="col">分类</th>
+                      <th scope="col">主题</th>
+                      <th scope="col">归属</th>
+                      <th scope="col">更新时间</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="lib-body"></tbody>
+                </table>
+              </div>
+              <div class="empty" id="lib-empty" hidden>还没有提示词</div>
+              <p class="note">正向 / 反向提示词统一放在这里，所有工作流都能调用；勾选「共享」后所有账号可见。点击「编辑」在右侧抽屉中修改，不挤压列表。</p>
+            </div>
+
+            <div id="prompt-packs-view" hidden>
+              <div class="toolbar">
+                <span class="note" id="pack-status">主题与搭配包：读取中…</span>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">搭配包</th>
+                      <th scope="col">说明</th>
+                      <th scope="col">工作流</th>
+                      <th scope="col">归属</th>
+                      <th scope="col">更新时间</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="pack-body"></tbody>
+                </table>
+              </div>
+              <div class="empty" id="pack-empty" hidden>还没有主题或搭配包</div>
+              <p class="note">搭配包由手机端 / App 保存；这里可以查看并删除不需要的搭配包，管理操作会立刻同步到所有设备。</p>
+            </div>
+          </section>
+        </section>
+
+        <!-- ══════════ 账号 ══════════ -->
+        <section class="panel" data-panel="accounts" hidden>
+          <section class="card">
+            <div class="card-head">
+              <h2>账号管理 <span class="badge" id="acc-count">0</span></h2>
+              <div class="card-meta">
+                <button class="btn sm" id="acc-logout-all" type="button" title="让除你当前浏览器以外的所有登录立刻失效">全部下线</button>
+                <span class="card-err" data-err="acc" hidden>读取失败</span>
+                <span class="card-updated upd" id="acc-updated" data-upd="acc"></span>
+              </div>
+            </div>
+            <div class="create-panel">
+              <div class="create-grid">
+                <label class="field"><span>用户名</span><input id="acc-name" class="input" maxlength="32" placeholder="中英文 / 数字 / _-." autocomplete="off" spellcheck="false" /></label>
+                <label class="field"><span>初始密码</span><input id="acc-pass" class="input" maxlength="64" type="password" placeholder="至少 8 位" autocomplete="new-password" /></label>
+                <label class="field"><span>角色</span>
+                  <select id="acc-role" class="input">
+                    <option value="user">普通账号</option>
+                    <option value="admin">管理员</option>
+                  </select>
+                </label>
+                <button class="btn primary" id="acc-add" type="button">创建账号</button>
+              </div>
+              <div class="err" id="acc-err"></div>
+            </div>
+            <div class="acc-list" id="acc-body"></div>
+            <div class="empty" id="acc-empty" hidden>还没有账号</div>
+            <p class="note">权限由账号角色决定：管理员可管理全部工作流与账号；普通账号只能看到勾选的工作流和自己出的图。工作流权限修改后自动保存。</p>
+            <p class="note">「改密码」或「禁用」会让该账号已登录的设备立刻掉线；「踢下线」只撤销登录会话；删除不可恢复。</p>
+          </section>
+        </section>
+
+        <!-- ══════════ 连接与公网 ══════════ -->
+        <section class="panel" data-panel="connection" hidden>
+          <div class="grid-2">
+            <section class="card">
+              <div class="card-head">
+                <h2>访问地址</h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="info" hidden>读取失败</span>
+                  <span class="upd" data-upd="info">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">局域网</span>
+                <span class="addr-val" id="lan-url">读取中…</span>
+                <span class="addr-actions">
+                  <button class="btn sm" type="button" data-copy="lan-url" aria-label="复制局域网地址">复制</button>
+                  <button class="btn sm" type="button" data-open="lan-url" aria-label="打开局域网地址">打开</button>
+                </span>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">固定</span>
+                <span class="addr-val" id="ts-url">读取中…</span>
+                <span class="addr-actions">
+                  <button class="btn sm" type="button" data-copy="ts-url" aria-label="复制固定地址">复制</button>
+                  <button class="btn sm" type="button" data-open="ts-url" aria-label="打开固定地址">打开</button>
+                </span>
+              </div>
+              <div class="note" id="ts-note" hidden>Tailscale 固定地址：手机安装 Tailscale 并登录同一账号后，在任何网络下都能打开。</div>
+              <div class="note" id="token-note"></div>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>公网试用 <span class="badge" id="remote-badge">关闭</span></h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="remote" hidden>读取失败</span>
+                  <span class="upd" data-upd="remote">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="remote-provider-row">
+                <span class="label">线路</span>
+                <select id="remote-provider" class="input" aria-label="公网线路">
+                  <option value="auto">自动（地址每次变）</option>
+                  <option value="tailscale">Tailscale Funnel（固定地址）</option>
+                  <option value="cloudflare">Cloudflare 临时地址</option>
+                  <option value="localhost-run">localhost.run 临时地址</option>
+                </select>
+              </div>
+              <div class="addr-row">
+                <span class="addr-label">地址</span>
+                <span class="addr-val" id="remote-url">-</span>
+                <span class="addr-actions">
+                  <button class="btn sm" id="remote-copy" type="button" disabled aria-label="复制公网地址">复制</button>
+                  <button class="btn sm" id="remote-open" type="button" disabled aria-label="打开公网地址">打开</button>
+                </span>
+              </div>
+              <div class="toolbar">
+                <button class="btn primary" id="remote-start" type="button">开启</button>
+                <button class="btn" id="remote-stop" type="button" disabled>关闭</button>
+              </div>
+              <p class="note" id="remote-note">开启后把公网地址和账号密码发给对方；对方登录后按账号权限使用，管理权限只由账号角色决定。</p>
+              <div class="note" id="remote-fixed" hidden></div>
+              <div class="note err" id="remote-enable" hidden>
+                Funnel 还没开启：<a id="remote-enable-link" href="#" target="_blank" rel="noreferrer">去 Tailscale 后台开启</a>（只需一次），然后回来点「开启」。
+              </div>
+              <p class="note">Cloudflare / localhost.run 是免费临时线路：地址会变、可能限流；Tailscale Funnel 是固定地址，重启也不变。</p>
+            </section>
+          </div>
+        </section>
+
+        <!-- ══════════ 系统 ══════════ -->
+        <section class="panel" data-panel="system" hidden>
+          <div class="grid-2">
+            <section class="card">
+              <div class="card-head">
+                <h2>模型与空间 <span class="badge" id="model-badge">读取中…</span></h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="models" hidden>读取失败</span>
+                  <span class="upd" data-upd="models">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="row"><span class="label">模型目录</span><span class="val" id="model-space">-</span></div>
+              <div id="model-missing-box" hidden>
+                <div class="note">以下模板引用的模型文件缺失，手机端运行会报错：</div>
+                <div class="table-wrap" style="margin-top:8px">
+                  <table>
+                    <thead><tr><th scope="col">模板</th><th scope="col">参数</th><th scope="col">缺失文件</th></tr></thead>
+                    <tbody id="model-missing"></tbody>
+                  </table>
+                </div>
+              </div>
+              <p class="note">每 30 秒刷新一次；换模型、删 LoRA 后可先看这里。</p>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>磁盘清理 <span class="badge" id="disk-badge">读取中…</span></h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="disk" hidden>读取失败</span>
+                  <span class="upd" data-upd="disk">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="row"><span class="label">输出目录</span><span class="val" id="disk-root">-</span></div>
+              <div class="row"><span class="label">磁盘</span><span class="val" id="disk-total">-</span></div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th scope="col">目录</th>
+                      <th scope="col">张数</th>
+                      <th scope="col">体积</th>
+                      <th scope="col">最近</th>
+                      <th scope="col"><span class="sr-only">操作</span></th>
+                    </tr>
+                  </thead>
+                  <tbody id="disk-body"></tbody>
+                </table>
+              </div>
+              <div class="empty" id="disk-empty" hidden>还没有输出目录</div>
+              <div class="disk-clean-row">
+                <span class="label">批量清理</span>
+                <input id="disk-days" class="input" type="number" min="1" max="3650" step="1" value="30" aria-label="要清理多少天前的图片" />
+                <button class="btn" id="disk-clean-old" type="button">清理 30 天前的图</button>
+              </div>
+              <p class="note">按文件修改时间算，先试算再确认；清理会同时删除图库对应记录，不可恢复。</p>
+            </section>
+
+            <section class="card">
+              <div class="card-head">
+                <h2>备份</h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="backup" hidden>操作失败</span>
+                  <span class="upd" data-upd="backup">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="toolbar">
+                <button class="btn primary" id="backup-export" type="button">导出备份</button>
+                <button class="btn" id="backup-import-btn" type="button">导入备份</button>
+                <input type="file" id="backup-import" accept="application/json,.json" hidden />
+              </div>
+              <p class="note" id="backup-note">模板 + 提示词库打包成 JSON（不含图片），导入前会自动备份当前数据。</p>
+              <div class="backup-pre" id="backup-pre">
+                <div class="note" id="backup-pre-empty">导入前自动备份会出现在这里，可下载或一键恢复。</div>
+                <div id="backup-pre-list"></div>
+              </div>
+            </section>
+
+            <section class="card" id="log-card">
+              <div class="card-head">
+                <h2>日志</h2>
+                <div class="card-meta">
+                  <span class="card-err" data-err="log" hidden>读取失败</span>
+                  <span class="upd" data-upd="log">更新于 --:--:--</span>
+                </div>
+              </div>
+              <div class="row"><span class="label">日志文件</span><span class="val" id="log-path">展开后读取</span></div>
+              <details id="log-box" class="log-box">
+                <summary>查看日志（最近 200 行）</summary>
+                <pre id="log-view" class="log-view" tabindex="0" aria-label="最近的 ComfyUI 日志">展开后自动读取…</pre>
+                <div class="log-toolbar">
+                  <button class="btn sm" id="log-refresh" type="button" aria-label="刷新日志">刷新</button>
+                  <span class="note" id="log-note">启动失败、模型加载报错都先看这里。</span>
+                </div>
+              </details>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- 提示词抽屉 -->
+  <div class="drawer-scrim" id="prompt-drawer-scrim"></div>
+  <aside class="drawer" id="prompt-drawer" aria-label="编辑提示词" aria-hidden="true">
+    <div class="drawer-head">
+      <h3 id="lib-editor-title">新建提示词</h3>
+      <button class="icon-btn" id="lib-drawer-close" type="button" aria-label="关闭抽屉">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <p class="note" id="lib-editor-hint">新建：填好内容点「保存」。</p>
+      <label class="field"><span>提示词内容</span><textarea id="lib-text" class="input" rows="5" maxlength="8000" placeholder="提示词内容…" aria-label="提示词内容"></textarea></label>
+      <label class="field"><span>名字（可空）</span><input id="lib-label" class="input" maxlength="60" placeholder="给这条提示词起个名字" autocomplete="off" spellcheck="false" aria-label="提示词名字" /></label>
+      <div class="field"><span>类型与共享</span>
+        <div class="lib-options">
+          <label class="lib-radio"><input type="radio" name="lib-kind" value="positive" checked /> 正向</label>
+          <label class="lib-radio"><input type="radio" name="lib-kind" value="negative" /> 反向</label>
+          <label class="lib-radio"><input id="lib-shared" type="checkbox" checked /> 共享给所有人</label>
+          <label class="lib-radio"><input id="lib-disabled" type="checkbox" /> 禁用（不出现在抽卡/选择中）</label>
+        </div>
+      </div>
+      <label class="field"><span>正向分类（手动纠正）</span>
+        <select id="lib-category" class="input" aria-label="正向分类">
+          <option value="">自动分类</option>
+          <option value="character">人物</option>
+          <option value="clothing">服装配饰</option>
+          <option value="pose">姿势</option>
+          <option value="action">动作</option>
+          <option value="expression">表情</option>
+          <option value="scene">场景环境</option>
+          <option value="camera">镜头构图</option>
+          <option value="lighting">光线氛围</option>
+          <option value="style">画质风格</option>
+        </select>
+      </label>
+      <p class="note">手动纠正的分类会写入「已锁定」，自动重分类不会覆盖。</p>
+      <p class="err" id="lib-err" hidden></p>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn" id="lib-cancel" type="button">取消</button>
+      <button class="btn primary" id="lib-save" type="button">保存</button>
+    </div>
+  </aside>
+
+  <div class="toasts" id="wb-toasts" role="status" aria-live="polite" aria-relevant="additions"></div>
+
+  <div class="modal" id="wb-modal" hidden role="dialog" aria-modal="true" aria-labelledby="wb-modal-title" aria-describedby="wb-modal-body">
+    <div class="modal-card">
+      <h3 id="wb-modal-title">确认</h3>
+      <p class="wb-modal-body" id="wb-modal-body"></p>
+      <div class="row wb-modal-field" id="wb-modal-input-row" hidden>
+        <input id="wb-modal-input" class="input" type="text" autocomplete="off" spellcheck="false" aria-label="输入内容" />
+      </div>
+      <p class="err" id="wb-modal-error" hidden></p>
+      <div class="row wb-modal-actions">
+        <button class="btn" type="button" id="wb-modal-cancel">取消</button>
+        <button class="btn primary" type="button" id="wb-modal-ok">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal" id="wb-pw-modal" hidden role="dialog" aria-modal="true" aria-labelledby="wb-pw-title">
+    <div class="modal-card">
+      <h3 id="wb-pw-title">设置新密码</h3>
+      <p class="wb-modal-body">首次登录必须设置新密码后才能继续使用管理页。</p>
+      <div class="row wb-modal-field">
+        <span class="label">新密码</span>
+        <input id="wb-pw-new" class="input" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="至少 8 位" aria-label="新密码" />
+      </div>
+      <div class="row wb-modal-field">
+        <span class="label">确认</span>
+        <input id="wb-pw-confirm" class="input" type="password" minlength="8" maxlength="64" autocomplete="new-password" placeholder="再输入一次" aria-label="确认新密码" />
+      </div>
+      <p class="err" id="wb-pw-err" hidden></p>
+      <div class="row wb-modal-actions">
+        <button class="btn primary" id="wb-pw-save" type="button">保存并继续</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/workbench/static/admin/main.js?v=12"></script>
+</body>
+</html>
