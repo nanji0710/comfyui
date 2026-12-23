@@ -19,16 +19,16 @@ import androidx.compose.ui.graphics.drawscope.translate
  *     它只有一段柔和过渡，在任何屏幕高度下都不可能长出边来。
  *  4. 不要 `saveLayer`，纯 drawRect / drawCircle，每帧代价可忽略。
  *
- * 颜色一律取自 [GlassColors]，和 MaterialTheme 的 background 保持同一套，改色只改一处。
+ * 颜色一律取自 [WbColors]，和 MaterialTheme 的 background 保持同一套，改色只改一处。
  */
 fun DrawScope.drawPageBackdrop(scale: Float = 1f, alpha: Float = 1f) {
     // 方案 B：干净的系统分组底色，只在顶部留一层极淡的冷色过渡，
     // 不再叠薄荷光斑/极光，让白色卡片和蓝色主操作成为唯一视觉重心。
     drawRect(
         brush = Brush.verticalGradient(
-            0f to GlassColors.PageTop,
-            0.22f to GlassColors.Bg,
-            1f to GlassColors.Bg,
+            0f to WbColors.PageTop,
+            0.22f to WbColors.Bg,
+            1f to WbColors.Bg,
         ),
         alpha = alpha,
     )
@@ -37,7 +37,7 @@ fun DrawScope.drawPageBackdrop(scale: Float = 1f, alpha: Float = 1f) {
     val glowRadius = size.width * 0.70f
     drawCircle(
         brush = Brush.radialGradient(
-            0f to GlassColors.Blue.copy(alpha = 0.055f),
+            0f to WbColors.Blue.copy(alpha = 0.055f),
             1f to Color.Transparent,
             center = glowCenter,
             radius = glowRadius,

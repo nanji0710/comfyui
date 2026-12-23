@@ -434,7 +434,7 @@ internal fun GalleryScreen(
                     )
                 }
                 item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-search") {
-                    GlassTextField(
+                    WbTextField(
                         value = query,
                         onValueChange = { query = it },
                         label = "搜索作品",
@@ -455,7 +455,7 @@ internal fun GalleryScreen(
                             IosFilterChip(
                                 label = label,
                                 selected = filterKey == key,
-                                leadingIcon = if (key == "fav") GlassIcon.Heart else null,
+                                leadingIcon = if (key == "fav") WbIcon.Heart else null,
                                 onClick = { filterKey = key },
                             )
                         }
@@ -465,14 +465,14 @@ internal fun GalleryScreen(
                     item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-empty") {
                         if (allItems.isEmpty()) {
                             EmptyState(
-                                icon = GlassIcon.Image,
+                                icon = WbIcon.Image,
                                 title = "还没有作品",
                                 actionLabel = "去创作",
                                 onAction = onGoCreate,
                             )
                         } else {
                             EmptyState(
-                                icon = GlassIcon.Image,
+                                icon = WbIcon.Image,
                                 title = "没有符合条件的作品",
                                 actionLabel = "查看全部",
                                 onAction = { filterKey = "all" },
@@ -492,13 +492,13 @@ internal fun GalleryScreen(
                                 group.day,
                                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = GlassColors.Ink,
+                                color = WbColors.Ink,
                                 modifier = Modifier.weight(1f),
                             )
                             Text(
                                 "${group.items.size} 张",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                                color = GlassColors.InkFaint,
+                                color = WbColors.InkFaint,
                             )
                         }
                     }
@@ -538,7 +538,7 @@ internal fun GalleryScreen(
                                     Modifier
                                         .matchParentSize()
                                         .background(
-                                            if (checked) GlassColors.Blue.copy(alpha = 0.24f)
+                                            if (checked) WbColors.Blue.copy(alpha = 0.24f)
                                             else Color.Black.copy(alpha = 0.08f)
                                         )
                                 )
@@ -546,7 +546,7 @@ internal fun GalleryScreen(
                                     Box(
                                         Modifier
                                             .matchParentSize()
-                                            .border(3.dp, GlassColors.Blue, RoundedCornerShape(12.dp))
+                                            .border(3.dp, WbColors.Blue, RoundedCornerShape(12.dp))
                                     )
                                 }
                                 Box(
@@ -555,14 +555,14 @@ internal fun GalleryScreen(
                                         .padding(6.dp)
                                         .size(24.dp)
                                         .background(
-                                            if (checked) GlassColors.Blue else Color(0x400F1219),
+                                            if (checked) WbColors.Blue else Color(0x400F1219),
                                             CircleShape,
                                         )
                                         .border(2.dp, Color.White.copy(alpha = 0.92f), CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (checked) {
-                                        GlassIconView(GlassIcon.Check, Modifier.size(13.dp), tint = Color.White)
+                                        WbIconView(WbIcon.Check, Modifier.size(13.dp), tint = Color.White)
                                     }
                                 }
                             } else if (isFav) {
@@ -574,7 +574,7 @@ internal fun GalleryScreen(
                                         .background(Color(0x75101319), CircleShape),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    GlassIconView(GlassIcon.Heart, Modifier.size(13.dp), tint = Color(0xFFFFCF2E), filled = true)
+                                    WbIconView(WbIcon.Heart, Modifier.size(13.dp), tint = Color(0xFFFFCF2E), filled = true)
                                 }
                             }
                         }
@@ -583,7 +583,7 @@ internal fun GalleryScreen(
                 if (visibleItems.size < filteredItems.size || nextBefore != null) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-more") {
                         Box(Modifier.fillMaxWidth().padding(top = 10.dp)) {
-                            GlassButton(
+                            WbButton(
                                 onClick = {
                                     when {
                                         visibleItems.size < filteredItems.size -> visibleCount += GALLERY_PAGE
@@ -600,7 +600,7 @@ internal fun GalleryScreen(
                                             "加载更多作品（还有 ${filteredItems.size - visibleItems.size} 张）"
                                         else -> "加载更早的作品"
                                     },
-                                    color = GlassColors.InkSoft,
+                                    color = WbColors.InkSoft,
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                             }
@@ -618,12 +618,12 @@ internal fun GalleryScreen(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                    .liquidGlass(RoundedCornerShape(22.dp), GlassTone.Frost, elevation = 18.dp)
+                    .liquidGlass(RoundedCornerShape(22.dp), WbTone.Surface, elevation = 18.dp)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SelectAction(
-                    icon = GlassIcon.Check,
+                    icon = WbIcon.Check,
                     label = if (allSelected) "取消全选" else "全选",
                     modifier = Modifier.weight(1f),
                     enabled = visibleItems.isNotEmpty(),
@@ -633,21 +633,21 @@ internal fun GalleryScreen(
                     },
                 )
                 SelectAction(
-                    icon = GlassIcon.Heart,
+                    icon = WbIcon.Heart,
                     label = "收藏",
                     modifier = Modifier.weight(1f),
                     enabled = selected.isNotEmpty() && !batchBusy,
                     onClick = { batchFavorite() },
                 )
                 SelectAction(
-                    icon = GlassIcon.Download,
+                    icon = WbIcon.Download,
                     label = batchProgress?.let { (done, total) -> "保存 $done/$total" } ?: "保存",
                     modifier = Modifier.weight(1f),
                     enabled = selected.isNotEmpty() && !batchBusy,
                     onClick = { batchDownload() },
                 )
                 SelectAction(
-                    icon = GlassIcon.Trash,
+                    icon = WbIcon.Trash,
                     label = "删除",
                     modifier = Modifier.weight(1f),
                     danger = true,
@@ -658,7 +658,7 @@ internal fun GalleryScreen(
                     },
                 )
                 SelectAction(
-                    icon = GlassIcon.Close,
+                    icon = WbIcon.Close,
                     label = "完成",
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -686,7 +686,7 @@ internal fun GalleryScreen(
     }
 
     confirmDelete?.let { images ->
-        GlassDialog(
+        WbDialog(
             title = if (images.size == 1) "删除这张图片？" else "删除 ${images.size} 张图片？",
             message = "删除后不可恢复。",
             confirmLabel = "删除",
@@ -850,7 +850,7 @@ internal fun GalleryViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    GlassIconView(GlassIcon.ArrowLeft, Modifier.size(19.dp), tint = Color.White)
+                    WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = Color.White)
                     Text(
                         "作品",
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
@@ -912,7 +912,7 @@ internal fun GalleryViewer(
                 }
                 if (items.size > 1) {
                     ViewerNavButton(
-                        icon = GlassIcon.ChevronRight,
+                        icon = WbIcon.ChevronRight,
                         left = true,
                         contentDescription = "上一张",
                         modifier = Modifier.align(Alignment.CenterStart).padding(start = 22.dp),
@@ -925,7 +925,7 @@ internal fun GalleryViewer(
                         },
                     )
                     ViewerNavButton(
-                        icon = GlassIcon.ChevronRight,
+                        icon = WbIcon.ChevronRight,
                         left = false,
                         contentDescription = "下一张",
                         modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp),
@@ -977,8 +977,8 @@ internal fun GalleryViewer(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        GlassIconView(
-                            GlassIcon.Heart,
+                        WbIconView(
+                            WbIcon.Heart,
                             Modifier.size(13.dp),
                             tint = if (isFav) Color(0xFFFFCF2E) else Color.White.copy(alpha = 0.82f),
                             filled = isFav,
@@ -1005,7 +1005,7 @@ internal fun GalleryViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    GlassIconView(GlassIcon.Book, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.86f))
+                    WbIconView(WbIcon.Book, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.86f))
                     Text(
                         "查看提示词与参数",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
@@ -1013,8 +1013,8 @@ internal fun GalleryViewer(
                         color = Color.White.copy(alpha = 0.86f),
                         modifier = Modifier.weight(1f),
                     )
-                    GlassIconView(
-                        if (showPrompt) GlassIcon.ChevronDown else GlassIcon.ChevronRight,
+                    WbIconView(
+                        if (showPrompt) WbIcon.ChevronDown else WbIcon.ChevronRight,
                         Modifier.size(15.dp),
                         tint = Color.White.copy(alpha = 0.7f),
                     )
@@ -1056,7 +1056,7 @@ internal fun GalleryViewer(
                 Spacer(Modifier.height(11.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     ViewerAction(
-                        icon = GlassIcon.Heart,
+                        icon = WbIcon.Heart,
                         label = if (isFav) "已收藏" else "收藏",
                         modifier = Modifier.weight(1f),
                         tint = if (isFav) Color(0xFFFFCF2E) else Color.White,
@@ -1064,7 +1064,7 @@ internal fun GalleryViewer(
                         onClick = { toggleFavorite() },
                     )
                     ViewerAction(
-                        icon = GlassIcon.Download,
+                        icon = WbIcon.Download,
                         label = if (downloading) "保存中…" else "保存原图",
                         modifier = Modifier.weight(1f),
                         onClick = {
@@ -1084,14 +1084,14 @@ internal fun GalleryViewer(
                         },
                     )
                     ViewerAction(
-                        icon = GlassIcon.Copy,
+                        icon = WbIcon.Copy,
                         label = "复制提示词",
                         modifier = Modifier.weight(1f),
                         onClick = { copyText(run.prompt, "提示词") },
                     )
                     if (onDelete != null) {
                         ViewerAction(
-                            icon = GlassIcon.Trash,
+                            icon = WbIcon.Trash,
                             label = "删除",
                             modifier = Modifier.weight(1f),
                             tint = Color(0xFFFF8078),
@@ -1107,7 +1107,7 @@ internal fun GalleryViewer(
                         .fillMaxWidth()
                         .heightIn(min = 46.dp)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(GlassColors.Surface)
+                        .background(WbColors.Surface)
                         .clickable(enabled = !busy && templateStillPublished) {
                             if (!busy && templateStillPublished) {
                                 busy = true
@@ -1137,7 +1137,7 @@ internal fun GalleryViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    GlassIconView(GlassIcon.Sparkles, Modifier.size(16.dp), tint = GlassColors.Ink)
+                    WbIconView(WbIcon.Sparkles, Modifier.size(16.dp), tint = WbColors.Ink)
                     Spacer(Modifier.width(7.dp))
                     Text(
                         when {
@@ -1147,7 +1147,7 @@ internal fun GalleryViewer(
                         },
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.Ink,
+                        color = WbColors.Ink,
                     )
                 }
             }
@@ -1168,7 +1168,7 @@ private fun SelectionContainerText(text: String) {
 
 @Composable
 private fun ViewerNavButton(
-    icon: GlassIcon,
+    icon: WbIcon,
     left: Boolean,
     contentDescription: String,
     onClick: () -> Unit,
@@ -1184,7 +1184,7 @@ private fun ViewerNavButton(
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { rotationZ = if (left) 180f else 0f }) {
-            GlassIconView(icon, Modifier.size(20.dp), tint = Color.White)
+            WbIconView(icon, Modifier.size(20.dp), tint = Color.White)
         }
     }
 }
@@ -1201,7 +1201,7 @@ private fun ViewerMiniButton(label: String, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        GlassIconView(GlassIcon.Copy, Modifier.size(12.dp), tint = Color.White)
+        WbIconView(WbIcon.Copy, Modifier.size(12.dp), tint = Color.White)
         Text(
             label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
@@ -1213,7 +1213,7 @@ private fun ViewerMiniButton(label: String, onClick: () -> Unit) {
 
 @Composable
 private fun ViewerAction(
-    icon: GlassIcon,
+    icon: WbIcon,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1230,7 +1230,7 @@ private fun ViewerAction(
         verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        GlassIconView(icon, Modifier.size(19.dp), tint = tint, filled = filled)
+        WbIconView(icon, Modifier.size(19.dp), tint = tint, filled = filled)
         Text(
             label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),

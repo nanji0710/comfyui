@@ -77,6 +77,7 @@ fun AdminRoot(
     api: WorkbenchApi,
     isAdmin: Boolean,
     currentUsername: String = "",
+    adminUrl: String = "",
     onBack: () -> Unit = {},
 ) {
     if (!isAdmin) return
@@ -287,6 +288,21 @@ fun AdminRoot(
                     ) { act { api.deleteTemplate(tpl.id); WorkbenchStore.templateDeleted(tpl.id) } }
                 },
                 onOpenAccounts = { manageAccounts = true },
+                onOpenAdminPage = {
+                    val url = adminUrl.trim().trimEnd('/') + "/workbench/admin"
+                    val uri = runCatching { Uri.parse(url) }.getOrNull()
+                    if (uri != null && (uri.scheme.equals("https", ignoreCase = true) || uri.scheme.equals("http", ignoreCase = true))) {
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }.onFailure {
+                            Toast.makeText(context, "无法打开浏览器", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(context, "还没有可用的访问地址", Toast.LENGTH_SHORT).show()
+                    }
+                },
                 onRefresh = { if (!loading) reload += 1 },
                 onBack = onBack,
             )
@@ -296,16 +312,16 @@ fun AdminRoot(
     /* ── 弹层 ── */
 
     rename?.let { tpl ->
-        GlassDialogSurface(onDismiss = { rename = null }) {
+        WbDialogSurface(onDismiss = { rename = null }) {
             Text(
                 "重命名模板",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 modifier = Modifier.padding(start = 4.dp, top = 4.dp),
             )
             Spacer(Modifier.height(14.dp))
-            GlassTextField(
+            WbTextField(
                 value = renameText,
                 onValueChange = { renameText = it },
                 label = "新名字",
@@ -320,10 +336,10 @@ fun AdminRoot(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
             ) {
                 Spacer(Modifier.weight(1f))
-                GlassButton(onClick = { rename = null }, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+                WbButton(onClick = { rename = null }, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text("取消", color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
                 }
-                GlassButton(
+                WbButton(
                     onClick = {
                         val name = renameText.trim()
                         rename = null
@@ -386,7 +402,7 @@ fun AdminRoot(
     }
 
     confirm?.let { c ->
-        GlassDialog(
+        WbDialog(
             title = c.title,
             message = c.message,
             confirmLabel = c.confirmLabel,
@@ -431,6 +447,7 @@ private fun AdminCenter(
     onRenameTemplate: (TemplateInfo) -> Unit,
     onDeleteTemplate: (TemplateInfo) -> Unit,
     onOpenAccounts: () -> Unit,
+    onOpenAdminPage: () -> Unit,
     onRefresh: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -464,13 +481,13 @@ private fun AdminCenter(
             item(key = "admin-access-group") {
                 SettingsGroup {
                     SettingsRow(
-                        icon = GlassIcon.Users,
+                        icon = WbIcon.Users,
                         title = "账号管理",
                         trailing = {
                             Text(
                                 "${accounts.size} 个 · ${accounts.count { it.role == "admin" }} 管理员",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = GlassColors.InkFaint,
+                                color = WbColors.InkFaint,
                                 maxLines = 1,
                             )
                         },
@@ -496,20 +513,20 @@ private fun AdminCenter(
                     )
                     SettingsDivider()
                     SettingsRow(
-                        icon = GlassIcon.Folder,
+                        icon = WbIcon.Folder,
                         title = "模板管理",
-                        iconTint = GlassColors.OkInk,
-                        iconBg = GlassColors.GreenSoft,
+                        iconTint = WbColors.OkInk,
+                        iconBg = WbColors.GreenSoft,
                         showChevron = false,
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     "${templates.size} 个工作流",
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    color = GlassColors.InkFaint,
+                                    color = WbColors.InkFaint,
                                     maxLines = 1,
                                 )
-                                GlassChevron(
+                                WbChevron(
                                     Modifier.size(16.dp),
                                     down = openTemplates,
                                 )
@@ -525,8 +542,8 @@ private fun AdminCenter(
                         Modifier
                             .fillMaxWidth()
                             .padding(top = 8.dp)
-                            .background(GlassColors.Surface, RoundedCornerShape(20.dp))
-                            .border(1.dp, GlassColors.Line.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
+                            .background(WbColors.Surface, RoundedCornerShape(20.dp))
+                            .border(1.dp, WbColors.Line.copy(alpha = 0.55f), RoundedCornerShape(20.dp))
                             .padding(vertical = 2.dp),
                     ) {
                         templates.forEachIndexed { index, tpl ->
@@ -540,14 +557,14 @@ private fun AdminCenter(
                                         tpl.name,
                                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = GlassColors.Ink,
+                                        color = WbColors.Ink,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
                                         "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                        color = GlassColors.InkSoft,
+                                        color = WbColors.InkSoft,
                                     )
                                 }
                                 Spacer(Modifier.width(8.dp))
@@ -555,8 +572,8 @@ private fun AdminCenter(
                                 Spacer(Modifier.width(5.dp))
                                 MiniButton(
                                     "删除",
-                                    color = GlassColors.DangerInk,
-                                    background = GlassColors.RedSoft,
+                                    color = WbColors.DangerInk,
+                                    background = WbColors.RedSoft,
                                     onClick = { onDeleteTemplate(tpl) },
                                 )
                             }
@@ -565,11 +582,23 @@ private fun AdminCenter(
                 }
             }
 
+            item(key = "admin-section-pc") { AdminSectionLabel("电脑管理页") }
+            item(key = "admin-pc-note") {
+                SettingsGroup {
+                    SettingsRow(
+                        icon = WbIcon.Globe,
+                        title = "在浏览器打开管理页",
+                        subtitle = "备份恢复、磁盘清理、日志、提示词主题补全在电脑管理页完成",
+                        onClick = onOpenAdminPage,
+                    )
+                }
+            }
+
             error?.let { message ->
                 item(key = "admin-error") {
                     Text(
                         message,
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                         modifier = Modifier.padding(top = 12.dp, start = 4.dp, end = 4.dp),
                     )
@@ -585,7 +614,7 @@ private fun AdminSectionLabel(text: String) {
         text,
         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp, letterSpacing = 0.4.sp),
         fontWeight = FontWeight.Bold,
-        color = GlassColors.InkSoft,
+        color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 3.dp, top = 18.dp, bottom = 7.dp),
     )
 }
@@ -605,17 +634,17 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
     val ramTotal = ram?.optLong("total", 0) ?: 0
     val ramPct = ram?.optDouble("percent", -1.0)?.takeIf { it >= 0 }
 
-    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
+    WbCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "工作站运行状态",
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 modifier = Modifier.weight(1f),
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(Modifier.size(6.dp).background(if (status == null) GlassColors.InkFaint else GlassColors.Green, CircleShape))
+                Box(Modifier.size(6.dp).background(if (status == null) WbColors.InkFaint else WbColors.Green, CircleShape))
                 Text(
                     if (status == null) "读取中…"
                     else buildString {
@@ -624,7 +653,7 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = if (status == null) GlassColors.InkSoft else GlassColors.OkInk,
+                    color = if (status == null) WbColors.InkSoft else WbColors.OkInk,
                     maxLines = 1,
                 )
             }
@@ -632,42 +661,42 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
         Spacer(Modifier.height(13.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HealthMetric(
-                icon = GlassIcon.Cpu,
+                icon = WbIcon.Cpu,
                 label = "GPU",
                 value = gpuUtil?.let { "$it%" } ?: "—",
                 suffix = gpuTemp?.let { "$it°C" } ?: "",
                 fraction = (gpuUtil ?: 0) / 100f,
-                barColor = GlassColors.Green,
+                barColor = WbColors.Green,
                 modifier = Modifier.weight(1f),
             )
             HealthMetric(
-                icon = GlassIcon.Bolt,
+                icon = WbIcon.Bolt,
                 label = "显存",
                 value = if (vramTotal > 0) gbText(vramUsed) else "—",
                 suffix = if (vramTotal > 0) "/ ${gbText(vramTotal)}${vramPct?.let { "  $it%" } ?: ""}" else "",
                 fraction = if (vramTotal > 0) vramUsed.toFloat() / vramTotal else 0f,
-                barColor = GlassColors.Blue,
+                barColor = WbColors.Blue,
                 modifier = Modifier.weight(1f),
             )
         }
         Spacer(Modifier.height(8.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             HealthMetric(
-                icon = GlassIcon.Server,
+                icon = WbIcon.Server,
                 label = "CPU",
                 value = cpu?.let { "${it.toInt()}%" } ?: "—",
                 suffix = if (cpu != null) "正常" else "",
                 fraction = (cpu?.toFloat() ?: 0f) / 100f,
-                barColor = GlassColors.Green,
+                barColor = WbColors.Green,
                 modifier = Modifier.weight(1f),
             )
             HealthMetric(
-                icon = GlassIcon.Drive,
+                icon = WbIcon.Drive,
                 label = "内存",
                 value = ramPct?.let { "${it.toInt()}%" } ?: "—",
                 suffix = if (ramTotal > 0) "${gbText(ramUsed)} / ${gbText(ramTotal)}" else "",
                 fraction = (ramPct?.toFloat() ?: 0f) / 100f,
-                barColor = GlassColors.Warn,
+                barColor = WbColors.Warn,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -676,7 +705,7 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
 
 @Composable
 private fun HealthMetric(
-    icon: GlassIcon,
+    icon: WbIcon,
     label: String,
     value: String,
     suffix: String,
@@ -686,16 +715,16 @@ private fun HealthMetric(
 ) {
     Column(
         modifier
-            .background(GlassColors.Surface2, RoundedCornerShape(14.dp))
+            .background(WbColors.Surface2, RoundedCornerShape(14.dp))
             .padding(11.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-            GlassIconView(icon, Modifier.size(12.dp), tint = GlassColors.InkSoft)
+            WbIconView(icon, Modifier.size(12.dp), tint = WbColors.InkSoft)
             Text(
                 label,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
                 maxLines = 1,
             )
         }
@@ -705,7 +734,7 @@ private fun HealthMetric(
                 value,
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 maxLines = 1,
                 modifier = Modifier.weight(1f),
             )
@@ -714,7 +743,7 @@ private fun HealthMetric(
                 Text(
                     suffix,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                    color = GlassColors.InkFaint,
+                    color = WbColors.InkFaint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -726,7 +755,7 @@ private fun HealthMetric(
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(GlassColors.Track),
+                .background(WbColors.Track),
         ) {
             Box(
                 Modifier
@@ -757,10 +786,10 @@ private fun RemoteRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(34.dp).background(GlassColors.OrangeSoft, RoundedCornerShape(10.dp)),
+            Modifier.size(34.dp).background(WbColors.OrangeSoft, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(GlassIcon.Globe, Modifier.size(18.dp), tint = GlassColors.Warn)
+            WbIconView(WbIcon.Globe, Modifier.size(18.dp), tint = WbColors.Warn)
         }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
@@ -768,20 +797,20 @@ private fun RemoteRow(
                 "公网试用",
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 maxLines = 1,
             )
             Spacer(Modifier.height(2.dp))
             Text(
                 summary,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                color = if (status == "error") GlassColors.Danger else GlassColors.InkSoft,
+                color = if (status == "error") WbColors.Danger else WbColors.InkSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(Modifier.width(8.dp))
-        GlassSwitch(checked = on, onCheckedChange = onToggle)
+        WbSwitch(checked = on, onCheckedChange = onToggle)
     }
 }
 
@@ -820,22 +849,22 @@ private fun RemoteDetail(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(GlassColors.Surface2, RoundedCornerShape(13.dp))
+                    .background(WbColors.Surface2, RoundedCornerShape(13.dp))
                     .padding(start = 11.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     remote?.url.orEmpty(),
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
                 Spacer(Modifier.width(6.dp))
-                RemoteIconAction(GlassIcon.Copy, "复制公网地址", onCopy)
+                RemoteIconAction(WbIcon.Copy, "复制公网地址", onCopy)
                 Spacer(Modifier.width(5.dp))
-                RemoteIconAction(GlassIcon.Globe, "打开公网地址", onOpen)
+                RemoteIconAction(WbIcon.Globe, "打开公网地址", onOpen)
             }
             Spacer(Modifier.height(9.dp))
         }
@@ -843,7 +872,7 @@ private fun RemoteDetail(
             Text(
                 "开启失败：${remote?.error.orEmpty()}",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = GlassColors.Danger,
+                color = WbColors.Danger,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
@@ -852,7 +881,7 @@ private fun RemoteDetail(
             Text(
                 "需要先去后台启用 Funnel：$enableUrl",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = GlassColors.Warn,
+                color = WbColors.Warn,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
         }
@@ -861,7 +890,7 @@ private fun RemoteDetail(
                 "线路",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
             )
             Spacer(Modifier.width(8.dp))
             Row(
@@ -887,8 +916,8 @@ private fun RemoteDetail(
                 MiniButton(
                     "切换",
                     onClick = onApplyProvider,
-                    color = GlassColors.BlueDeep,
-                    background = GlassColors.BlueSoft,
+                    color = WbColors.BlueDeep,
+                    background = WbColors.BlueSoft,
                 )
             }
         }
@@ -896,16 +925,16 @@ private fun RemoteDetail(
 }
 
 @Composable
-private fun RemoteIconAction(icon: GlassIcon, description: String, onClick: () -> Unit) {
+private fun RemoteIconAction(icon: WbIcon, description: String, onClick: () -> Unit) {
     Box(
         Modifier
             .size(44.dp)
             .clip(RoundedCornerShape(11.dp))
-            .background(GlassColors.Surface)
+            .background(WbColors.Surface)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        GlassIconView(icon, Modifier.size(18.dp), tint = GlassColors.InkSoft)
+        WbIconView(icon, Modifier.size(18.dp), tint = WbColors.InkSoft)
     }
 }
 
@@ -945,20 +974,20 @@ private fun AccountManager(
                 .verticalScroll(rememberScrollState())
                 .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
         ) {
-            GlassButton(
+            WbButton(
                 onClick = onCreate,
                 filled = true,
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(vertical = 13.dp),
             ) {
-                GlassIconView(GlassIcon.Plus, Modifier.size(16.dp), tint = Color.White)
+                WbIconView(WbIcon.Plus, Modifier.size(16.dp), tint = Color.White)
                 Spacer(Modifier.width(6.dp))
                 Text("新建账号", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
             }
             Spacer(Modifier.height(10.dp))
             if (loading && accounts.isEmpty()) {
                 Box(Modifier.fillMaxWidth().height(84.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                 }
             }
             accounts.forEach { account ->
@@ -979,14 +1008,14 @@ private fun AccountManager(
                 Text(
                     "还没有账号",
                     style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
                 )
             }
             error?.let {
                 Text(
                     it,
-                    color = GlassColors.Danger,
+                    color = WbColors.Danger,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                 )
@@ -1017,7 +1046,7 @@ private fun AccountCard(
             "可见 ${names.size} 个工作流（${names.take(2).joinToString("、")}${if (names.size > 2) "…" else ""}）"
         }
     }
-    GlassCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
+    WbCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
         Row(verticalAlignment = Alignment.Top) {
             GradientAvatar(account.username, size = 42.dp, corner = 14.dp, guest = !isAdmin)
             Spacer(Modifier.width(11.dp))
@@ -1031,31 +1060,31 @@ private fun AccountCard(
                         account.username,
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.Ink,
+                        color = WbColors.Ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false),
                     )
                     IosPill(
                         if (isAdmin) "管理员" else "普通账号",
-                        if (isAdmin) GlassColors.BlueDeep else GlassColors.InkSoft,
-                        if (isAdmin) GlassColors.BlueSoft else GlassColors.Fill,
+                        if (isAdmin) WbColors.BlueDeep else WbColors.InkSoft,
+                        if (isAdmin) WbColors.BlueSoft else WbColors.Fill,
                     )
-                    if (isCurrent) IosPill("当前账号", GlassColors.OkInk, GlassColors.GreenSoft)
-                    if (account.disabled) IosPill("已禁用", GlassColors.DangerInk, GlassColors.RedSoft)
+                    if (isCurrent) IosPill("当前账号", WbColors.OkInk, WbColors.GreenSoft)
+                    if (account.disabled) IosPill("已禁用", WbColors.DangerInk, WbColors.RedSoft)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "$visibleText · ${account.sessions} 个会话",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
         Spacer(Modifier.height(10.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             AccountAction(
@@ -1105,9 +1134,9 @@ private fun AccountAction(
             .clip(RoundedCornerShape(11.dp))
             .background(
                 when {
-                    danger -> GlassColors.RedSoft
-                    primaryBlue -> GlassColors.BlueSoft
-                    else -> GlassColors.Surface2
+                    danger -> WbColors.RedSoft
+                    primaryBlue -> WbColors.BlueSoft
+                    else -> WbColors.Surface2
                 }
             )
             .clickable(
@@ -1124,10 +1153,10 @@ private fun AccountAction(
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
             fontWeight = FontWeight.SemiBold,
             color = when {
-                !enabled -> GlassColors.InkFaint.copy(alpha = 0.55f)
-                danger -> GlassColors.DangerInk
-                primaryBlue -> GlassColors.BlueDeep
-                else -> GlassColors.TextStrong
+                !enabled -> WbColors.InkFaint.copy(alpha = 0.55f)
+                danger -> WbColors.DangerInk
+                primaryBlue -> WbColors.BlueDeep
+                else -> WbColors.TextStrong
             },
             maxLines = 1,
         )
@@ -1153,16 +1182,16 @@ private fun CreateAccountDialog(
         !passwordOk -> "密码至少 8 位"
         else -> ""
     }
-    GlassDialogSurface(onDismiss = onDismiss) {
+    WbDialogSurface(onDismiss = onDismiss) {
         Text(
             "新建账号",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
-        GlassTextField(
+        WbTextField(
             value = name,
             onValueChange = { name = it },
             label = "用户名",
@@ -1170,7 +1199,7 @@ private fun CreateAccountDialog(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(10.dp))
-        GlassTextField(
+        WbTextField(
             value = password,
             onValueChange = { password = it },
             label = "初始密码（至少 8 位）",
@@ -1194,7 +1223,7 @@ private fun CreateAccountDialog(
             Text(
                 problem,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = GlassColors.Warn,
+                color = WbColors.Warn,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -1205,12 +1234,12 @@ private fun CreateAccountDialog(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+            WbButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                Text("取消", color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
-            GlassButton(
+            WbButton(
                 onClick = {
-                    if (problem.isNotEmpty()) return@GlassButton
+                    if (problem.isNotEmpty()) return@WbButton
                     onCreate(user, password, if (isAdmin) "admin" else "user")
                 },
                 enabled = problem.isEmpty(),
@@ -1231,23 +1260,23 @@ private fun PasswordDialog(
     onSave: (String) -> Unit,
 ) {
     var password by remember { mutableStateOf("") }
-    GlassDialogSurface(onDismiss = onDismiss) {
+    WbDialogSurface(onDismiss = onDismiss) {
         Text(
             "改「$username」的密码",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Spacer(Modifier.height(4.dp))
         Text(
             "保存后该账号需用新密码重新登录。",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-            color = GlassColors.InkFaint,
+            color = WbColors.InkFaint,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
-        GlassTextField(
+        WbTextField(
             value = password,
             onValueChange = { password = it },
             label = "新密码（至少 8 位）",
@@ -1265,10 +1294,10 @@ private fun PasswordDialog(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+            WbButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                Text("取消", color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
-            GlassButton(
+            WbButton(
                 onClick = { if (password.length >= 8) onSave(password) },
                 filled = true,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
@@ -1294,12 +1323,12 @@ private fun TemplatePickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -1308,13 +1337,13 @@ private fun TemplatePickerSheet(
                 "可见工作流",
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
             )
             Spacer(Modifier.height(4.dp))
             Text(
                 if (all) "全部工作流" else "已选 ${selected.size} / ${templates.size} 个",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
             )
             Spacer(Modifier.height(10.dp))
             Row(
@@ -1326,8 +1355,8 @@ private fun TemplatePickerSheet(
                     .clickable { onToggleAll(!all) }
                     .padding(vertical = 6.dp, horizontal = 4.dp),
             ) {
-                GlassCheckbox(checked = all, onCheckedChange = { onToggleAll(it) })
-                Text("全部", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
+                WbCheckbox(checked = all, onCheckedChange = { onToggleAll(it) })
+                Text("全部", style = MaterialTheme.typography.bodyMedium, color = WbColors.Ink)
             }
             Spacer(Modifier.height(4.dp))
             LazyColumn(
@@ -1352,7 +1381,7 @@ private fun TemplatePickerSheet(
                             }
                             .padding(vertical = 8.dp, horizontal = 4.dp),
                     ) {
-                        GlassCheckbox(
+                        WbCheckbox(
                             checked = checked,
                             onCheckedChange = { on ->
                                 if (all) {
@@ -1366,7 +1395,7 @@ private fun TemplatePickerSheet(
                         Text(
                             tpl.name,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1380,10 +1409,10 @@ private fun TemplatePickerSheet(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Spacer(Modifier.weight(1f))
-                GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text("取消", color = GlassColors.InkSoft)
+                WbButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text("取消", color = WbColors.InkSoft)
                 }
-                GlassButton(
+                WbButton(
                     onClick = onSave,
                     filled = true,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),

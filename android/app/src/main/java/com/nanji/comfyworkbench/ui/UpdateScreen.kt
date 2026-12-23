@@ -193,12 +193,12 @@ private fun UpdateMainPage(
                             .clip(RoundedCornerShape(16.dp))
                             .background(
                                 Brush.linearGradient(
-                                    listOf(Color(0xFF65BEFF), GlassColors.Blue, Color(0xFF5559EA))
+                                    listOf(Color(0xFF65BEFF), WbColors.Blue, Color(0xFF5559EA))
                                 )
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        GlassIconView(GlassIcon.Sparkles, Modifier.size(26.dp), tint = Color.White)
+                        WbIconView(WbIcon.Sparkles, Modifier.size(26.dp), tint = Color.White)
                     }
                     Spacer(Modifier.width(13.dp))
                     Column(Modifier.weight(1f)) {
@@ -206,38 +206,38 @@ private fun UpdateMainPage(
                             "像素光束",
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                         )
                         Spacer(Modifier.height(3.dp))
                         Text(
                             "当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                         )
                     }
                     when (state) {
-                        UpdateUiState.Checking -> IosPill("检查中", GlassColors.BlueDeep, GlassColors.BlueSoft)
-                        is UpdateUiState.Available -> IosPill("可更新", GlassColors.BlueDeep, GlassColors.BlueSoft)
-                        is UpdateUiState.UpToDate -> IosPill("已是最新", GlassColors.OkInk, GlassColors.GreenSoft)
-                        is UpdateUiState.Failed -> IosPill("失败", GlassColors.WarnInk, GlassColors.OrangeSoft)
+                        UpdateUiState.Checking -> IosPill("检查中", WbColors.BlueDeep, WbColors.BlueSoft)
+                        is UpdateUiState.Available -> IosPill("可更新", WbColors.BlueDeep, WbColors.BlueSoft)
+                        is UpdateUiState.UpToDate -> IosPill("已是最新", WbColors.OkInk, WbColors.GreenSoft)
+                        is UpdateUiState.Failed -> IosPill("失败", WbColors.WarnInk, WbColors.OrangeSoft)
                         UpdateUiState.Idle -> Unit
                     }
                 }
             }
 
-            GlassSectionLabel("更新")
-            GlassCard(Modifier.fillMaxWidth()) {
+            WbSectionLabel("更新")
+            WbCard(Modifier.fillMaxWidth()) {
                 Text(
                     title,
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
                     fontWeight = FontWeight.Bold,
-                    color = GlassColors.Ink,
+                    color = WbColors.Ink,
                 )
                 Spacer(Modifier.height(5.dp))
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    color = if (state is UpdateUiState.Failed) GlassColors.Warn else GlassColors.InkSoft,
+                    color = if (state is UpdateUiState.Failed) WbColors.Warn else WbColors.InkSoft,
                 )
 
                 if (!download.error.isNullOrBlank()) {
@@ -245,7 +245,7 @@ private fun UpdateMainPage(
                     Text(
                         download.error,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                     )
                 }
 
@@ -257,14 +257,14 @@ private fun UpdateMainPage(
                             .fillMaxWidth()
                             .height(9.dp)
                             .clip(RoundedCornerShape(50))
-                            .background(GlassColors.Surface3),
+                            .background(WbColors.Surface3),
                     ) {
                         Box(
                             Modifier
                                 .fillMaxHeight()
                                 .fillMaxWidth(fraction)
                                 .clip(RoundedCornerShape(50))
-                                .background(GlassColors.Blue),
+                                .background(WbColors.Blue),
                         )
                     }
                     Spacer(Modifier.height(7.dp))
@@ -272,19 +272,19 @@ private fun UpdateMainPage(
                         Text(
                             "下载中 ${download.progress.percentText} · ${download.progress.sizeText}",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             download.progress.speedText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = GlassColors.InkFaint,
+                            color = WbColors.InkFaint,
                         )
                     }
                 }
 
                 Spacer(Modifier.height(14.dp))
-                GlassButton(
+                WbButton(
                     onClick = {
                         if (available != null) onDownloadOrInstall() else onCheck()
                     },
@@ -296,8 +296,8 @@ private fun UpdateMainPage(
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                         Spacer(Modifier.width(8.dp))
                     } else if (!download.installRequested) {
-                        GlassIconView(
-                            if (available != null) GlassIcon.Download else GlassIcon.Refresh,
+                        WbIconView(
+                            if (available != null) WbIcon.Download else WbIcon.Refresh,
                             Modifier.size(17.dp),
                             tint = Color.White,
                         )
@@ -317,40 +317,40 @@ private fun UpdateMainPage(
                 ) {
                     MiniButton(
                         label = "重新检查",
-                        leadingIcon = GlassIcon.Refresh,
+                        leadingIcon = WbIcon.Refresh,
                         enabled = !busy,
-                        color = GlassColors.BlueDeep,
-                        background = GlassColors.BlueSoft,
+                        color = WbColors.BlueDeep,
+                        background = WbColors.BlueSoft,
                         onClick = onCheck,
                     )
                     MiniButton(
                         label = "更新说明",
-                        leadingIcon = GlassIcon.Book,
+                        leadingIcon = WbIcon.Book,
                         onClick = onOpenCurrentLog,
                     )
                     MiniButton(
                         label = "历史版本",
-                        leadingIcon = GlassIcon.Clock,
+                        leadingIcon = WbIcon.Clock,
                         onClick = onOpenHistory,
                     )
                 }
             }
 
             if (available != null && available.updateLog.isNotBlank()) {
-                GlassSectionLabel("更新内容")
-                GlassCard(Modifier.fillMaxWidth()) {
+                WbSectionLabel("更新内容")
+                WbCard(Modifier.fillMaxWidth()) {
                     Text(
                         "v${available.versionName}",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.BlueDeep,
+                        color = WbColors.BlueDeep,
                     )
                     Spacer(Modifier.height(4.dp))
                     ChangelogText(available.updateLog)
                 }
             }
 
-            GlassSectionLabel("设置")
+            WbSectionLabel("设置")
             SettingsGroup(Modifier.fillMaxWidth()) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 13.dp, vertical = 12.dp),
@@ -361,24 +361,24 @@ private fun UpdateMainPage(
                             "自动检查更新",
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "打开 App 时自动检查新版本",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                         )
                     }
                     Spacer(Modifier.width(8.dp))
-                    GlassSwitch(checked = autoCheck, onCheckedChange = onAutoCheckChange)
+                    WbSwitch(checked = autoCheck, onCheckedChange = onAutoCheckChange)
                 }
             }
             Spacer(Modifier.height(10.dp))
             Text(
                 "更新包只从 GitHub Releases 下载，并校验发布者为 nanji0710/comfyui。",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 16.sp),
-                color = GlassColors.InkFaint,
+                color = WbColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
         }
@@ -410,14 +410,14 @@ private fun ChangelogPage(
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
         ) {
             if (!history) {
-                GlassSectionLabel("本次更新")
-                GlassCard(Modifier.fillMaxWidth()) {
+                WbSectionLabel("本次更新")
+                WbCard(Modifier.fillMaxWidth()) {
                     if (available != null) {
                         Text(
                             "v${available.versionName}" + available.updateDate.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty(),
                             style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                         )
                         Spacer(Modifier.height(6.dp))
                         ChangelogText(available.updateLog.ifBlank { "这个版本没有附带更新说明。" })
@@ -426,13 +426,13 @@ private fun ChangelogPage(
                             "当前版本 ${BuildConfig.VERSION_NAME}",
                             style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
                             "当前已经是最新版本，暂无新的更新说明。",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 20.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                         )
                     }
                 }
@@ -440,35 +440,35 @@ private fun ChangelogPage(
                 Text(
                     "正在从 GitHub 获取历史版本日志…",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     modifier = Modifier.padding(vertical = 16.dp, horizontal = 4.dp),
                 )
             } else if (releases != null) {
                 if (releases.isEmpty()) {
-                    GlassCard(Modifier.fillMaxWidth()) {
+                    WbCard(Modifier.fillMaxWidth()) {
                         Text(
                             "还没有发布记录。",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                         )
                     }
                 } else {
                     releases.forEachIndexed { index, release ->
                         if (index > 0) Spacer(Modifier.height(10.dp))
-                        GlassCard(Modifier.fillMaxWidth()) {
+                        WbCard(Modifier.fillMaxWidth()) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     "v${release.version}",
                                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = GlassColors.Ink,
+                                    color = WbColors.Ink,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (release.date.isNotBlank()) {
                                     Text(
                                         release.date,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                        color = GlassColors.InkFaint,
+                                        color = WbColors.InkFaint,
                                     )
                                 }
                             }
@@ -478,18 +478,18 @@ private fun ChangelogPage(
                     }
                 }
             } else if (failed) {
-                GlassCard(Modifier.fillMaxWidth()) {
+                WbCard(Modifier.fillMaxWidth()) {
                     Text(
                         "暂时连不上 GitHub，请检查网络后重试。",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                        color = GlassColors.Warn,
+                        color = WbColors.Warn,
                     )
                     Spacer(Modifier.height(10.dp))
                     MiniButton(
                         label = "重试",
-                        leadingIcon = GlassIcon.Refresh,
-                        color = GlassColors.BlueDeep,
-                        background = GlassColors.BlueSoft,
+                        leadingIcon = WbIcon.Refresh,
+                        color = WbColors.BlueDeep,
+                        background = WbColors.BlueSoft,
                         onClick = onRetry,
                     )
                 }
@@ -506,7 +506,7 @@ private fun ChangelogText(text: String) {
             Text(
                 "暂无更新说明",
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
             )
         } else {
             lines.forEach { line ->
@@ -517,13 +517,13 @@ private fun ChangelogText(text: String) {
                                 "•",
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = GlassColors.Blue,
+                                color = WbColors.Blue,
                             )
                             Spacer(Modifier.width(7.dp))
                             Text(
                                 line.trimStart('-', '•', ' ').trim(),
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 20.sp),
-                                color = GlassColors.InkSoft,
+                                color = WbColors.InkSoft,
                             )
                         }
                     }
@@ -532,7 +532,7 @@ private fun ChangelogText(text: String) {
                             line.trimStart('#').trim(),
                             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                             modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                         )
                     }
@@ -540,7 +540,7 @@ private fun ChangelogText(text: String) {
                         Text(
                             line,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 20.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                     }

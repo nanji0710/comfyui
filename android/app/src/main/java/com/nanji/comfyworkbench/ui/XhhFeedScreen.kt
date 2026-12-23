@@ -176,15 +176,15 @@ internal fun XhhFeedScreen(
             when {
                 loggedIn == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = WbColors.Blue)
                         Spacer(Modifier.height(10.dp))
-                        Text("正在检查小黑盒登录状态…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                        Text("正在检查小黑盒登录状态…", style = MaterialTheme.typography.bodySmall, color = WbColors.InkSoft)
                     }
                 }
                 loggedIn == false && posts.isEmpty() -> Column(Modifier.fillMaxSize()) {
                     if (error != null) {
                         EmptyState(
-                            icon = GlassIcon.Info,
+                            icon = WbIcon.Info,
                             title = "读取失败",
                             message = error.orEmpty(),
                             actionLabel = "重试",
@@ -194,7 +194,7 @@ internal fun XhhFeedScreen(
                         )
                     } else {
                         EmptyState(
-                            icon = GlassIcon.Lock,
+                            icon = WbIcon.Lock,
                             title = "先登录小黑盒",
                             message = "首次使用需要登录小黑盒账号，登录后即可浏览 AI 生图提示词推荐。",
                             actionLabel = "登录小黑盒",
@@ -204,7 +204,7 @@ internal fun XhhFeedScreen(
                 }
                 posts.isEmpty() && loading -> Loading()
                 posts.isEmpty() && error != null -> EmptyState(
-                    icon = GlassIcon.Info,
+                    icon = WbIcon.Info,
                     title = "读取小黑盒推荐失败",
                     message = error.orEmpty(),
                     actionLabel = "重试",
@@ -222,11 +222,11 @@ internal fun XhhFeedScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = GlassColors.Blue)
+                            WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = WbColors.Blue)
                             Text(
                                 "AI 生图提示词 · 点开帖子自动识别正反向提示词",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = GlassColors.InkSoft,
+                                color = WbColors.InkSoft,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -242,22 +242,22 @@ internal fun XhhFeedScreen(
                         ) {
                             when {
                                 loadingMore -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("正在加载更多…", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
+                                    Text("正在加载更多…", style = MaterialTheme.typography.labelSmall, color = WbColors.InkSoft)
                                 }
                                 error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(error.orEmpty(), style = MaterialTheme.typography.labelSmall, color = GlassColors.Danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                    Text(error.orEmpty(), style = MaterialTheme.typography.labelSmall, color = WbColors.Danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(8.dp))
                                     MiniButton("重试", onClick = { loadFeed(false) })
                                 }
                                 loading -> Row(verticalAlignment = Alignment.CenterVertically) {
-                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                                    CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                                     Spacer(Modifier.width(8.dp))
-                                    Text("正在刷新推荐…", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkSoft)
+                                    Text("正在刷新推荐…", style = MaterialTheme.typography.labelSmall, color = WbColors.InkSoft)
                                 }
-                                !hasMore -> Text("暂时没有更多了", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
-                                else -> Text("上滑加载更多", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
+                                !hasMore -> Text("暂时没有更多了", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
+                                else -> Text("上滑加载更多", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
                             }
                         }
                     }
@@ -297,7 +297,7 @@ internal fun XhhFeedScreen(
 
 @Composable
 private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
-    GlassCard(
+    WbCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = onClick,
         contentPadding = PaddingValues(14.dp),
@@ -312,7 +312,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
                     post.title.trim().ifBlank { "小黑盒帖子" },
                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp, lineHeight = 20.sp),
                     fontWeight = FontWeight.Bold,
-                    color = GlassColors.Ink,
+                    color = WbColors.Ink,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -322,12 +322,12 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     if (post.topics.isNotEmpty()) {
-                        IosPill(post.topics.first(), GlassColors.BlueDeep, GlassColors.BlueSoft)
+                        IosPill(post.topics.first(), WbColors.BlueDeep, WbColors.BlueSoft)
                     }
                     Text(
                         post.author.ifBlank { "小黑盒用户" },
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = GlassColors.InkSoft,
+                        color = WbColors.InkSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -336,7 +336,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
                         Text(
                             timeAgo(post.createdAt.toDouble()),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = GlassColors.InkFaint,
+                            color = WbColors.InkFaint,
                             maxLines = 1,
                         )
                     }
@@ -345,10 +345,10 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
             Box(
                 Modifier
                     .size(30.dp)
-                    .background(GlassColors.PurpleSoft, RoundedCornerShape(10.dp)),
+                    .background(WbColors.PurpleSoft, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                GlassIconView(GlassIcon.ChevronRight, Modifier.size(15.dp), tint = GlassColors.Purple)
+                WbIconView(WbIcon.ChevronRight, Modifier.size(15.dp), tint = WbColors.Purple)
             }
         }
         if (post.description.isNotBlank()) {
@@ -356,7 +356,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
             Text(
                 post.description,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis,
             )

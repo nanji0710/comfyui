@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.sp
 /* ───────────────────────── 底栏 ───────────────────────── */
 
 /** 底部页签：图标 + 文字（线框图标，全局统一，不再用 emoji）。 */
-data class GlassTab(val icon: GlassIcon, val label: String)
+data class WbTab(val icon: WbIcon, val label: String)
 
 private val BarShape = RoundedCornerShape(25.dp)
 
@@ -46,8 +46,8 @@ private val BarShape = RoundedCornerShape(25.dp)
  * 四个一级入口始终固定为：创作 / 作品 / 任务 / 我的。
  */
 @Composable
-fun GlassBottomBar(
-    items: List<GlassTab>,
+fun WbBottomBar(
+    items: List<WbTab>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -68,7 +68,7 @@ fun GlassBottomBar(
             .height(height)
             .liquidGlass(
                 shape = BarShape,
-                tone = GlassTone.Frost,
+                tone = WbTone.Surface,
                 elevation = 18.dp,
                 borderAlpha = 1f,
             ),
@@ -84,7 +84,7 @@ fun GlassBottomBar(
                     .width(cell)
                     .fillMaxHeight()
                     .padding(horizontal = 3.dp, vertical = 7.dp)
-                    .background(GlassColors.BlueSoft, RoundedCornerShape(18.dp)),
+                    .background(WbColors.BlueSoft, RoundedCornerShape(18.dp)),
             )
         }
 
@@ -110,10 +110,10 @@ fun GlassBottomBar(
                     verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    GlassIconView(
+                    WbIconView(
                         tab.icon,
                         Modifier.size(22.dp),
-                        tint = if (selected) GlassColors.Blue else GlassColors.InkFaint,
+                        tint = if (selected) WbColors.Blue else WbColors.InkFaint,
                     )
                     Text(
                         tab.label,
@@ -121,7 +121,7 @@ fun GlassBottomBar(
                             fontSize = 10.5.sp,
                             lineHeight = 12.sp,
                         ),
-                        color = if (selected) GlassColors.Blue else GlassColors.InkFaint,
+                        color = if (selected) WbColors.Blue else WbColors.InkFaint,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     )
                 }
@@ -141,8 +141,8 @@ fun Modifier.fadeIntoPageBottom(fade: Dp = 72.dp): Modifier = this
         drawRect(
             brush = Brush.verticalGradient(
                 0f to Color.Transparent,
-                0.55f to GlassColors.PageBottom.copy(alpha = 0.55f),
-                1f to GlassColors.PageBottom,
+                0.55f to WbColors.PageBottom.copy(alpha = 0.55f),
+                1f to WbColors.PageBottom,
                 startY = size.height - h,
                 endY = size.height,
             )

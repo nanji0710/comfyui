@@ -313,12 +313,12 @@ fun XhhImportSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -332,10 +332,10 @@ fun XhhImportSheet(
                     Text(
                         "粘贴帖子链接或分享口令",
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = GlassColors.InkSoft,
+                        color = WbColors.InkSoft,
                     )
                     Spacer(Modifier.height(12.dp))
-                    GlassTextField(
+                    WbTextField(
                         value = link,
                         onValueChange = { link = it; inputError = null },
                         label = "帖子链接",
@@ -355,9 +355,9 @@ fun XhhImportSheet(
                                 .size(7.dp)
                                 .background(
                                     when (status) {
-                                        true -> GlassColors.Green
-                                        false -> GlassColors.Warn
-                                        null -> GlassColors.InkFaint
+                                        true -> WbColors.Green
+                                        false -> WbColors.Warn
+                                        null -> WbColors.InkFaint
                                     },
                                     CircleShape,
                                 ),
@@ -370,7 +370,7 @@ fun XhhImportSheet(
                                 null -> "正在检查登录状态…"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                             modifier = Modifier.weight(1f),
                         )
                         if (status != null) {
@@ -378,7 +378,7 @@ fun XhhImportSheet(
                                 if (status) "切换" else "去登录",
                                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                 fontWeight = FontWeight.SemiBold,
-                                color = GlassColors.Blue,
+                                color = WbColors.Blue,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(8.dp))
                                     .clickable(interactionSource = null, indication = null) {
@@ -394,18 +394,18 @@ fun XhhImportSheet(
                         Text(
                             message,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = GlassColors.Danger,
+                            color = WbColors.Danger,
                         )
                     }
                     Spacer(Modifier.height(10.dp))
-                    GlassButton(
+                    WbButton(
                         onClick = { startExtract() },
                         enabled = link.isNotBlank() && !extracting,
                         filled = true,
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 15.dp),
                     ) {
-                        GlassIconView(GlassIcon.Sparkles, Modifier.size(17.dp), tint = Color.White)
+                        WbIconView(WbIcon.Sparkles, Modifier.size(17.dp), tint = Color.White)
                         Spacer(Modifier.width(8.dp))
                         Text(
                             "提取提示词",
@@ -427,23 +427,23 @@ fun XhhImportSheet(
                     Box(
                         Modifier
                             .size(62.dp)
-                            .background(GlassColors.BlueSoft, RoundedCornerShape(20.dp)),
+                            .background(WbColors.BlueSoft, RoundedCornerShape(20.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = WbColors.Blue)
                     }
                     Spacer(Modifier.height(14.dp))
                     Text(
                         "正在读取帖子正文…",
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.Ink,
+                        color = WbColors.Ink,
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
                         loadingUrl.replace(Regex("^https?://"), "").take(64),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = GlassColors.InkFaint,
+                        color = WbColors.InkFaint,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         textAlign = TextAlign.Center,
@@ -488,14 +488,14 @@ fun XhhImportSheet(
                             Box(
                                 Modifier
                                     .size(38.dp)
-                                    .background(GlassColors.PurpleSoft, RoundedCornerShape(12.dp)),
+                                    .background(WbColors.PurpleSoft, RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     (post?.author?.trim()?.take(1).orEmpty().ifBlank { "黑" }),
                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = GlassColors.Purple,
+                                    color = WbColors.Purple,
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
@@ -504,7 +504,7 @@ fun XhhImportSheet(
                                     post?.title?.trim().orEmpty().ifBlank { "小黑盒帖子" },
                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = GlassColors.Ink,
+                                    color = WbColors.Ink,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -516,21 +516,21 @@ fun XhhImportSheet(
                                         if (dateText.isNotBlank()) append(" · ").append(dateText)
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                    color = GlassColors.InkFaint,
+                                    color = WbColors.InkFaint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            IosPill("已识别", GlassColors.BlueDeep, GlassColors.BlueSoft)
+                            IosPill("已识别", WbColors.BlueDeep, WbColors.BlueSoft)
                         }
                         Spacer(Modifier.height(12.dp))
                         if (hasPositive) {
                             XhhResultCard(
                                 title = "正向提示词",
                                 pill = "正向",
-                                pillColor = GlassColors.Purple,
-                                pillBackground = GlassColors.PurpleSoft,
+                                pillColor = WbColors.Purple,
+                                pillBackground = WbColors.PurpleSoft,
                                 checked = positiveChecked,
                                 onCheckedChange = { positiveChecked = it },
                                 value = positiveText,
@@ -545,8 +545,8 @@ fun XhhImportSheet(
                             XhhResultCard(
                                 title = "反向提示词",
                                 pill = "反向",
-                                pillColor = GlassColors.WarnInk,
-                                pillBackground = GlassColors.OrangeSoft,
+                                pillColor = WbColors.WarnInk,
+                                pillBackground = WbColors.OrangeSoft,
                                 checked = negativeChecked,
                                 onCheckedChange = { negativeChecked = it },
                                 value = negativeText,
@@ -565,10 +565,10 @@ fun XhhImportSheet(
                                 Text(
                                     "填入方式",
                                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                    color = GlassColors.InkSoft,
+                                    color = WbColors.InkSoft,
                                     modifier = Modifier.weight(1f),
                                 )
-                                GlassSegmented(
+                                WbSegmented(
                                     options = listOf("替换", "追加"),
                                     selectedIndex = if (fillAppend) 1 else 0,
                                     onSelect = { fillAppend = it == 1 },
@@ -578,13 +578,13 @@ fun XhhImportSheet(
                             Spacer(Modifier.height(10.dp))
                         }
                     }
-                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         if (onFill != null) {
-                            GlassButton(
+                            WbButton(
                                 onClick = { prepareSave() },
                                 enabled = canFill,
                                 modifier = Modifier.weight(1f),
@@ -592,12 +592,12 @@ fun XhhImportSheet(
                             ) {
                                 Text(
                                     "存入词库",
-                                    color = GlassColors.Ink,
+                                    color = WbColors.Ink,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 14.sp,
                                 )
                             }
-                            GlassButton(
+                            WbButton(
                                 onClick = {
                                     val p = if (positiveChecked) positiveText.trim() else ""
                                     val n = if (negativeChecked) negativeText.trim() else ""
@@ -616,7 +616,7 @@ fun XhhImportSheet(
                                 )
                             }
                         } else {
-                            GlassButton(
+                            WbButton(
                                 onClick = { prepareSave() },
                                 enabled = canFill,
                                 filled = true,
@@ -650,7 +650,7 @@ fun XhhImportSheet(
                         Text(
                             "来源：小黑盒 · ${post?.title?.trim().orEmpty().ifBlank { "帖子" }}",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -658,8 +658,8 @@ fun XhhImportSheet(
                         if (hasPositive) {
                             XhhSaveRow(
                                 pill = "正向",
-                                pillColor = GlassColors.Purple,
-                                pillBackground = GlassColors.PurpleSoft,
+                                pillColor = WbColors.Purple,
+                                pillBackground = WbColors.PurpleSoft,
                                 checked = savePositiveChecked && "positive" !in savedKinds,
                                 enabled = "positive" !in savedKinds,
                                 onCheckedChange = { savePositiveChecked = it; saveError = null },
@@ -673,8 +673,8 @@ fun XhhImportSheet(
                         if (hasNegative) {
                             XhhSaveRow(
                                 pill = "反向",
-                                pillColor = GlassColors.WarnInk,
-                                pillBackground = GlassColors.OrangeSoft,
+                                pillColor = WbColors.WarnInk,
+                                pillBackground = WbColors.OrangeSoft,
                                 checked = saveNegativeChecked && "negative" !in savedKinds,
                                 enabled = "negative" !in savedKinds,
                                 onCheckedChange = { saveNegativeChecked = it; saveError = null },
@@ -689,8 +689,8 @@ fun XhhImportSheet(
                             Row(
                                 Modifier
                                     .fillMaxWidth()
-                                    .background(GlassColors.Surface, RoundedCornerShape(16.dp))
-                                    .border(1.dp, GlassColors.Line, RoundedCornerShape(16.dp))
+                                    .background(WbColors.Surface, RoundedCornerShape(16.dp))
+                                    .border(1.dp, WbColors.Line, RoundedCornerShape(16.dp))
                                     .padding(horizontal = 13.dp, vertical = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -699,16 +699,16 @@ fun XhhImportSheet(
                                         "共享给所有账号",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
                                         fontWeight = FontWeight.SemiBold,
-                                        color = GlassColors.Ink,
+                                        color = WbColors.Ink,
                                     )
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         "所有账号可见，不可修改",
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                        color = GlassColors.InkFaint,
+                                        color = WbColors.InkFaint,
                                     )
                                 }
-                                GlassSwitch(checked = share, onCheckedChange = { share = it })
+                                WbSwitch(checked = share, onCheckedChange = { share = it })
                             }
                             Spacer(Modifier.height(10.dp))
                         }
@@ -717,17 +717,17 @@ fun XhhImportSheet(
                             Text(
                                 message,
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
-                                color = GlassColors.Danger,
+                                color = WbColors.Danger,
                             )
                             Spacer(Modifier.height(8.dp))
                         }
                     }
-                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+                    Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        GlassButton(
+                        WbButton(
                             onClick = { step = XhhStep.Preview },
                             enabled = !saving,
                             modifier = Modifier.weight(1f),
@@ -735,12 +735,12 @@ fun XhhImportSheet(
                         ) {
                             Text(
                                 "返回",
-                                color = GlassColors.Ink,
+                                color = WbColors.Ink,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 14.sp,
                             )
                         }
-                        GlassButton(
+                        WbButton(
                             onClick = { saveSelected() },
                             enabled = !saving && canSaveSelection,
                             filled = true,
@@ -777,12 +777,12 @@ fun XhhLoginSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -928,12 +928,12 @@ fun XhhPostExtractSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -951,14 +951,14 @@ fun XhhPostExtractSheet(
                     Box(
                         Modifier
                             .size(38.dp)
-                            .background(GlassColors.PurpleSoft, RoundedCornerShape(12.dp)),
+                            .background(WbColors.PurpleSoft, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             post.author.trim().take(1).ifBlank { "黑" },
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Purple,
+                            color = WbColors.Purple,
                         )
                     }
                     Spacer(Modifier.width(10.dp))
@@ -967,7 +967,7 @@ fun XhhPostExtractSheet(
                             post.title.trim().ifBlank { "小黑盒帖子" },
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 18.sp),
                             fontWeight = FontWeight.Bold,
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -978,7 +978,7 @@ fun XhhPostExtractSheet(
                                 if (post.author.isNotBlank()) append(" · ").append(post.author)
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = GlassColors.InkFaint,
+                            color = WbColors.InkFaint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -988,12 +988,12 @@ fun XhhPostExtractSheet(
                 when {
                     loading -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                             Spacer(Modifier.width(8.dp))
                             Text(
                                 "正在读取帖子并识别提示词…",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = GlassColors.InkSoft,
+                                color = WbColors.InkSoft,
                             )
                         }
                         Spacer(Modifier.height(12.dp))
@@ -1004,15 +1004,15 @@ fun XhhPostExtractSheet(
                         Text(
                             error.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
-                            color = GlassColors.Danger,
+                            color = WbColors.Danger,
                         )
                         Spacer(Modifier.height(10.dp))
-                        GlassButton(
+                        WbButton(
                             onClick = { extract() },
                             enabled = !loading,
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text("重试", color = GlassColors.Ink, fontWeight = FontWeight.SemiBold)
+                            Text("重试", color = WbColors.Ink, fontWeight = FontWeight.SemiBold)
                         }
                         Spacer(Modifier.height(10.dp))
                     }
@@ -1021,8 +1021,8 @@ fun XhhPostExtractSheet(
                             XhhResultCard(
                                 title = "正向提示词",
                                 pill = "正向",
-                                pillColor = GlassColors.Purple,
-                                pillBackground = GlassColors.PurpleSoft,
+                                pillColor = WbColors.Purple,
+                                pillBackground = WbColors.PurpleSoft,
                                 checked = positiveChecked,
                                 onCheckedChange = { positiveChecked = it },
                                 value = positiveText,
@@ -1037,8 +1037,8 @@ fun XhhPostExtractSheet(
                             XhhResultCard(
                                 title = "反向提示词",
                                 pill = "反向",
-                                pillColor = GlassColors.WarnInk,
-                                pillBackground = GlassColors.OrangeSoft,
+                                pillColor = WbColors.WarnInk,
+                                pillBackground = WbColors.OrangeSoft,
                                 checked = negativeChecked,
                                 onCheckedChange = { negativeChecked = it },
                                 value = negativeText,
@@ -1053,30 +1053,30 @@ fun XhhPostExtractSheet(
                             Text(
                                 "这篇帖子没有识别到正向或反向提示词（可能提示词在图片里或正文没有文字）。",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = GlassColors.InkSoft,
+                                color = WbColors.InkSoft,
                             )
                             Spacer(Modifier.height(10.dp))
                         }
                         saveError?.let {
-                            Text(it, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = WbColors.Danger)
                             Spacer(Modifier.height(8.dp))
                         }
                     }
                 }
             }
-            Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+            Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                GlassButton(
+                WbButton(
                     onClick = onDismiss,
                     modifier = Modifier.weight(1f),
                     contentPadding = PaddingValues(vertical = 14.dp),
                 ) {
-                    Text("关闭", color = GlassColors.Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("关闭", color = WbColors.Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 }
-                GlassButton(
+                WbButton(
                     onClick = { saveSelected() },
                     enabled = result != null && canSave && !saving && !loading,
                     filled = true,
@@ -1109,18 +1109,18 @@ private fun XhhSheetHeader(title: String, onClose: () -> Unit) {
             title,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
             fontWeight = FontWeight.Bold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             modifier = Modifier.weight(1f),
         )
         Box(
             Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .background(GlassColors.FillStrong)
+                .background(WbColors.FillStrong)
                 .clickable(interactionSource = null, indication = null, onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(GlassIcon.Close, Modifier.size(16.dp), tint = GlassColors.InkSoft)
+            WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.InkSoft)
         }
     }
 }
@@ -1140,24 +1140,24 @@ private fun XhhResultCard(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(GlassColors.Surface, shape)
-            .border(1.dp, GlassColors.Line, shape)
+            .background(WbColors.Surface, shape)
+            .border(1.dp, WbColors.Line, shape)
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassCheckbox(checked = checked, onCheckedChange = onCheckedChange)
+            WbCheckbox(checked = checked, onCheckedChange = onCheckedChange)
             Spacer(Modifier.width(8.dp))
             Text(
                 title,
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 modifier = Modifier.weight(1f),
             )
             IosPill(pill, pillColor, pillBackground)
         }
         Spacer(Modifier.height(8.dp))
-        GlassTextField(
+        WbTextField(
             value = value,
             onValueChange = onValueChange,
             label = "",
@@ -1171,13 +1171,13 @@ private fun XhhResultCard(
             Text(
                 "可以直接修改",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkFaint,
+                color = WbColors.InkFaint,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 "${value.length} / 2000",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkFaint,
+                color = WbColors.InkFaint,
             )
         }
     }
@@ -1200,12 +1200,12 @@ private fun XhhSaveRow(
     Column(
         Modifier
             .fillMaxWidth()
-            .background(GlassColors.Surface, shape)
-            .border(1.dp, GlassColors.Line, shape)
+            .background(WbColors.Surface, shape)
+            .border(1.dp, WbColors.Line, shape)
             .padding(12.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            GlassCheckbox(
+            WbCheckbox(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = enabled,
@@ -1213,7 +1213,7 @@ private fun XhhSaveRow(
             Spacer(Modifier.width(8.dp))
             IosPill(pill, pillColor, pillBackground)
             Spacer(Modifier.width(8.dp))
-            GlassTextField(
+            WbTextField(
                 value = name,
                 onValueChange = onNameChange,
                 label = "",
@@ -1224,14 +1224,14 @@ private fun XhhSaveRow(
             )
             if (saved) {
                 Spacer(Modifier.width(6.dp))
-                IosPill("已保存", GlassColors.Green, GlassColors.GreenSoft)
+                IosPill("已保存", WbColors.Green, WbColors.GreenSoft)
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
             preview.replace("\n", " "),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
-            color = GlassColors.InkSoft,
+            color = WbColors.InkSoft,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1253,7 +1253,7 @@ private fun XhhSkeleton() {
                 Modifier
                     .fillMaxWidth(fraction)
                     .height(12.dp)
-                    .background(GlassColors.FillStrong.copy(alpha = alpha), RoundedCornerShape(6.dp)),
+                    .background(WbColors.FillStrong.copy(alpha = alpha), RoundedCornerShape(6.dp)),
             )
             Spacer(Modifier.height(9.dp))
         }
@@ -1435,10 +1435,10 @@ private fun XhhLoginPanel(
         Text(
             if (force) "登录新账号将替换当前小黑盒登录" else "登录一次后长期有效",
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-            color = GlassColors.InkSoft,
+            color = WbColors.InkSoft,
         )
         Spacer(Modifier.height(12.dp))
-        GlassSegmented(
+        WbSegmented(
             options = listOf("扫码登录", "手机验证码"),
             selectedIndex = tab,
             onSelect = { tab = it; phoneError = null },
@@ -1454,7 +1454,7 @@ private fun XhhLoginPanel(
                     Modifier
                         .size(206.dp)
                         .background(Color.White, RoundedCornerShape(20.dp))
-                        .border(1.dp, GlassColors.Line, RoundedCornerShape(20.dp))
+                        .border(1.dp, WbColors.Line, RoundedCornerShape(20.dp))
                         .padding(8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1471,44 +1471,44 @@ private fun XhhLoginPanel(
                             Text(
                                 "二维码加载失败",
                                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
-                                color = GlassColors.InkSoft,
+                                color = WbColors.InkSoft,
                             )
                             Spacer(Modifier.height(8.dp))
                             MiniButton("刷新", onClick = { qrNonce += 1 })
                         }
                     } else {
-                        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.5.dp, color = WbColors.Blue)
                     }
                 }
                 Spacer(Modifier.height(10.dp))
                 Text(
                     "打开小黑盒 App 扫一扫",
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                 )
                 Spacer(Modifier.height(8.dp))
                 when (qrStatus) {
                     "loading" -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Spacer(Modifier.width(7.dp))
-                        Text("正在获取二维码…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = GlassColors.InkFaint)
+                        Text("正在获取二维码…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = WbColors.InkFaint)
                     }
                     "waiting" -> Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Spacer(Modifier.width(7.dp))
-                        Text("等待扫码登录…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = GlassColors.InkFaint)
+                        Text("等待扫码登录…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = WbColors.InkFaint)
                     }
                     "scanned" -> Text(
                         "扫描成功，请在手机上确认",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.Green,
+                        color = WbColors.Green,
                     )
                     "expired" -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             "二维码已失效",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = GlassColors.InkSoft,
+                            color = WbColors.InkSoft,
                         )
                         Spacer(Modifier.height(6.dp))
                         MiniButton("刷新二维码", onClick = { qrNonce += 1 })
@@ -1517,7 +1517,7 @@ private fun XhhLoginPanel(
                         Text(
                             qrError ?: "二维码加载失败",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = GlassColors.Danger,
+                            color = WbColors.Danger,
                             textAlign = TextAlign.Center,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -1533,10 +1533,10 @@ private fun XhhLoginPanel(
                         "+86",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.InkSoft,
+                        color = WbColors.InkSoft,
                     )
                     Spacer(Modifier.width(8.dp))
-                    GlassTextField(
+                    WbTextField(
                         value = phone,
                         onValueChange = { phone = it.filter { ch -> ch.isDigit() }.take(11); phoneError = null },
                         label = "",
@@ -1548,7 +1548,7 @@ private fun XhhLoginPanel(
                 }
                 Spacer(Modifier.height(9.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    GlassTextField(
+                    WbTextField(
                         value = code,
                         onValueChange = { code = it.filter { ch -> ch.isDigit() }.take(6); phoneError = null },
                         label = "",
@@ -1558,7 +1558,7 @@ private fun XhhLoginPanel(
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
-                    GlassButton(
+                    WbButton(
                         onClick = { sendCode() },
                         enabled = !sending && countdown == 0 && phone.length == 11,
                         modifier = Modifier.width(108.dp),
@@ -1572,7 +1572,7 @@ private fun XhhLoginPanel(
                             },
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = if (!sending && countdown == 0 && phone.length == 11) GlassColors.BlueDeep else GlassColors.InkFaint,
+                            color = if (!sending && countdown == 0 && phone.length == 11) WbColors.BlueDeep else WbColors.InkFaint,
                             maxLines = 1,
                         )
                     }
@@ -1582,11 +1582,11 @@ private fun XhhLoginPanel(
                     Text(
                         message,
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                     )
                 }
                 Spacer(Modifier.height(14.dp))
-                GlassButton(
+                WbButton(
                     onClick = { loginWithCode() },
                     enabled = !signingIn && phone.length == 11 && code.isNotBlank(),
                     filled = true,

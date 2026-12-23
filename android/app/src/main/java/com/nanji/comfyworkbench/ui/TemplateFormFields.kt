@@ -1,0 +1,772 @@
+package com.nanji.comfyworkbench.ui
+
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.nanji.comfyworkbench.data.ApiException
+import com.nanji.comfyworkbench.data.GalleryRun
+import com.nanji.comfyworkbench.data.GenerationIsland
+import com.nanji.comfyworkbench.data.GenerationIslandService
+import com.nanji.comfyworkbench.data.ImageRef
+import com.nanji.comfyworkbench.data.Notifications
+import com.nanji.comfyworkbench.data.ParamSpec
+import com.nanji.comfyworkbench.data.PromptPack
+import com.nanji.comfyworkbench.data.PromptThemeOption
+import com.nanji.comfyworkbench.data.QueueRun
+import com.nanji.comfyworkbench.data.RunInfo
+import com.nanji.comfyworkbench.data.RunMonitor
+import com.nanji.comfyworkbench.data.TemplateDetail
+import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
+import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
+import com.nanji.comfyworkbench.data.prepareImageForUpload
+import com.nanji.comfyworkbench.data.randomSeedKeysForSubmit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import java.math.BigDecimal
+
+
+/* ───────────────────────── 参数控件 ───────────────────────── */
+
+@Composable
+internal fun ChoiceField(
+    spec: ParamSpec,
+    value: String?,
+    enabled: Boolean,
+    onChange: (String) -> Unit,
+) {
+    var sheet by remember { mutableStateOf(false) }
+    val current = value.orEmpty().ifBlank { spec.options.firstOrNull().orEmpty() }
+    val shortOptions = spec.options.size <= 4 && spec.options.sumOf { it.length } <= 26
+    if (shortOptions) {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    spec.label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = WbColors.TextStrong,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!enabled) {
+                    WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkFaint)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                spec.options.forEach { option ->
+                    ChoicePill(
+                        label = option,
+                        selected = option == current,
+                        onClick = { onChange(option) },
+                        enabled = enabled,
+                        showLock = true,
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .clickable(enabled = enabled) { sheet = true }
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            spec.label,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = WbColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(10.dp))
+        Text(
+            current,
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+            color = WbColors.InkSoft,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 136.dp),
+        )
+        Spacer(Modifier.width(6.dp))
+        if (!enabled) {
+            Box(
+                Modifier
+                    .size(24.dp)
+                    .background(WbColors.Fill, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkSoft)
+            }
+            Spacer(Modifier.width(5.dp))
+        }
+        WbChevron(Modifier.size(16.dp))
+    }
+    if (sheet && enabled) {
+        OptionSheet(
+            title = spec.label,
+            options = spec.options,
+            selected = current,
+            onSelect = onChange,
+            onDismiss = { sheet = false },
+        )
+    }
+}
+
+@Composable
+internal fun ParamField(
+    api: WorkbenchApi,
+    context: android.content.Context,
+    spec: ParamSpec,
+    value: Any?,
+    isAdmin: Boolean,
+    seedRandom: Boolean? = null,
+    onToggleSeedRandom: (() -> Unit)? = null,
+    onChange: (Any?) -> Unit,
+) {
+    when (spec.type) {
+        "bool" -> {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        spec.label,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                        color = WbColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (!isAdmin) {
+                        Spacer(Modifier.width(6.dp))
+                        WbIconView(WbIcon.Lock, Modifier.size(13.dp), tint = WbColors.InkFaint)
+                    }
+                }
+                Spacer(Modifier.width(10.dp))
+                WbSwitch(checked = value == true, onCheckedChange = { onChange(it) }, enabled = isAdmin)
+            }
+        }
+
+        "select" -> {
+            var sheet by remember { mutableStateOf(false) }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = isAdmin) { sheet = true }
+                    .padding(vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    spec.label,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                    color = WbColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text(
+                    (value as? String).orEmpty().ifBlank { "选择…" },
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                    color = WbColors.InkSoft,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 140.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                if (!isAdmin) {
+                    Box(
+                        Modifier.size(24.dp).background(WbColors.Fill, RoundedCornerShape(8.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkSoft)
+                    }
+                    Spacer(Modifier.width(5.dp))
+                }
+                WbChevron(Modifier.size(16.dp))
+            }
+            if (sheet && isAdmin) {
+                OptionSheet(
+                    title = spec.label,
+                    options = spec.options,
+                    selected = value as? String,
+                    onSelect = { onChange(it) },
+                    onDismiss = { sheet = false },
+                )
+            }
+        }
+
+        "number" -> {
+            if (spec.random && seedRandom != null) {
+                val random = seedRandom
+                Column(Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            spec.label,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                            color = WbColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        WbSegmented(
+                            options = listOf("随机", "固定"),
+                            selectedIndex = if (random) 0 else 1,
+                            onSelect = { index ->
+                                val wantRandom = index == 0
+                                if (wantRandom != random) onToggleSeedRandom?.invoke()
+                            },
+                            modifier = Modifier.width(116.dp),
+                        )
+                    }
+                    if (!random) {
+                        Spacer(Modifier.height(8.dp))
+                        WbTextField(
+                            enabled = true,
+                            value = formatNumberValue(value, spec.integer),
+                            onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
+                            label = "",
+                            placeholder = "固定种子值",
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+                            ),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        spec.label,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                        color = WbColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!isAdmin) {
+                        Spacer(Modifier.width(6.dp))
+                        Box(
+                            Modifier.size(24.dp).background(WbColors.Fill, RoundedCornerShape(8.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkSoft)
+                        }
+                        Spacer(Modifier.width(6.dp))
+                    } else {
+                        Spacer(Modifier.width(8.dp))
+                    }
+                    WbTextField(
+                        enabled = isAdmin,
+                        value = formatNumberValue(value, spec.integer),
+                        onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
+                        label = "",
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+                        ),
+                        modifier = Modifier.width(132.dp),
+                    )
+                }
+            }
+        }
+
+        "image" -> ReferenceImageField(api, spec, value, onChange)
+
+        else -> WbTextField(
+            value = value?.toString().orEmpty(),
+            onValueChange = { onChange(it) },
+            label = spec.label,
+            enabled = isAdmin,
+            minLines = if (spec.multiline) 3 else 1,
+            maxLines = if (spec.multiline) 8 else 3,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
+}
+
+@Composable
+internal fun ReferenceImageField(
+    api: WorkbenchApi,
+    spec: ParamSpec,
+    value: Any?,
+    onChange: (Any?) -> Unit,
+) {
+    // 受控于表单值：草稿在首帧后才恢复、或切换模板时，参考图文件名都能同步显示。
+    val name = (value as? String).orEmpty()
+    var uploading by remember { mutableStateOf(false) }
+    var uploadError by remember { mutableStateOf<String?>(null) }
+    var sourceSheet by remember { mutableStateOf(false) }
+    var gallerySheet by remember { mutableStateOf(false) }
+    var galleryBusyKey by remember { mutableStateOf<String?>(null) }
+    var galleryError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        uploading = true
+        uploadError = null
+        galleryError = null
+        scope.launch {
+            try {
+                val prepared = prepareImageForUpload(context, uri)
+                val uploaded = api.uploadImage(
+                    prepared.bytes,
+                    "wb_${System.currentTimeMillis()}.${prepared.extension}",
+                    prepared.mime,
+                )
+                onChange(uploaded)
+            } catch (e: Exception) {
+                uploadError = e.message ?: "上传失败：未知错误"
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
+    fun useGalleryImage(image: ImageRef) {
+        if (uploading) return
+        val key = favKey(image)
+        uploading = true
+        galleryBusyKey = key
+        galleryError = null
+        uploadError = null
+        scope.launch {
+            try {
+                val bytes = api.download(image)
+                val prepared = prepareImageBytesForUpload(bytes, image.filename)
+                val uploaded = api.uploadImage(
+                    prepared.bytes,
+                    "ref_${System.currentTimeMillis()}.${prepared.extension}",
+                    prepared.mime,
+                )
+                onChange(uploaded)
+                gallerySheet = false
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                val message = e.message ?: "处理选中的作品失败"
+                galleryError = message
+                uploadError = message
+            } finally {
+                uploading = false
+                galleryBusyKey = null
+            }
+        }
+    }
+
+    val fieldLabel = spec.label.trim()
+    Column(Modifier.fillMaxWidth()) {
+        if (fieldLabel.isNotEmpty() && fieldLabel != "参考图" && fieldLabel != "图片") {
+            Text(
+                fieldLabel,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = WbColors.InkSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(5.dp))
+        }
+        if (name.isBlank()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(WbColors.BlueSoft)
+                    .dashedBorder(WbColors.Blue.copy(alpha = 0.38f), 1.dp, 15.dp)
+                    .padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 76.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                            launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (uploading && galleryBusyKey == null) {
+                                CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+                            } else {
+                                WbIconView(WbIcon.Upload, Modifier.size(18.dp), tint = WbColors.Blue)
+                            }
+                        }
+                        Text(
+                            if (uploading && galleryBusyKey == null) "上传中…" else "相册上传",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = WbColors.BlueInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Box(
+                    Modifier
+                        .weight(1f)
+                        .heightIn(min = 76.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                            galleryError = null
+                            uploadError = null
+                            gallerySheet = true
+                        }
+                        .padding(horizontal = 6.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Box(
+                            Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WbIconView(WbIcon.Image, Modifier.size(18.dp), tint = WbColors.Blue)
+                        }
+                        Text(
+                            "从作品选择",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = WbColors.BlueInk,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        } else {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(WbColors.Surface2, RoundedCornerShape(15.dp))
+                    .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                        sourceSheet = true
+                    }
+                    .padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AuthedImage(
+                    api = api,
+                    image = ImageRef(name, "", "input"),
+                    width = 160,
+                    contentDescription = "参考图 $name",
+                    modifier = Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)),
+                )
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        name,
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                        fontWeight = FontWeight.SemiBold,
+                        color = WbColors.Ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.height(3.dp))
+                    Text(
+                        if (uploading) "上传中…" else "已上传 · 点击更换",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = WbColors.InkSoft,
+                    )
+                }
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(WbColors.Surface)
+                        .clickable(role = Role.Button) {
+                            uploadError = null
+                            galleryError = null
+                            onChange("")
+                        }
+                        .semantics { contentDescription = "移除参考图" },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.Danger)
+                }
+            }
+        }
+        uploadError?.let {
+            Spacer(Modifier.height(6.dp))
+            Text(it, color = WbColors.Danger, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+
+    if (sourceSheet) {
+        OptionSheet(
+            title = "更换参考图",
+            options = listOf("相册上传", "从作品选择"),
+            selected = null,
+            onSelect = { option ->
+                sourceSheet = false
+                if (option == "从作品选择") {
+                    galleryError = null
+                    uploadError = null
+                    gallerySheet = true
+                } else {
+                    launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                }
+            },
+            onDismiss = { sourceSheet = false },
+        )
+    }
+
+    if (gallerySheet) {
+        GalleryImagePickerSheet(
+            api = api,
+            busyKey = galleryBusyKey,
+            error = galleryError,
+            onSelect = { image -> useGalleryImage(image) },
+            onDismiss = {
+                if (!uploading) {
+                    gallerySheet = false
+                    galleryError = null
+                }
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun GalleryImagePickerSheet(
+    api: WorkbenchApi,
+    busyKey: String?,
+    error: String?,
+    onSelect: (ImageRef) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var runs by remember { mutableStateOf(WorkbenchStore.gallery.orEmpty()) }
+    var loading by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        val ticket = WorkbenchStore.beginLoad("form", "gallery")
+        loading = true
+        runCatching { api.gallery(120) }
+            .onSuccess {
+                if (WorkbenchStore.acceptLoad(ticket)) {
+                    runs = it
+                    WorkbenchStore.saveGallery(it, null)
+                    loadError = null
+                }
+            }
+            .onFailure { if (runs.isEmpty()) loadError = it.message ?: "读取作品失败" }
+        loading = false
+    }
+
+    val items = remember(runs) {
+        val seen = HashSet<String>()
+        runs.flatMap { run -> run.images.map { image -> image to run } }
+            .filter { (image, _) -> seen.add(favKey(image)) }
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        dragHandle = {
+            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
+            }
+        },
+    ) {
+        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 20.dp),
+            ) {
+                Text(
+                    "从作品选择",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WbColors.Ink,
+                    modifier = Modifier.weight(1f),
+                )
+                if (loading) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+                } else if (items.isNotEmpty()) {
+                    Text("${items.size} 张", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
+                }
+            }
+            error?.let {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    it,
+                    color = WbColors.Danger,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                )
+            }
+            when {
+                loading && items.isEmpty() -> {
+                    Box(Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                        CircularProgressIndicator(color = WbColors.Blue, strokeWidth = 2.5.dp)
+                    }
+                }
+                items.isEmpty() -> {
+                    EmptyState(
+                        icon = WbIcon.Image,
+                        title = if (loadError != null) "读取作品失败" else "还没有作品",
+                        message = loadError ?: "先去创作一张图",
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 220.dp),
+                    )
+                }
+                else -> {
+                    Spacer(Modifier.height(10.dp))
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = 96.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 480.dp),
+                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 20.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        gridItemsIndexed(items) { _, pair ->
+                            val image = pair.first
+                            val run = pair.second
+                            val key = favKey(image)
+                            val busy = busyKey == key
+                            Box(
+                                Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable(enabled = busyKey == null) { onSelect(image) },
+                            ) {
+                                AuthedImage(
+                                    api = api,
+                                    image = image,
+                                    width = 360,
+                                    contentDescription = run.templateName.ifBlank { image.filename },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                                if (busy) {
+                                    Box(
+                                        Modifier
+                                            .matchParentSize()
+                                            .background(Color.Black.copy(alpha = 0.35f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            Modifier.size(24.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+    }
+}
+
+/* ───────────────────────── 数值参数辅助 ───────────────────────── */
+

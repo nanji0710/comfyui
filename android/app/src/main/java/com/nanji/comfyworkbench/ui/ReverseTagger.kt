@@ -362,12 +362,12 @@ fun ReverseTagSheet(
     ModalBottomSheet(
         onDismissRequest = { if (!busy && !generating && !saving) onDismiss() },
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -384,18 +384,18 @@ fun ReverseTagSheet(
                     "图片反推",
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = GlassColors.Ink,
+                    color = WbColors.Ink,
                     modifier = Modifier.weight(1f),
                 )
                 Box(
                     Modifier
                         .size(38.dp)
                         .clip(RoundedCornerShape(12.dp))
-                        .background(GlassColors.Fill)
+                        .background(WbColors.Fill)
                         .clickable(enabled = !busy && !generating && !saving, interactionSource = null, indication = null) { onDismiss() },
                     contentAlignment = Alignment.Center,
                 ) {
-                    GlassIconView(GlassIcon.Close, Modifier.size(16.dp), tint = GlassColors.InkSoft)
+                    WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.InkSoft)
                 }
             }
             Spacer(Modifier.height(14.dp))
@@ -406,7 +406,7 @@ fun ReverseTagSheet(
                         .fillMaxWidth()
                         .height(210.dp)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(GlassColors.Fill),
+                        .background(WbColors.Fill),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -419,7 +419,7 @@ fun ReverseTagSheet(
                 Spacer(Modifier.height(10.dp))
             }
 
-            GlassButton(
+            WbButton(
                 onClick = {
                     if (!busy && !generating && !saving) sourceSheet = true
                 },
@@ -433,16 +433,16 @@ fun ReverseTagSheet(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         status.ifBlank { "处理中…" },
-                        color = if (!hasImage) Color.White else GlassColors.BlueDeep,
+                        color = if (!hasImage) Color.White else WbColors.BlueDeep,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.labelLarge,
                     )
                 } else {
-                    GlassIconView(GlassIcon.Image, Modifier.size(16.dp), tint = if (!hasImage) Color.White else GlassColors.BlueDeep)
+                    WbIconView(WbIcon.Image, Modifier.size(16.dp), tint = if (!hasImage) Color.White else WbColors.BlueDeep)
                     Spacer(Modifier.width(7.dp))
                     Text(
                         if (hasImage) "重新选图" else "选择图片",
-                        color = if (!hasImage) Color.White else GlassColors.BlueDeep,
+                        color = if (!hasImage) Color.White else WbColors.BlueDeep,
                         fontWeight = FontWeight.SemiBold,
                         style = MaterialTheme.typography.labelLarge,
                     )
@@ -454,7 +454,7 @@ fun ReverseTagSheet(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.Danger,
+                    color = WbColors.Danger,
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -465,13 +465,13 @@ fun ReverseTagSheet(
                     "反推提示词（可编辑）",
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Bold,
-                    color = GlassColors.TextStrong,
+                    color = WbColors.TextStrong,
                 )
                 if (categories.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
                     categories.forEach { item ->
                         Spacer(Modifier.height(6.dp))
-                        GlassTextField(
+                        WbTextField(
                             value = item.text,
                             onValueChange = { updated ->
                                 categories = categories.map {
@@ -490,7 +490,7 @@ fun ReverseTagSheet(
                     }
                 } else {
                     Spacer(Modifier.height(6.dp))
-                    GlassTextField(
+                    WbTextField(
                         value = output,
                         onValueChange = { output = it; generateError = null; saveError = null },
                         label = "",
@@ -506,21 +506,21 @@ fun ReverseTagSheet(
                     Text(
                         "扩写失败：$message",
                         style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Spacer(Modifier.height(8.dp))
-                    GlassButton(
+                    WbButton(
                         onClick = { retryExpand() },
                         enabled = !busy && !generating && !saving,
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(vertical = 10.dp),
                     ) {
-                        GlassIconView(GlassIcon.Refresh, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
+                        WbIconView(WbIcon.Refresh, Modifier.size(15.dp), tint = WbColors.BlueDeep)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "重试扩写",
-                            color = GlassColors.BlueDeep,
+                            color = WbColors.BlueDeep,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -531,7 +531,7 @@ fun ReverseTagSheet(
                     Text(
                         "保存失败：$message",
                         style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
@@ -541,7 +541,7 @@ fun ReverseTagSheet(
                         "选择生成模型",
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.TextStrong,
+                        color = WbColors.TextStrong,
                     )
                     Spacer(Modifier.height(6.dp))
                     Row(
@@ -563,32 +563,32 @@ fun ReverseTagSheet(
                     Text(
                         message,
                         style = MaterialTheme.typography.bodySmall,
-                        color = GlassColors.Danger,
+                        color = WbColors.Danger,
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }
                 Spacer(Modifier.height(12.dp))
-                GlassButton(
+                WbButton(
                     onClick = { saveToLibrary() },
                     enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving,
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
                     if (saving) {
-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = GlassColors.BlueDeep)
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.BlueDeep)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "保存中…",
-                            color = GlassColors.BlueDeep,
+                            color = WbColors.BlueDeep,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     } else {
-                        GlassIconView(GlassIcon.Book, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
+                        WbIconView(WbIcon.Book, Modifier.size(15.dp), tint = WbColors.BlueDeep)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "保存到词库",
-                            color = GlassColors.BlueDeep,
+                            color = WbColors.BlueDeep,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
                         )
@@ -599,7 +599,7 @@ fun ReverseTagSheet(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    GlassButton(
+                    WbButton(
                         onClick = {
                             val prompt = currentPrompt()
                             if (prompt.isNotBlank()) {
@@ -611,16 +611,16 @@ fun ReverseTagSheet(
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(vertical = 12.dp),
                     ) {
-                        GlassIconView(GlassIcon.Copy, Modifier.size(15.dp), tint = GlassColors.BlueDeep)
+                        WbIconView(WbIcon.Copy, Modifier.size(15.dp), tint = WbColors.BlueDeep)
                         Spacer(Modifier.width(6.dp))
                         Text(
                             "复制提示词",
-                            color = GlassColors.BlueDeep,
+                            color = WbColors.BlueDeep,
                             fontWeight = FontWeight.SemiBold,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }
-                    GlassButton(
+                    WbButton(
                         onClick = { generateWithModel() },
                         enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving && modelOptions.isNotEmpty(),
                         filled = true,
@@ -637,7 +637,7 @@ fun ReverseTagSheet(
                                 style = MaterialTheme.typography.labelLarge,
                             )
                         } else {
-                            GlassIconView(GlassIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                            WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
                             Spacer(Modifier.width(6.dp))
                             Text(
                                 "生成图片",

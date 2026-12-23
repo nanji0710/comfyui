@@ -86,32 +86,32 @@ private fun activeStatusText(run: QueueRun): String = when {
     else -> "等待前序任务"
 }
 
-private data class StatusLook(val tint: Color, val bg: Color, val icon: GlassIcon)
+private data class StatusLook(val tint: Color, val bg: Color, val icon: WbIcon)
 
 private fun statusLook(status: String): StatusLook = when (status) {
-    "running" -> StatusLook(GlassColors.Blue, GlassColors.BlueSoft, GlassIcon.Sparkles)
-    "queued" -> StatusLook(GlassColors.Warn, GlassColors.OrangeSoft, GlassIcon.Clock)
-    "done" -> StatusLook(GlassColors.OkInk, GlassColors.GreenSoft, GlassIcon.Check)
-    "partial" -> StatusLook(GlassColors.Warn, GlassColors.OrangeSoft, GlassIcon.Check)
-    "error" -> StatusLook(GlassColors.Danger, GlassColors.RedSoft, GlassIcon.Info)
-    "cancelled" -> StatusLook(GlassColors.InkSoft, GlassColors.Fill, GlassIcon.Close)
-    else -> StatusLook(GlassColors.InkSoft, GlassColors.Fill, GlassIcon.Clock)
+    "running" -> StatusLook(WbColors.Blue, WbColors.BlueSoft, WbIcon.Sparkles)
+    "queued" -> StatusLook(WbColors.Warn, WbColors.OrangeSoft, WbIcon.Clock)
+    "done" -> StatusLook(WbColors.OkInk, WbColors.GreenSoft, WbIcon.Check)
+    "partial" -> StatusLook(WbColors.Warn, WbColors.OrangeSoft, WbIcon.Check)
+    "error" -> StatusLook(WbColors.Danger, WbColors.RedSoft, WbIcon.Info)
+    "cancelled" -> StatusLook(WbColors.InkSoft, WbColors.Fill, WbIcon.Close)
+    else -> StatusLook(WbColors.InkSoft, WbColors.Fill, WbIcon.Clock)
 }
 
 private fun statusPillBg(status: String): Color = when (status) {
-    "running", "queued" -> GlassColors.BlueSoft
-    "done" -> GlassColors.GreenSoft
-    "partial" -> GlassColors.OrangeSoft
-    "error" -> GlassColors.RedSoft
-    else -> GlassColors.Fill
+    "running", "queued" -> WbColors.BlueSoft
+    "done" -> WbColors.GreenSoft
+    "partial" -> WbColors.OrangeSoft
+    "error" -> WbColors.RedSoft
+    else -> WbColors.Fill
 }
 
 private fun statusPillFg(status: String): Color = when (status) {
-    "running", "queued" -> GlassColors.BlueDeep
-    "done" -> GlassColors.OkInk
-    "partial" -> GlassColors.WarnInk
-    "error" -> GlassColors.DangerInk
-    else -> GlassColors.InkSoft
+    "running", "queued" -> WbColors.BlueDeep
+    "done" -> WbColors.OkInk
+    "partial" -> WbColors.WarnInk
+    "error" -> WbColors.DangerInk
+    else -> WbColors.InkSoft
 }
 
 private fun formatDuration(seconds: Double): String {
@@ -205,7 +205,7 @@ fun QueueScreen(
                 }
                 item(key = "queue-filter") {
                     Box(Modifier.padding(top = 3.dp, bottom = 2.dp)) {
-                        GlassSegmented(
+                        WbSegmented(
                             options = listOf("全部 ${all.size}", "进行中 $activeCount", "已结束 $doneCount"),
                             selectedIndex = filterIndex,
                             onSelect = { filterIndex = it },
@@ -215,16 +215,16 @@ fun QueueScreen(
                 }
                 failed?.let { message ->
                     item(key = "queue-error") {
-                        GlassCard(Modifier.fillMaxWidth(), onClick = { tick += 1 }) {
-                            Text(message, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
-                            Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
+                        WbCard(Modifier.fillMaxWidth(), onClick = { tick += 1 }) {
+                            Text(message, style = MaterialTheme.typography.bodySmall, color = WbColors.Danger)
+                            Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
                         }
                     }
                 }
                 if (all.isEmpty()) {
                     item(key = "queue-empty") {
                         EmptyState(
-                            icon = GlassIcon.List,
+                            icon = WbIcon.List,
                             title = if (failed != null) "任务读取失败" else "当前没有任务",
                             message = failed.orEmpty(),
                             actionLabel = if (failed != null) null else "去生成一张",
@@ -234,7 +234,7 @@ fun QueueScreen(
                 } else if (filtered.isEmpty()) {
                     item(key = "queue-filter-empty") {
                         EmptyState(
-                            icon = GlassIcon.List,
+                            icon = WbIcon.List,
                             title = if (filterIndex == 1) "没有进行中的任务" else "没有已结束的任务",
                         )
                     }
@@ -249,13 +249,13 @@ fun QueueScreen(
                     }
                     if (visibleRuns.size < filtered.size) {
                         item(key = "queue-more") {
-                            GlassButton(
+                            WbButton(
                                 onClick = { visibleCount += QUEUE_PAGE },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(
                                     "加载更多（还有 ${filtered.size - visibleRuns.size} 条）",
-                                    color = GlassColors.InkSoft,
+                                    color = WbColors.InkSoft,
                                     style = MaterialTheme.typography.labelLarge,
                                 )
                             }
@@ -266,7 +266,7 @@ fun QueueScreen(
         }
     }
     pendingCancel?.let { run ->
-        GlassDialog(
+        WbDialog(
             title = "取消生成？",
             message = "「${run.templateName.ifBlank { "未命名工作流" }}」正在生成，取消后本次进度将丢失，需要重新提交。",
             confirmLabel = "取消生成",
@@ -333,7 +333,7 @@ private fun TaskCard(
     val meta = "${sentClock(run.createdAt)} 提交"
     val durationText = if (active) formatDuration(liveSeconds) else formatDuration(run.duration ?: 0.0)
 
-    GlassCard(
+    WbCard(
         modifier = Modifier.fillMaxWidth(),
         contentPadding = PaddingValues(14.dp),
     ) {
@@ -344,7 +344,7 @@ private fun TaskCard(
                     .background(look.bg, RoundedCornerShape(14.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                GlassIconView(look.icon, Modifier.size(21.dp), tint = look.tint)
+                WbIconView(look.icon, Modifier.size(21.dp), tint = look.tint)
             }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {
@@ -353,7 +353,7 @@ private fun TaskCard(
                         run.templateName.ifBlank { "未命名工作流" },
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.Ink,
+                        color = WbColors.Ink,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -365,7 +365,7 @@ private fun TaskCard(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                    color = if (run.status == "error") GlassColors.Danger else GlassColors.InkSoft,
+                    color = if (run.status == "error") WbColors.Danger else WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -375,7 +375,7 @@ private fun TaskCard(
                 Text(
                     durationText,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = GlassColors.InkFaint,
+                    color = WbColors.InkFaint,
                 )
             }
         }
@@ -391,19 +391,19 @@ private fun TaskCard(
                         "${run.progress}%",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.BlueDeep,
+                        color = WbColors.BlueDeep,
                     )
                 }
             }
         }
         Spacer(Modifier.height(12.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 meta,
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
@@ -412,30 +412,30 @@ private fun TaskCard(
                     active -> {
                         MiniButton(
                             label = "查看",
-                            color = GlassColors.BlueDeep,
-                            background = GlassColors.BlueSoft,
+                            color = WbColors.BlueDeep,
+                            background = WbColors.BlueSoft,
                             onClick = { onOpenTemplate(run.templateId, run.templateName) },
                         )
                         MiniButton(
                             label = "取消",
-                            color = GlassColors.DangerInk,
-                            background = GlassColors.RedSoft,
+                            color = WbColors.DangerInk,
+                            background = WbColors.RedSoft,
                             onClick = onCancel,
                         )
                     }
                     run.status == "done" || run.status == "partial" -> {
                         MiniButton(
                             label = "看作品",
-                            color = GlassColors.BlueDeep,
-                            background = GlassColors.BlueSoft,
+                            color = WbColors.BlueDeep,
+                            background = WbColors.BlueSoft,
                             onClick = onOpenGallery,
                         )
                     }
                     else -> {
                         MiniButton(
                             label = if (run.status == "error") "调整参数" else "重新生成",
-                            color = GlassColors.BlueDeep,
-                            background = GlassColors.BlueSoft,
+                            color = WbColors.BlueDeep,
+                            background = WbColors.BlueSoft,
                             onClick = { onOpenTemplate(run.templateId, run.templateName) },
                         )
                     }
@@ -457,14 +457,14 @@ private fun TaskProgressBar(progress: Int? = null) {
                 .fillMaxWidth()
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(GlassColors.Track),
+                .background(WbColors.Track),
         ) {
             Box(
                 Modifier
                     .fillMaxWidth(fraction.coerceIn(0f, 1f))
                     .height(4.dp)
                     .clip(RoundedCornerShape(50))
-                    .background(Brush.horizontalGradient(listOf(GlassColors.Blue, Color(0xFF8B6CFF)))),
+                    .background(Brush.horizontalGradient(listOf(WbColors.Blue, Color(0xFF8B6CFF)))),
             )
         }
         return
@@ -484,7 +484,7 @@ private fun TaskProgressBar(progress: Int? = null) {
             .fillMaxWidth()
             .height(4.dp)
             .clip(RoundedCornerShape(50))
-            .background(GlassColors.Track),
+            .background(WbColors.Track),
     ) {
         val track = maxWidth
         Box(
@@ -492,7 +492,7 @@ private fun TaskProgressBar(progress: Int? = null) {
                 .width(track * 0.38f)
                 .height(4.dp)
                 .clip(RoundedCornerShape(50))
-                .background(Brush.horizontalGradient(listOf(GlassColors.Blue, Color(0xFF67B7FF))))
+                .background(Brush.horizontalGradient(listOf(WbColors.Blue, Color(0xFF67B7FF))))
                 .graphicsLayer {
                     translationX = track.toPx() * (-0.38f + progress * 1.38f)
                 },
