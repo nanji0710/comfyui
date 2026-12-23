@@ -1,0 +1,1272 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>工作台 · UI 重构预览</title>
+<style>
+/* ════════════════════════════════════════════════════════════════
+   设计令牌（与 Android Design.kt 方案 B 对齐，浅 / 深两套语义色）
+   ════════════════════════════════════════════════════════════════ */
+:root {
+  color-scheme: light;
+  --bg: #F2F2F7; --bg-top: #F8F8FC;
+  --surface: #FFFFFF; --surface2: #F7F7FA; --surface3: #ECECF0;
+  --line: rgba(60,60,67,.14); --line-strong: rgba(60,60,67,.24);
+  --text: #111114; --text2: #62626A; --text3: #92929A;
+  --blue: #0A7CFF; --blue-deep: #0067E6; --blue-soft: #E9F3FF; --blue-ink: #174B96;
+  --green: #2DB65C; --green-soft: #E9F8EE; --green-ink: #167C3B;
+  --orange: #F08B21; --orange-soft: #FFF3E5; --orange-ink: #91530D;
+  --red: #FF453A; --red-soft: #FFF0EF; --red-ink: #C62D25;
+  --purple: #625BF6; --purple-soft: #EEEDFF; --purple-ink: #5149D2;
+  --shadow-1: 0 1px 2px rgba(20,28,40,.06), 0 4px 12px -8px rgba(20,28,40,.14);
+  --shadow-2: 0 2px 6px rgba(20,28,40,.08), 0 18px 40px -24px rgba(20,28,40,.28);
+  --r-sm: 10px; --r-md: 14px; --r-lg: 18px; --r-xl: 22px;
+  --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Noto Sans SC", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+}
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0F0F12; --bg-top: #17171B;
+  --surface: #1C1C1E; --surface2: #242428; --surface3: #303036;
+  --line: rgba(255,255,255,.12); --line-strong: rgba(255,255,255,.22);
+  --text: #F2F2F7; --text2: #A1A1AA; --text3: #7C7C86;
+  --blue: #3D9BFF; --blue-deep: #66B6FF; --blue-soft: #152A44; --blue-ink: #8CC4FF;
+  --green: #34C759; --green-soft: #17331F; --green-ink: #4CD97B;
+  --orange: #FF9F0A; --orange-soft: #3A2A16; --orange-ink: #FFB454;
+  --red: #FF5B50; --red-soft: #3A1E1C; --red-ink: #FF6961;
+  --purple: #8B85FF; --purple-soft: #24224A; --purple-ink: #A9A4FF;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.4), 0 4px 12px -8px rgba(0,0,0,.5);
+  --shadow-2: 0 2px 6px rgba(0,0,0,.5), 0 18px 40px -24px rgba(0,0,0,.8);
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font: 14px/1.55 var(--font);
+  color: var(--text);
+  background: var(--bg);
+  -webkit-font-smoothing: antialiased;
+  transition: background .2s ease, color .2s ease;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+a { color: var(--blue-deep); text-decoration: none; }
+h1, h2, h3, h4, p { margin: 0; }
+.icon { width: 18px; height: 18px; flex: none; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon.sm { width: 15px; height: 15px; }
+.icon.lg { width: 22px; height: 22px; }
+
+/* ════════════════════════════════════════════════════════════════
+   预览外壳
+   ════════════════════════════════════════════════════════════════ */
+.pv-bar {
+  position: sticky; top: 0; z-index: 100;
+  display: flex; align-items: center; gap: 16px;
+  height: 58px; padding: 0 24px;
+  background: color-mix(in srgb, var(--surface) 86%, transparent);
+  -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px);
+  border-bottom: 1px solid var(--line);
+}
+.pv-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: -.01em; }
+.pv-mark {
+  width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center;
+  background: linear-gradient(145deg, #4DA8FF, #0A7CFF); color: #fff;
+}
+.pv-brand small { font-weight: 500; color: var(--text3); font-size: 12px; margin-left: 2px; }
+.pv-tabs { display: flex; gap: 3px; padding: 3px; border-radius: 12px; background: var(--surface3); margin-left: 12px; }
+.pv-tab {
+  border: 0; background: transparent; padding: 7px 14px; border-radius: 9px;
+  font-size: 13px; font-weight: 600; color: var(--text2);
+}
+.pv-tab[aria-selected="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.pv-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+.pv-pill { font-size: 12px; color: var(--text2); padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line); }
+.pv-toggle {
+  display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 12px;
+  border-radius: 10px; border: 1px solid var(--line-strong); background: var(--surface);
+  font-size: 12.5px; font-weight: 600;
+}
+.pv-toggle:hover { background: var(--surface2); }
+
+.pv-main { max-width: 1440px; margin: 0 auto; padding: 28px 24px 72px; }
+.pv-view[hidden] { display: none; }
+.pv-lead { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 20px; }
+.pv-lead h1 { font-size: 24px; letter-spacing: -.02em; }
+.pv-lead p { color: var(--text2); font-size: 13.5px; margin-top: 4px; max-width: 720px; }
+.pv-tagline { font-size: 12px; color: var(--text3); white-space: nowrap; }
+
+/* ════════════════════════════════════════════════════════════════
+   令牌视图
+   ════════════════════════════════════════════════════════════════ */
+.tk-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px; align-items: start; }
+.tk-card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 20px 22px; box-shadow: var(--shadow-1); }
+.tk-card h2 { font-size: 15px; display: flex; align-items: center; gap: 8px; margin-bottom: 14px; }
+.tk-card h2 span { font-size: 11.5px; font-weight: 500; color: var(--text3); }
+.sw-grid { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 10px; }
+.sw { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface2); }
+.sw i { display: block; height: 46px; }
+.sw b { display: block; font-size: 12px; padding: 7px 9px 1px; }
+.sw code { display: block; font: 10.5px var(--mono); color: var(--text3); padding: 0 9px 8px; }
+.tk-type { display: grid; gap: 10px; }
+.tk-type-row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.tk-type-row:last-child { border-bottom: 0; padding-bottom: 0; }
+.tk-type-row small { font: 11px var(--mono); color: var(--text3); white-space: nowrap; }
+.tk-space { display: flex; align-items: flex-end; gap: 14px; flex-wrap: wrap; }
+.tk-space-item { display: grid; gap: 6px; justify-items: center; font-size: 11px; color: var(--text3); }
+.tk-space-item i { display: block; background: var(--blue-soft); border: 1px solid color-mix(in srgb, var(--blue) 30%, transparent); border-radius: 4px; }
+.tk-radii { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 14px; }
+.tk-radius { width: 66px; height: 66px; display: grid; place-items: center; font-size: 11px; color: var(--text2); background: var(--surface2); border: 1px solid var(--line-strong); }
+.tk-compare { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.tk-old { border: 1px solid var(--line); border-radius: 12px; padding: 12px; background: var(--surface2); display: grid; gap: 8px; }
+.tk-old .chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 600; }
+.tk-old .dot { width: 14px; height: 14px; border-radius: 5px; }
+.tk-old small { color: var(--text3); font-size: 11.5px; }
+.tk-arrow { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 14px 0 0; color: var(--text2); font-size: 12.5px; }
+.tk-new { display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 10px; background: var(--blue); color: #fff; font-weight: 700; font-size: 12.5px; }
+
+/* ════════════════════════════════════════════════════════════════
+   浏览器窗口（PC 管理页原型）
+   ════════════════════════════════════════════════════════════════ */
+.browser {
+  border-radius: 16px; overflow: hidden; border: 1px solid var(--line-strong);
+  background: var(--bg); box-shadow: var(--shadow-2);
+}
+.browser-bar {
+  display: flex; align-items: center; gap: 14px; height: 42px; padding: 0 14px;
+  background: var(--surface2); border-bottom: 1px solid var(--line);
+}
+.dots { display: flex; gap: 7px; }
+.dots i { width: 11px; height: 11px; border-radius: 50%; background: #FF5F57; }
+.dots i:nth-child(2) { background: #FEBC2E; }
+.dots i:nth-child(3) { background: #28C840; }
+.url {
+  flex: 1; max-width: 520px; margin: 0 auto; height: 26px; border-radius: 8px;
+  background: var(--surface); border: 1px solid var(--line);
+  display: flex; align-items: center; justify-content: center; gap: 6px;
+  font: 11.5px var(--mono); color: var(--text2);
+}
+.url .lock { color: var(--green); }
+
+.adm { display: flex; min-height: 780px; background:
+  radial-gradient(900px 480px at 88% -10%, color-mix(in srgb, var(--blue) 7%, transparent), transparent 62%), var(--bg); }
+.adm-side {
+  width: 232px; flex: none; display: flex; flex-direction: column; gap: 4px;
+  padding: 16px 12px 14px; border-right: 1px solid var(--line);
+  background: color-mix(in srgb, var(--surface) 72%, transparent);
+}
+.adm-brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
+.adm-brand .pv-mark { width: 32px; height: 32px; border-radius: 10px; }
+.adm-brand b { display: block; font-size: 14px; letter-spacing: -.01em; }
+.adm-brand small { display: block; font-size: 11px; color: var(--text3); margin-top: -1px; }
+.adm-navlabel { font-size: 11px; font-weight: 600; color: var(--text3); padding: 10px 10px 4px; letter-spacing: .04em; }
+.adm-nav {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  height: 38px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent;
+  color: var(--text2); font-size: 13.5px; font-weight: 600; text-align: left;
+}
+.adm-nav:hover { background: var(--surface2); color: var(--text); }
+.adm-nav.is-active { background: var(--blue-soft); color: var(--blue-deep); }
+.adm-nav .count { margin-left: auto; font-size: 11px; font-weight: 600; color: var(--text3); font-variant-numeric: tabular-nums; }
+.adm-nav.is-active .count { color: var(--blue-ink); }
+.adm-side-foot { margin-top: auto; border-top: 1px solid var(--line); padding-top: 12px; display: grid; gap: 8px; }
+.adm-user { display: flex; align-items: center; gap: 10px; padding: 4px 6px; }
+.avatar {
+  width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center; flex: none;
+  font-size: 13px; font-weight: 700; color: #fff; background: linear-gradient(145deg, #4DA8FF, #0A7CFF);
+}
+.adm-user b { display: block; font-size: 12.5px; }
+.adm-user small { display: block; font-size: 11px; color: var(--text3); }
+
+.adm-main { flex: 1; min-width: 0; padding: 20px 24px 28px; }
+.adm-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin-bottom: 16px; }
+.adm-top h1 { font-size: 21px; letter-spacing: -.02em; }
+.adm-top p { font-size: 12.5px; color: var(--text2); margin-top: 3px; }
+.adm-top-r { display: flex; align-items: center; gap: 10px; }
+.poll { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text2); white-space: nowrap; }
+.poll::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 18%, transparent); }
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 34px; padding: 0 13px; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--text); font-size: 12.5px; font-weight: 600; white-space: nowrap;
+}
+.btn:hover { background: var(--surface2); }
+.btn.primary { background: var(--blue); border-color: transparent; color: #fff; font-weight: 700; }
+.btn.primary:hover { background: var(--blue-deep); }
+.btn.danger { color: var(--red-ink); border-color: color-mix(in srgb, var(--red) 30%, transparent); background: var(--red-soft); }
+.btn.ghost { border-color: transparent; background: transparent; color: var(--text2); padding: 0 9px; }
+.btn.ghost:hover { color: var(--text); background: var(--surface2); }
+.btn.sm { height: 30px; padding: 0 10px; border-radius: 8px; font-size: 12px; }
+.btn.icon-only { width: 34px; padding: 0; }
+
+.adm-panel[hidden] { display: none; }
+.kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 12px; margin-bottom: 14px; }
+.kpi { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-md); padding: 14px 16px; box-shadow: var(--shadow-1); }
+.kpi .k-label { display: flex; align-items: center; gap: 7px; font-size: 12px; color: var(--text2); font-weight: 600; }
+.kpi .k-label .icon { width: 15px; height: 15px; color: var(--text3); }
+.kpi .k-val { font-size: 26px; font-weight: 700; letter-spacing: -.02em; margin-top: 6px; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.kpi .k-val small { font-size: 12.5px; font-weight: 600; color: var(--text3); letter-spacing: 0; margin-left: 3px; }
+.kpi .k-sub { font-size: 11.5px; color: var(--text3); margin-top: 4px; }
+.kpi .k-bar { height: 5px; border-radius: 99px; background: var(--surface3); margin-top: 9px; overflow: hidden; }
+.kpi .k-bar i { display: block; height: 100%; border-radius: 99px; background: var(--blue); }
+
+.adm-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 14px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px 20px; box-shadow: var(--shadow-1); min-width: 0; }
+.card + .card { margin-top: 14px; }
+.card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.card-head h2 { display: flex; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 700; letter-spacing: -.01em; }
+.card-head .meta { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text3); white-space: nowrap; }
+.badge { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; font-weight: 600; line-height: 1.4; padding: 2px 8px; border-radius: 99px; background: var(--surface3); color: var(--text2); white-space: nowrap; }
+.badge.ok { background: var(--green-soft); color: var(--green-ink); }
+.badge.warn { background: var(--orange-soft); color: var(--orange-ink); }
+.badge.bad { background: var(--red-soft); color: var(--red-ink); }
+.badge.blue { background: var(--blue-soft); color: var(--blue-ink); }
+.badge.purple { background: var(--purple-soft); color: var(--purple-ink); }
+
+.filters { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
+.input {
+  height: 34px; padding: 0 11px; border-radius: 10px; border: 1px solid var(--line-strong);
+  background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; outline: none; min-width: 0;
+}
+.input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px color-mix(in srgb, var(--blue) 16%, transparent); }
+.input::placeholder { color: var(--text3); }
+.filters .input { flex: 1 1 130px; }
+.filters select.input { flex: 0 1 130px; appearance: none; padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238E8E98' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 9px center; }
+
+.tbl-wrap { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--surface2); }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 9px 12px; font-size: 12.5px; border-bottom: 1px solid var(--line); vertical-align: middle; }
+th { font-size: 11px; font-weight: 600; color: var(--text3); background: var(--surface3); white-space: nowrap; }
+tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: color-mix(in srgb, var(--blue) 3.5%, transparent); }
+.t-mono { font-family: var(--mono); font-size: 11.5px; color: var(--text2); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.t-sub { display: block; font-size: 11px; color: var(--text3); }
+.t-strong { font-weight: 600; }
+.t-actions { display: flex; gap: 4px; justify-content: flex-end; }
+.cell-err { color: var(--red-ink); font-size: 11.5px; }
+.tpl-cell { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.tpl-ico { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; flex: none; background: var(--blue-soft); color: var(--blue-deep); }
+.tpl-ico.p { background: var(--purple-soft); color: var(--purple-ink); }
+.tpl-ico.o { background: var(--orange-soft); color: var(--orange-ink); }
+.tpl-ico.g { background: var(--green-soft); color: var(--green-ink); }
+
+.status-list { display: grid; gap: 8px; }
+.metric { padding: 10px 12px; border-radius: 12px; background: var(--surface2); border: 1px solid var(--line); }
+.metric .m-row { display: flex; align-items: baseline; justify-content: space-between; font-size: 12px; }
+.metric .m-row b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.metric .m-row span { color: var(--text2); }
+.bar { height: 5px; border-radius: 99px; background: var(--surface3); margin-top: 8px; overflow: hidden; }
+.bar i { display: block; height: 100%; border-radius: 99px; background: var(--blue); }
+.bar i.warn { background: var(--orange); }
+.mini-list { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; padding-top: 10px; border-top: 1px solid var(--line); margin-top: 4px; }
+.mini-list div { display: flex; justify-content: space-between; font-size: 12px; gap: 8px; }
+.mini-list span { color: var(--text2); }
+.mini-list b { font-weight: 600; font-variant-numeric: tabular-nums; text-align: right; }
+.note { font-size: 11.5px; color: var(--text3); line-height: 1.6; margin-top: 10px; }
+
+/* 模板 / 提示词库 / 账号 等 */
+.toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.toolbar .note { margin: 0; }
+.subtabs { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--surface3); gap: 2px; margin-bottom: 12px; }
+.subtabs button { border: 0; background: transparent; padding: 6px 14px; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: var(--text2); }
+.subtabs button.is-active { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.acc-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 12px; }
+.acc-card { border: 1px solid var(--line); border-radius: 14px; background: var(--surface2); padding: 13px 14px; display: grid; gap: 10px; }
+.acc-card.disabled { opacity: .62; }
+.acc-head { display: flex; align-items: center; gap: 10px; }
+.acc-head .avatar { border-radius: 10px; }
+.acc-head .avatar.gray { background: var(--surface3); color: var(--text2); }
+.acc-head b { font-size: 13.5px; }
+.acc-head small { display: block; font-size: 11.5px; color: var(--text3); }
+.acc-head .badge { margin-left: auto; }
+.acc-perm { display: flex; flex-wrap: wrap; gap: 5px; }
+.acc-perm span { font-size: 11px; padding: 2px 8px; border-radius: 7px; background: var(--surface); border: 1px solid var(--line); color: var(--text2); }
+.acc-actions { display: flex; gap: 5px; flex-wrap: wrap; padding-top: 9px; border-top: 1px dashed var(--line); }
+.create-grid { display: grid; grid-template-columns: 1.1fr 1fr 120px auto; gap: 10px; align-items: end; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface2); margin-bottom: 14px; }
+.field { display: grid; gap: 5px; min-width: 0; }
+.field > span { font-size: 11.5px; color: var(--text2); }
+.field .input { width: 100%; }
+.addr-row { display: flex; align-items: center; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+.addr-row:last-of-type { border-bottom: 0; }
+.addr-label { width: 64px; flex: none; font-size: 12px; color: var(--text2); }
+.addr-val { flex: 1; min-width: 0; font: 12px var(--mono); overflow-wrap: anywhere; }
+.addr-actions { display: flex; gap: 5px; flex: none; }
+.switch { width: 38px; height: 22px; border-radius: 99px; background: var(--surface3); position: relative; border: 0; flex: none; }
+.switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+.switch.on { background: var(--green); }
+.switch.on::after { left: 18px; }
+.log-box { background: var(--surface2); border: 1px solid var(--line); border-radius: 11px; padding: 12px; font: 11.5px/1.6 var(--mono); color: var(--text2); white-space: pre; overflow: auto; max-height: 170px; }
+
+/* 抽屉 */
+.drawer-scrim { position: absolute; inset: 0; background: rgba(10,12,18,.32); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 5; }
+.drawer-scrim.show { opacity: 1; pointer-events: auto; }
+.drawer {
+  position: absolute; top: 0; right: 0; bottom: 0; width: 420px; max-width: 92%;
+  background: var(--surface); border-left: 1px solid var(--line); box-shadow: -24px 0 60px -30px rgba(0,0,0,.35);
+  transform: translateX(105%); transition: transform .22s cubic-bezier(.2,.8,.2,1); z-index: 6;
+  display: flex; flex-direction: column;
+}
+.drawer.show { transform: none; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.drawer-head h3 { font-size: 15px; }
+.drawer-body { padding: 16px 18px; display: grid; gap: 13px; overflow: auto; flex: 1; align-content: start; }
+.drawer-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--line); }
+.radio-row { display: flex; gap: 7px; flex-wrap: wrap; }
+.radio { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--surface2); font-size: 12px; color: var(--text2); }
+.radio.on { border-color: color-mix(in srgb, var(--blue) 45%, transparent); background: var(--blue-soft); color: var(--blue-ink); font-weight: 600; }
+.radio i { width: 12px; height: 12px; border-radius: 50%; border: 1.5px solid currentColor; display: inline-block; }
+.radio.on i { border-color: var(--blue); background: radial-gradient(circle, var(--blue) 0 3px, transparent 3.5px); }
+.adm-body { position: relative; display: flex; flex: 1; min-width: 0; }
+textarea.input { height: auto; padding: 9px 11px; resize: vertical; line-height: 1.55; font-family: var(--font); width: 100%; }
+
+/* ════════════════════════════════════════════════════════════════
+   Android 手机原型
+   ════════════════════════════════════════════════════════════════ */
+.phones { display: flex; gap: 34px; align-items: flex-start; flex-wrap: wrap; justify-content: center; }
+.phone-col { width: 352px; }
+.phone {
+  width: 352px; height: 736px; border-radius: 46px; padding: 10px; flex: none;
+  background: #0b0b0e; box-shadow: 0 0 0 1.5px #2a2a30, var(--shadow-2);
+}
+[data-theme="dark"] .phone { box-shadow: 0 0 0 1.5px #3a3a42, var(--shadow-2); }
+.screen {
+  width: 100%; height: 100%; border-radius: 37px; overflow: hidden; position: relative;
+  background: linear-gradient(180deg, var(--bg-top) 0%, var(--bg) 26%, var(--bg) 100%);
+  display: flex; flex-direction: column; color: var(--text);
+}
+.statusbar { display: flex; align-items: center; justify-content: space-between; padding: 14px 26px 4px; font-size: 12.5px; font-weight: 700; letter-spacing: .01em; flex: none; }
+.statusbar .sb-r { display: flex; align-items: center; gap: 5px; }
+.statusbar .sb-r i { display: block; width: 15px; height: 10px; border-radius: 2px; background: currentColor; opacity: .85; }
+.statusbar .sb-r i:nth-child(1) { width: 14px; clip-path: polygon(0 70%, 25% 70%, 25% 100%, 0 100%, 0 70%, 40% 45%, 60% 45%, 60% 100%, 40% 100%, 40% 45%, 75% 20%, 100% 20%, 100% 100%, 75% 100%, 75% 20%); }
+.statusbar .sb-r i:nth-child(2) { width: 11px; }
+.statusbar .sb-r i:nth-child(3) { width: 20px; height: 10px; border-radius: 3px; background: transparent; border: 1.3px solid currentColor; position: relative; opacity: 1; }
+.statusbar .sb-r i:nth-child(3)::after { content: ""; position: absolute; inset: 1.5px 5px 1.5px 1.5px; border-radius: 1px; background: currentColor; }
+.ph-scroll { flex: 1; overflow-y: auto; scrollbar-width: none; }
+.ph-scroll::-webkit-scrollbar { display: none; }
+.ph-pad { padding: 0 16px; }
+/* 首页收紧：让推荐卡 + 第一行 2 列模板卡落在首屏 */
+.ph-head { padding: 4px 16px 8px; }
+.ph-head h1 { font-size: 28px; }
+.svc { margin-bottom: 8px; padding-top: 6px; padding-bottom: 6px; }
+.live { margin-bottom: 8px; padding: 11px 13px; }
+.live-bar { margin: 8px 0 7px; }
+.ph-sec { padding: 4px 16px 6px; }
+.featured { height: 106px; }
+.grid2 { padding-top: 8px; }
+.tcard .cover { height: 52px; }
+.tcard .tc-body { padding: 8px 10px 9px; }
+.tcard b { font-size: 12.5px; min-height: 32px; }
+.tools { padding-top: 10px; }
+
+.ph-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 16px 10px; }
+.ph-head h1 { font-size: 30px; font-weight: 800; letter-spacing: -.03em; line-height: 1.1; }
+.ph-head p { font-size: 12.5px; color: var(--text2); margin-top: 3px; }
+.ph-head-r { display: flex; align-items: center; gap: 8px; }
+.route-pill { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 99px; background: var(--surface); border: 1px solid var(--line); font-size: 11.5px; font-weight: 600; box-shadow: var(--shadow-1); }
+.route-pill i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+.route-pill small { color: var(--text3); font-weight: 500; }
+.ph-avatar { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: linear-gradient(145deg, #4DA8FF, #0A7CFF); color: #fff; font-weight: 700; font-size: 13px; box-shadow: var(--shadow-1); }
+
+.svc { display: flex; align-items: center; gap: 8px; margin: 0 16px 10px; padding: 8px 8px 8px 11px; border-radius: 14px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1); font-size: 11.5px; }
+.svc .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--green); flex: none; box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent); }
+.svc .srv { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.svc .mini-pill { font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 99px; background: var(--surface3); color: var(--text2); white-space: nowrap; }
+.svc .mini-pill.green { background: var(--green-soft); color: var(--green-ink); }
+.svc .svc-refresh { margin-left: auto; width: 30px; height: 30px; border-radius: 50%; border: 0; background: var(--blue-soft); color: var(--blue-deep); display: grid; place-items: center; flex: none; }
+
+.live { margin: 0 16px 12px; border-radius: 20px; padding: 13px 14px; color: #fff;
+  background: linear-gradient(135deg, #17306E 0%, #0D62D8 55%, #0A7CFF 100%); box-shadow: 0 12px 26px -14px rgba(10,124,255,.65); }
+.live-top { display: flex; align-items: center; gap: 9px; }
+.live-ico { width: 32px; height: 32px; border-radius: 10px; background: rgba(255,255,255,.18); display: grid; place-items: center; flex: none; }
+.live-top b { display: block; font-size: 13px; font-weight: 700; }
+.live-top small { display: block; font-size: 11px; opacity: .8; }
+.live-pct { margin-left: auto; font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.live-bar { height: 5px; border-radius: 99px; background: rgba(255,255,255,.22); margin: 11px 0 9px; overflow: hidden; }
+.live-bar i { display: block; height: 100%; border-radius: 99px; background: #fff; }
+.live-foot { display: flex; align-items: center; gap: 8px; font-size: 11.5px; }
+.live-foot .spacer { flex: 1; }
+.live-btn { border: 0; border-radius: 99px; padding: 5px 11px; font-size: 11.5px; font-weight: 700; background: rgba(255,255,255,.2); color: #fff; }
+.live-btn.solid { background: #fff; color: #0A5FCC; }
+
+.ph-sec { display: flex; align-items: center; justify-content: space-between; padding: 6px 16px 8px; }
+.ph-sec h2 { font-size: 15px; font-weight: 800; letter-spacing: -.01em; }
+.ph-sec a { font-size: 12px; font-weight: 600; color: var(--blue-deep); display: inline-flex; align-items: center; gap: 1px; }
+.featured { margin: 0 16px; border-radius: 20px; overflow: hidden; position: relative; background: linear-gradient(120deg, #E8D5FF 0%, #FFD9C2 55%, #CFE4FF 100%); height: 128px; box-shadow: var(--shadow-1); border: 1px solid var(--line); }
+[data-theme="dark"] .featured { background: linear-gradient(120deg, #3B2B63 0%, #5A3524 55%, #1E3A5F 100%); }
+.featured .f-art { position: absolute; right: -8px; top: -10px; width: 150px; height: 150px; opacity: .55; }
+.featured .f-body { position: absolute; inset: 0; padding: 14px 16px; display: flex; flex-direction: column; justify-content: flex-end; background: linear-gradient(90deg, color-mix(in srgb, var(--surface) 88%, transparent) 0%, transparent 78%); }
+[data-theme="dark"] .featured .f-body { background: linear-gradient(90deg, rgba(20,20,24,.88) 0%, transparent 78%); }
+.featured .f-tag { align-self: flex-start; font-size: 10.5px; font-weight: 700; padding: 2px 8px; border-radius: 99px; background: var(--blue); color: #fff; margin-bottom: 6px; }
+.featured h3 { font-size: 17px; font-weight: 800; letter-spacing: -.01em; }
+.featured p { font-size: 11.5px; color: var(--text2); margin-top: 2px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; padding: 9px 16px 0; }
+.tcard { border-radius: 16px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-1); overflow: hidden; display: flex; flex-direction: column; }
+.tcard .cover { height: 68px; display: flex; align-items: center; justify-content: center; }
+.tcard .cover svg { width: 26px; height: 26px; opacity: .85; }
+.tcard .tc-body { padding: 9px 11px 11px; display: grid; gap: 4px; }
+.tcard b { font-size: 13px; font-weight: 700; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; min-height: 34px; }
+.tcard small { font-size: 11px; color: var(--text3); }
+.c-blue { background: linear-gradient(135deg, var(--blue-soft), color-mix(in srgb, var(--blue) 22%, var(--surface))); color: var(--blue-deep); }
+.c-purple { background: linear-gradient(135deg, var(--purple-soft), color-mix(in srgb, var(--purple) 24%, var(--surface))); color: var(--purple-ink); }
+.c-orange { background: linear-gradient(135deg, var(--orange-soft), color-mix(in srgb, var(--orange) 26%, var(--surface))); color: var(--orange-ink); }
+.c-green { background: linear-gradient(135deg, var(--green-soft), color-mix(in srgb, var(--green) 24%, var(--surface))); color: var(--green-ink); }
+.tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 12px 16px 0; }
+.tool { display: flex; align-items: center; gap: 7px; padding: 9px 8px; border-radius: 13px; background: var(--blue-soft); border: 1px solid color-mix(in srgb, var(--blue) 18%, transparent); color: var(--blue-ink); font-size: 11.5px; font-weight: 700; min-width: 0; }
+.tool .ti { width: 26px; height: 26px; border-radius: 8px; background: var(--surface); display: grid; place-items: center; flex: none; color: var(--blue); }
+.tool span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.recent { display: flex; gap: 8px; padding: 2px 16px 4px; overflow-x: auto; scrollbar-width: none; }
+.recent::-webkit-scrollbar { display: none; }
+.rthumb { width: 86px; height: 86px; border-radius: 14px; flex: none; border: 1px solid var(--line); position: relative; overflow: hidden; }
+.rthumb span { position: absolute; left: 6px; bottom: 5px; font-size: 10px; font-weight: 700; color: #fff; text-shadow: 0 1px 3px rgba(0,0,0,.45); }
+.rthumb .heart { position: absolute; right: 5px; top: 5px; color: #fff; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+
+.tabbar { flex: none; margin: 0 14px 12px; height: 62px; border-radius: 24px; background: color-mix(in srgb, var(--surface) 94%, transparent); border: 1px solid var(--line); box-shadow: var(--shadow-2); display: flex; padding: 6px; position: relative; }
+.tabbar .pill { position: absolute; top: 6px; bottom: 6px; width: calc((100% - 12px) / 4); left: 6px; border-radius: 17px; background: var(--blue-soft); transition: left .25s cubic-bezier(.3,1.3,.5,1); }
+.tab { flex: 1; display: grid; place-items: center; align-content: center; gap: 2px; font-size: 10.5px; font-weight: 600; color: var(--text3); position: relative; z-index: 1; border: 0; background: transparent; padding: 0; }
+.tab.is-active { color: var(--blue-deep); }
+
+/* 表单页 */
+.form-top { display: flex; align-items: center; padding: 4px 8px 8px; flex: none; background: var(--surface2); border-bottom: 1px solid var(--line); }
+.form-back { display: inline-flex; align-items: center; gap: 2px; color: var(--blue); font-size: 14.5px; font-weight: 500; padding: 8px 6px; border: 0; background: transparent; }
+.form-title { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; padding-right: 44px; }
+.form-title b { font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.form-title .sq { width: 24px; height: 24px; border-radius: 8px; background: var(--blue); color: #fff; display: grid; place-items: center; font-size: 11px; font-weight: 700; flex: none; }
+.form-body { padding: 12px 16px 8px; display: grid; gap: 12px; }
+.f-label { font-size: 12px; font-weight: 700; color: var(--text2); display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.f-label .link { color: var(--blue-deep); font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
+.ref-drop { border: 1.5px dashed color-mix(in srgb, var(--blue) 42%, var(--line)); background: var(--blue-soft); border-radius: 16px; padding: 14px; display: flex; align-items: center; gap: 12px; }
+.ref-thumb { width: 54px; height: 54px; border-radius: 12px; background: linear-gradient(135deg, #FFD9C2, #CFE4FF); flex: none; border: 1px solid var(--line); }
+.ref-drop b { display: block; font-size: 13px; }
+.ref-drop small { display: block; font-size: 11.5px; color: var(--text2); margin-top: 2px; }
+.ref-drop .ref-actions { margin-left: auto; display: flex; gap: 6px; }
+.chip-btn { border: 1px solid var(--line-strong); background: var(--surface); border-radius: 9px; padding: 6px 9px; font-size: 11.5px; font-weight: 600; }
+.prompt-box { background: var(--surface); border: 1px solid var(--line); border-radius: 16px; box-shadow: var(--shadow-1); padding: 11px 12px; }
+.prompt-box .pt { font-size: 13px; line-height: 1.6; min-height: 54px; }
+.prompt-box .pt em { font-style: normal; color: var(--blue-deep); background: var(--blue-soft); border-radius: 5px; padding: 0 3px; }
+.prompt-foot { display: flex; align-items: center; gap: 6px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); font-size: 11.5px; color: var(--text3); }
+.prompt-foot .spacer { flex: 1; }
+.pill-btn { display: inline-flex; align-items: center; gap: 5px; border: 1px solid color-mix(in srgb, var(--blue) 30%, transparent); background: var(--blue-soft); color: var(--blue-ink); border-radius: 99px; padding: 5px 11px; font-size: 11.5px; font-weight: 700; }
+.pill-btn.plain { background: var(--surface2); border-color: var(--line); color: var(--text2); }
+.seg { display: flex; background: var(--surface3); border-radius: 11px; padding: 2px; gap: 2px; }
+.seg button { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 7px 0; font-size: 12.5px; font-weight: 600; color: var(--text2); }
+.seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-1); }
+.form-row { display: flex; align-items: center; justify-content: space-between; background: var(--surface); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; font-size: 13px; }
+.form-row small { color: var(--text3); font-size: 11.5px; }
+.form-row .val { color: var(--text2); display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
+.form-foot { flex: none; padding: 10px 14px 14px; background: var(--surface2); border-top: 1px solid var(--line); display: flex; gap: 9px; align-items: center; }
+.form-foot .seg { width: 148px; flex: none; }
+.gen-btn { flex: 1; height: 48px; border-radius: 14px; border: 0; background: var(--blue); color: #fff; font-size: 15px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 7px; box-shadow: 0 10px 20px -10px rgba(10,124,255,.7); }
+
+/* 管理中心 */
+.adm-ph { padding: 0 16px 10px; display: grid; gap: 10px; }
+.ph-card { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; padding: 13px 14px; box-shadow: var(--shadow-1); }
+.ph-card h3 { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 7px; margin-bottom: 9px; }
+.ph-card h3 .badge { margin-left: auto; }
+.hstats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.hstat { background: var(--surface2); border-radius: 11px; padding: 8px 9px; }
+.hstat small { display: block; font-size: 10.5px; color: var(--text3); }
+.hstat b { font-size: 15px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.hstat .bar { margin-top: 5px; height: 4px; }
+.run-line { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 12px; }
+.run-line:first-of-type { border-top: 0; padding-top: 0; }
+.run-line .nm { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.run-line .tm { margin-left: auto; color: var(--text3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.list-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.list-row:first-of-type { border-top: 0; padding-top: 0; }
+.list-row .ti { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; }
+.list-row b { font-weight: 600; }
+.list-row small { display: block; font-size: 11px; color: var(--text3); }
+.list-row .icon { margin-left: auto; color: var(--text3); }
+.ph-note { display: flex; gap: 10px; align-items: flex-start; padding: 12px 13px; border-radius: 16px; background: var(--blue-soft); border: 1px solid color-mix(in srgb, var(--blue) 20%, transparent); font-size: 12px; color: var(--blue-ink); line-height: 1.55; }
+.ph-note b { display: block; font-size: 12.5px; margin-bottom: 1px; }
+.ph-note .ph-btn { display: inline-flex; align-items: center; gap: 5px; margin-top: 8px; background: var(--blue); color: #fff; border: 0; border-radius: 9px; padding: 7px 11px; font-size: 12px; font-weight: 700; }
+
+.ph-caption { margin-top: 18px; background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; box-shadow: var(--shadow-1); }
+.ph-caption h3 { font-size: 14px; margin-bottom: 8px; display: flex; align-items: center; gap: 7px; }
+.ph-caption ul { margin: 0; padding-left: 18px; display: grid; gap: 5px; font-size: 12.5px; color: var(--text2); line-height: 1.55; }
+.ph-caption li b { color: var(--text); font-weight: 600; }
+.callout-num { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--blue); color: #fff; font-size: 10.5px; font-weight: 700; margin-right: 4px; vertical-align: 1px; }
+
+@media (max-width: 1180px) {
+  .tk-grid { grid-template-columns: 1fr; }
+  .adm-side { display: none; }
+  .kpi-row { grid-template-columns: repeat(2, 1fr); }
+  .adm-grid { grid-template-columns: 1fr; }
+  .acc-grid { grid-template-columns: 1fr; }
+  .create-grid { grid-template-columns: 1fr 1fr; }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.6"/><rect x="14" y="3" width="7" height="7" rx="1.6"/><rect x="3" y="14" width="7" height="7" rx="1.6"/><rect x="14" y="14" width="7" height="7" rx="1.6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 3 7.5 12 12l9-4.5L12 3Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 16.5 9 4.5 9-4.5"/></symbol>
+  <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 0 2 2h13v-4"/><path d="M9 7h6M9 11h4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19a5.5 5.5 0 0 1 11 0"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.6a4.2 4.2 0 0 1 4.5 4.4"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.3-4.9L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.3 4.9L20 16"/><path d="M20 20v-4h-4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chev-r" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="i-chev-l" viewBox="0 0 24 24"><path d="m15 6-6 6 6 6"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="19" cy="12" r="1.4" fill="currentColor"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3c.7 4.6 2.4 6.3 7 7-4.6.7-6.3 2.4-7 7-.7-4.6-2.4-6.3-7-7 4.6-.7 6.3-2.4 7-7Z"/><path d="M19 15c.3 1.8 1 2.5 2.8 2.8-1.8.3-2.5 1-2.8 2.8-.3-1.8-1-2.5-2.8-2.8 1.8-.3 2.5-1 2.8-2.8Z"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="8.5" cy="9.5" r="1.6"/><path d="m4 17 5-5 4 4 2.5-2.5L20 18"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor"/><circle cx="4" cy="12" r="1" fill="currentColor"/><circle cx="4" cy="18" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 20a8 8 0 0 1 16 0"/></symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M3 9a14 14 0 0 1 18 0M6 12.5a9 9 0 0 1 12 0M9.5 16a4 4 0 0 1 5 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="m4 20 1-4L16.5 4.5a2 2 0 0 1 3 3L8 19l-4 1Z"/><path d="m14 7 3 3"/></symbol>
+  <symbol id="i-dice" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="3.5"/><circle cx="9" cy="9" r="1.1" fill="currentColor"/><circle cx="15" cy="9" r="1.1" fill="currentColor"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/><circle cx="9" cy="15" r="1.1" fill="currentColor"/><circle cx="15" cy="15" r="1.1" fill="currentColor"/></symbol>
+  <symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.4 3 7.6 7 9 4-1.4 7-4.6 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 20h14"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 16V5M7.5 9.5 12 5l4.5 4.5M5 20h14"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2.5"/><path d="M8 10V8a4 4 0 0 1 8 0v2"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 3 5 13h6l-1 8 8-10h-6l1-8Z"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/></symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+  <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-arrow-l" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5h.01"/></symbol>
+</svg>
+
+<header class="pv-bar">
+  <div class="pv-brand">
+    <span class="pv-mark"><svg class="icon" style="width:17px;height:17px"><use href="#i-grid"/></svg></span>
+    <span>工作台</span><small>UI 重构预览</small>
+  </div>
+  <div class="pv-tabs" role="tablist">
+    <button class="pv-tab" role="tab" data-view="tokens" aria-selected="false">设计令牌</button>
+    <button class="pv-tab" role="tab" data-view="pc" aria-selected="true">PC 管理页</button>
+    <button class="pv-tab" role="tab" data-view="app" aria-selected="false">Android App</button>
+  </div>
+  <div class="pv-right">
+    <span class="pv-pill">静态原型 · 非最终实现</span>
+    <button class="pv-toggle" id="themeBtn" type="button">
+      <svg class="icon sm"><use href="#i-sparkles"/></svg><span id="themeLabel">深色</span>
+    </button>
+  </div>
+</header>
+
+<main class="pv-main">
+
+  <!-- ══════════════ 设计令牌 ══════════════ -->
+  <section class="pv-view" data-view="tokens" hidden>
+    <div class="pv-lead">
+      <div>
+        <h1>一套令牌，三种表面</h1>
+        <p>以 Android 现有「方案 B 秩序与轻盈」为基准：中性表面 + 单一蓝色强调 + 语义色 + 浅 / 深两套。PC 管理页与手机网页从同一组变量派生，不再各用一套橙 / 靛紫主题。</p>
+      </div>
+      <span class="pv-tagline">切换右上角主题查看浅 / 深两套值</span>
+    </div>
+
+    <div class="tk-grid">
+      <div class="tk-card">
+        <h2>语义色 <span>浅 / 深自动切换</span></h2>
+        <div class="sw-grid">
+          <div class="sw"><i style="background:var(--bg)"></i><b>bg</b><code>页面底色</code></div>
+          <div class="sw"><i style="background:var(--surface)"></i><b>surface</b><code>卡片 / 面板</code></div>
+          <div class="sw"><i style="background:var(--surface2)"></i><b>surface-2</b><code>次级底 / 输入</code></div>
+          <div class="sw"><i style="background:var(--surface3)"></i><b>surface-3</b><code>轨道 / 分段底</code></div>
+          <div class="sw"><i style="background:var(--text)"></i><b>text</b><code>主文字</code></div>
+          <div class="sw"><i style="background:var(--text2)"></i><b>text-2</b><code>次要文字</code></div>
+          <div class="sw"><i style="background:var(--text3)"></i><b>text-3</b><code>弱提示</code></div>
+          <div class="sw"><i style="background:var(--line-strong)"></i><b>line-strong</b><code>描边</code></div>
+          <div class="sw"><i style="background:var(--blue)"></i><b>primary</b><code>#0A7CFF</code></div>
+          <div class="sw"><i style="background:var(--blue-soft)"></i><b>primary-soft</b><code>选中 / 浅底</code></div>
+          <div class="sw"><i style="background:var(--green)"></i><b>ok</b><code>成功 / 在线</code></div>
+          <div class="sw"><i style="background:var(--green-soft)"></i><b>ok-soft</b><code>成功底</code></div>
+          <div class="sw"><i style="background:var(--orange)"></i><b>warn</b><code>警告 / 进行中</code></div>
+          <div class="sw"><i style="background:var(--orange-soft)"></i><b>warn-soft</b><code>警告底</code></div>
+          <div class="sw"><i style="background:var(--red)"></i><b>danger</b><code>危险 / 失败</code></div>
+          <div class="sw"><i style="background:var(--purple)"></i><b>purple</b><code>辅助分类</code></div>
+        </div>
+      </div>
+
+      <div class="tk-card">
+        <h2>排版 <span>7 档，消灭手写字号</span></h2>
+        <div class="tk-type">
+          <div class="tk-type-row"><span style="font-size:28px;font-weight:800;letter-spacing:-.03em">创作</span><small>display · 28 / 800</small></div>
+          <div class="tk-type-row"><span style="font-size:20px;font-weight:700;letter-spacing:-.02em">概览</span><small>title · 20 / 700</small></div>
+          <div class="tk-type-row"><span style="font-size:15px;font-weight:700">已发布模板</span><small>headline · 15 / 700</small></div>
+          <div class="tk-type-row"><span style="font-size:14px">正文：在电脑端把工作流发布成模板</span><small>body · 14 / 400</small></div>
+          <div class="tk-type-row"><span style="font-size:12.5px;color:var(--text2)">次要说明：普通账号只能看到分配的工作流</span><small>callout · 12.5 / 400</small></div>
+          <div class="tk-type-row"><span style="font-size:11px;color:var(--text3)">更新于 14:32:08</span><small>caption · 11 / 500</small></div>
+          <div class="tk-type-row"><span style="font:12px var(--mono)">https://100.64.0.12:8189/workbench</span><small>mono · 12</small></div>
+        </div>
+      </div>
+
+      <div class="tk-card">
+        <h2>间距 · 圆角 · 阴影 <span>4pt 栅格</span></h2>
+        <div class="tk-space">
+          <div class="tk-space-item"><i style="width:4px;height:28px"></i>4</div>
+          <div class="tk-space-item"><i style="width:8px;height:28px"></i>8</div>
+          <div class="tk-space-item"><i style="width:12px;height:28px"></i>12</div>
+          <div class="tk-space-item"><i style="width:16px;height:28px"></i>16</div>
+          <div class="tk-space-item"><i style="width:20px;height:28px"></i>20</div>
+          <div class="tk-space-item"><i style="width:24px;height:28px"></i>24</div>
+          <div class="tk-space-item"><i style="width:32px;height:28px"></i>32</div>
+        </div>
+        <div class="tk-radii">
+          <div class="tk-radius" style="border-radius:10px">r-sm 10</div>
+          <div class="tk-radius" style="border-radius:14px">r-md 14</div>
+          <div class="tk-radius" style="border-radius:18px">r-lg 18</div>
+          <div class="tk-radius" style="border-radius:22px">r-xl 22</div>
+          <div class="tk-radius" style="border-radius:999px">pill</div>
+        </div>
+        <div style="display:flex;gap:14px;margin-top:16px">
+          <div style="flex:1;height:58px;border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow-1);display:grid;place-items:center;font-size:11.5px;color:var(--text2)">elev-1 卡片</div>
+          <div style="flex:1;height:58px;border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:var(--shadow-2);display:grid;place-items:center;font-size:11.5px;color:var(--text2)">elev-2 浮层</div>
+        </div>
+      </div>
+
+      <div class="tk-card">
+        <h2>现状 → 重构 <span>收敛三套主题</span></h2>
+        <div class="tk-compare">
+          <div class="tk-old">
+            <span class="chip"><i class="dot" style="background:#ff7a45"></i>PC 管理页</span>
+            <small>仅深色 · 橙 #ff7a45</small>
+            <small>顶部横向导航</small>
+          </div>
+          <div class="tk-old">
+            <span class="chip"><i class="dot" style="background:#7b8cff"></i>手机网页</span>
+            <small>仅深色 · 靛紫 #7b8cff</small>
+            <small>emoji 底栏图标</small>
+          </div>
+          <div class="tk-old">
+            <span class="chip"><i class="dot" style="background:#0A7CFF"></i>Android App</span>
+            <small>浅/深 · 蓝 #0A7CFF</small>
+            <small>Glass* 命名残留</small>
+          </div>
+        </div>
+        <div class="tk-arrow">
+          <span>三端统一为</span>
+          <span class="tk-new"><svg class="icon sm"><use href="#i-sparkles"/></svg>秩序与轻盈 · 蓝 #0A7CFF + 中性表面</span>
+        </div>
+        <p class="note">令牌来源：<code>design/tokens.json</code> → 生成 <code>mobile/tokens.css</code> 与 <code>android/.../ui/Tokens.kt</code>；自检校验关键色值一致。</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ PC 管理页 ══════════════ -->
+  <section class="pv-view" data-view="pc">
+    <div class="pv-lead">
+      <div>
+        <h1>PC 管理页 · 新布局</h1>
+        <p>左侧栏导航 + 面板拆分（模板 / 提示词库独立）+ 概览 KPI 磁贴 + 按面板轮询 + 提示词抽屉编辑。点击左侧导航与「新建提示词」可交互。</p>
+      </div>
+      <span class="pv-tagline">1366×768 起 · ≤1024 折叠图标栏 · ≤860 表格转卡片</span>
+    </div>
+
+    <div class="browser">
+      <div class="browser-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="url"><span class="lock"><svg class="icon" style="width:12px;height:12px"><use href="#i-lock"/></svg></span>https://192.168.1.20:8189/workbench/admin</div>
+        <div style="width:60px"></div>
+      </div>
+
+      <div class="adm">
+        <aside class="adm-side">
+          <div class="adm-brand">
+            <span class="pv-mark"><svg class="icon" style="width:17px;height:17px"><use href="#i-grid"/></svg></span>
+            <div><b>工作台</b><small>管理控制台</small></div>
+          </div>
+          <div class="adm-navlabel">工作区</div>
+          <button class="adm-nav is-active" data-panel-link="overview"><svg class="icon"><use href="#i-grid"/></svg>概览</button>
+          <button class="adm-nav" data-panel-link="templates"><svg class="icon"><use href="#i-layers"/></svg>模板<span class="count">6</span></button>
+          <button class="adm-nav" data-panel-link="prompts"><svg class="icon"><use href="#i-book"/></svg>提示词库<span class="count">128</span></button>
+          <button class="adm-nav" data-panel-link="accounts"><svg class="icon"><use href="#i-users"/></svg>账号<span class="count">4</span></button>
+          <div class="adm-navlabel">连接与系统</div>
+          <button class="adm-nav" data-panel-link="connection"><svg class="icon"><use href="#i-globe"/></svg>连接与公网</button>
+          <button class="adm-nav" data-panel-link="system"><svg class="icon"><use href="#i-server"/></svg>系统</button>
+          <div class="adm-side-foot">
+            <div class="adm-user">
+              <span class="avatar">A</span>
+              <div><b>admin</b><small>管理员</small></div>
+              <button class="btn ghost sm" style="margin-left:auto" title="退出登录"><svg class="icon sm"><use href="#i-arrow-l"/></svg></button>
+            </div>
+          </div>
+        </aside>
+
+        <div class="adm-body">
+          <div class="adm-main">
+            <div class="adm-top">
+              <div>
+                <h1 id="adm-title">概览</h1>
+                <p id="adm-sub">运行状态与最近任务</p>
+              </div>
+              <div class="adm-top-r">
+                <span class="poll">自动刷新中</span>
+                <button class="btn primary"><svg class="icon sm"><use href="#i-refresh"/></svg>刷新当前页</button>
+              </div>
+            </div>
+
+            <!-- 概览 -->
+            <div class="adm-panel" data-panel="overview">
+              <div class="kpi-row">
+                <div class="kpi">
+                  <div class="k-label"><svg class="icon"><use href="#i-list"/></svg>队列</div>
+                  <div class="k-val">2<small>个任务</small></div>
+                  <div class="k-sub">1 个生成中 · 1 个排队</div>
+                </div>
+                <div class="kpi">
+                  <div class="k-label"><svg class="icon"><use href="#i-cpu"/></svg>GPU</div>
+                  <div class="k-val">68<small>%</small></div>
+                  <div class="k-bar"><i style="width:68%"></i></div>
+                  <div class="k-sub" style="margin-top:7px">RTX 4070 Ti · 54°C</div>
+                </div>
+                <div class="kpi">
+                  <div class="k-label"><svg class="icon"><use href="#i-bolt"/></svg>显存</div>
+                  <div class="k-val">14.2<small>/ 24 GB</small></div>
+                  <div class="k-bar"><i style="width:59%"></i></div>
+                  <div class="k-sub" style="margin-top:7px">占用 59%</div>
+                </div>
+                <div class="kpi">
+                  <div class="k-label"><svg class="icon"><use href="#i-image"/></svg>今日生成</div>
+                  <div class="k-val">126<small>张</small></div>
+                  <div class="k-sub">较昨日 +18 · 磁盘剩余 412 GB</div>
+                </div>
+              </div>
+
+              <div class="adm-grid">
+                <div class="card">
+                  <div class="card-head">
+                    <h2>最近运行 <span class="badge blue">30</span></h2>
+                    <div class="meta">更新于 14:32:08</div>
+                  </div>
+                  <div class="filters">
+                    <select class="input"><option>全部模板</option><option>人像写真 · 胶片质感</option><option>二次元立绘</option></select>
+                    <select class="input"><option>全部状态</option><option>生成中</option><option>已完成</option><option>失败</option></select>
+                    <input class="input" type="search" placeholder="搜索模板 / 归属 / 备注" />
+                  </div>
+                  <div class="tbl-wrap">
+                    <table>
+                      <thead><tr><th style="width:88px">时间</th><th>模板</th><th style="width:72px">归属</th><th style="width:86px">状态</th><th style="width:62px">耗时</th><th style="width:54px"></th></tr></thead>
+                      <tbody>
+                        <tr><td class="t-mono">14:31:52</td><td class="t-strong">人像写真 · 胶片质感</td><td>lin</td><td><span class="badge blue">生成中 62%</span></td><td class="t-mono">00:18</td><td><div class="t-actions"><button class="btn danger sm">取消</button></div></td></tr>
+                        <tr><td class="t-mono">14:31:40</td><td class="t-strong">二次元立绘</td><td>mo</td><td><span class="badge">排队中</span></td><td class="t-mono">—</td><td><div class="t-actions"><button class="btn danger sm">取消</button></div></td></tr>
+                        <tr><td class="t-mono">14:29:11</td><td class="t-strong">人像写真 · 胶片质感</td><td>lin</td><td><span class="badge ok">已完成</span></td><td class="t-mono">00:42</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-more"/></svg></button></div></td></tr>
+                        <tr><td class="t-mono">14:27:03</td><td class="t-strong">电商产品图</td><td>admin</td><td><span class="badge ok">已完成</span></td><td class="t-mono">01:05</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-more"/></svg></button></div></td></tr>
+                        <tr><td class="t-mono">14:24:47</td><td class="t-strong">水墨风景</td><td>lin</td><td><span class="badge bad">失败</span></td><td class="t-mono">00:06</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-more"/></svg></button></div></td></tr>
+                        <tr><td class="t-mono">14:21:19</td><td class="t-strong">赛博朋克城市</td><td>mo</td><td><span class="badge ok">已完成</span></td><td class="t-mono">00:58</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-more"/></svg></button></div></td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <p class="note">失败原因以红字显示在模板名下方；点击行展开参数与日志。</p>
+                </div>
+
+                <div>
+                  <div class="card">
+                    <div class="card-head">
+                      <h2>运行状态 <span class="badge ok">正常</span></h2>
+                      <div class="meta">3s</div>
+                    </div>
+                    <div class="status-list">
+                      <div class="metric"><div class="m-row"><span>GPU</span><b>68% · 54°C</b></div><div class="bar"><i style="width:68%"></i></div></div>
+                      <div class="metric"><div class="m-row"><span>显存</span><b>14.2 / 24 GB</b></div><div class="bar"><i style="width:59%"></i></div></div>
+                      <div class="metric"><div class="m-row"><span>内存</span><b>21.6 / 64 GB</b></div><div class="bar"><i style="width:34%"></i></div></div>
+                    </div>
+                    <div class="mini-list">
+                      <div><span>CPU</span><b>22%</b></div>
+                      <div><span>磁盘</span><b>412 GB 可用</b></div>
+                      <div><span>Tailscale</span><b>在线</b></div>
+                      <div><span>版本</span><b>v1.1.9</b></div>
+                    </div>
+                  </div>
+                  <div class="card">
+                    <div class="card-head"><h2>快捷操作</h2></div>
+                    <div style="display:grid;gap:7px">
+                      <button class="btn" style="justify-content:flex-start"><svg class="icon sm"><use href="#i-users"/></svg>创建账号并分配工作流</button>
+                      <button class="btn" style="justify-content:flex-start"><svg class="icon sm"><use href="#i-book"/></svg>新建提示词</button>
+                      <button class="btn" style="justify-content:flex-start"><svg class="icon sm"><use href="#i-download"/></svg>导出备份</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 模板 -->
+            <div class="adm-panel" data-panel="templates" hidden>
+              <div class="card">
+                <div class="card-head">
+                  <h2>已发布模板 <span class="badge blue">6</span></h2>
+                  <div class="meta">更新于 14:31:50</div>
+                </div>
+                <div class="filters">
+                  <input class="input" type="search" placeholder="搜索模板名 / 来源工作流" />
+                  <select class="input"><option>全部来源</option><option>当前画布</option><option>工作流文件</option></select>
+                </div>
+                <div class="tbl-wrap">
+                  <table>
+                    <thead><tr><th>模板名</th><th style="width:70px">参数</th><th style="width:150px">能力</th><th style="width:130px">更新时间</th><th style="width:128px"></th></tr></thead>
+                    <tbody>
+                      <tr><td><div class="tpl-cell"><span class="tpl-ico"><svg class="icon"><use href="#i-sparkles"/></svg></span><div><span class="t-strong">人像写真 · 胶片质感</span><span class="t-sub">来源：portrait_film.json</span></div></div></td><td>4</td><td><span class="badge blue">提示词</span> <span class="badge purple">参考图</span></td><td class="t-mono">12-23 11:20</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button><button class="btn sm">详情</button></div></td></tr>
+                      <tr><td><div class="tpl-cell"><span class="tpl-ico p"><svg class="icon"><use href="#i-image"/></svg></span><div><span class="t-strong">二次元立绘</span><span class="t-sub">来源：当前画布</span></div></div></td><td>6</td><td><span class="badge blue">提示词</span></td><td class="t-mono">12-22 21:05</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button><button class="btn sm">详情</button></div></td></tr>
+                      <tr><td><div class="tpl-cell"><span class="tpl-ico o"><svg class="icon"><use href="#i-image"/></svg></span><div><span class="t-strong">电商产品图</span><span class="t-sub">来源：product_shot.json</span></div></div></td><td>5</td><td><span class="badge blue">提示词</span> <span class="badge purple">参考图</span></td><td class="t-mono">12-22 18:44</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button><button class="btn sm">详情</button></div></td></tr>
+                      <tr><td><div class="tpl-cell"><span class="tpl-ico g"><svg class="icon"><use href="#i-image"/></svg></span><div><span class="t-strong">水墨风景</span><span class="t-sub">来源：ink_landscape.json</span></div></div></td><td>3</td><td><span class="badge blue">提示词</span></td><td class="t-mono">12-21 09:12</td><td><div class="t-actions"><button class="btn ghost sm"><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button><button class="btn sm">详情</button></div></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="note">新增或修改模板：回到 ComfyUI 打开工作流，点右上角「发布到工作台」；画布改动会自动同步到已发布模板。</p>
+              </div>
+            </div>
+
+            <!-- 提示词库 -->
+            <div class="adm-panel" data-panel="prompts" hidden>
+              <div class="card">
+                <div class="card-head">
+                  <h2>提示词库 <span class="badge blue">128</span></h2>
+                  <div class="meta">更新于 14:31:42</div>
+                </div>
+                <div class="subtabs"><button class="is-active">词库</button><button>主题与搭配</button></div>
+                <div class="toolbar">
+                  <button class="btn primary" id="openDrawer"><svg class="icon sm"><use href="#i-plus"/></svg>新建提示词</button>
+                  <button class="btn"><svg class="icon sm"><use href="#i-sparkles"/></svg>补全主题</button>
+                  <span class="note" style="margin-left:4px">主题分类：已完成 · 128 / 128</span>
+                </div>
+                <div class="filters">
+                  <select class="input"><option>全部类型</option><option>正向</option><option>反向</option></select>
+                  <select class="input"><option>全部主题</option><option>日常写真</option><option>古风</option><option>赛博</option></select>
+                  <select class="input"><option>全部分类</option><option>人物</option><option>服装配饰</option><option>光线氛围</option></select>
+                  <input class="input" type="search" placeholder="搜索名字 / 内容 / 来源模板 / 主题" />
+                </div>
+                <div class="tbl-wrap">
+                  <table>
+                    <thead><tr><th>提示词</th><th style="width:62px">类型</th><th style="width:84px">分类</th><th style="width:96px">主题</th><th style="width:104px">归属</th><th style="width:120px">更新时间</th><th style="width:96px"></th></tr></thead>
+                    <tbody>
+                      <tr><td><span class="t-strong">柔和的窗边侧光</span><span class="t-sub">soft window side light, warm tones, film grain…</span></td><td><span class="badge blue">正向</span></td><td><span class="badge">光线氛围</span></td><td><span class="badge purple">日常写真</span></td><td>共享</td><td class="t-mono">12-23 10:02</td><td><div class="t-actions"><button class="btn ghost sm" data-open-drawer><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button></div></td></tr>
+                      <tr><td><span class="t-strong">白色针织开衫与牛仔裤</span><span class="t-sub">white knit cardigan, denim jeans, casual outfit…</span></td><td><span class="badge blue">正向</span></td><td><span class="badge">服装配饰</span></td><td><span class="badge purple">日常写真</span></td><td>lin</td><td class="t-mono">12-23 09:47</td><td><div class="t-actions"><button class="btn ghost sm" data-open-drawer><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button></div></td></tr>
+                      <tr><td><span class="t-strong">低角度仰拍 35mm</span><span class="t-sub">low angle shot, 35mm lens, shallow depth of field…</span></td><td><span class="badge blue">正向</span></td><td><span class="badge">镜头构图</span></td><td><span class="badge purple">街头</span></td><td>共享</td><td class="t-mono">12-22 22:31</td><td><div class="t-actions"><button class="btn ghost sm" data-open-drawer><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button></div></td></tr>
+                      <tr><td><span class="t-strong">低质量、模糊、多余手指</span><span class="t-sub">lowres, blurry, bad anatomy, extra fingers…</span></td><td><span class="badge">反向</span></td><td><span class="badge">通用</span></td><td><span class="badge">通用</span></td><td>共享</td><td class="t-mono">12-22 20:15</td><td><div class="t-actions"><button class="btn ghost sm" data-open-drawer><svg class="icon sm"><use href="#i-edit"/></svg></button><button class="btn ghost sm"><svg class="icon sm"><use href="#i-trash"/></svg></button></div></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <p class="note">正向 / 反向提示词统一放在这里，所有工作流都能调用；勾选「共享」后所有账号可见。点击编辑在右侧抽屉中修改，不挤压列表。</p>
+              </div>
+            </div>
+
+            <!-- 账号 -->
+            <div class="adm-panel" data-panel="accounts" hidden>
+              <div class="card">
+                <div class="card-head">
+                  <h2>账号管理 <span class="badge blue">4</span></h2>
+                  <div class="meta"><button class="btn sm">全部下线</button></div>
+                </div>
+                <div class="create-grid">
+                  <label class="field"><span>用户名</span><input class="input" placeholder="中英文 / 数字 / _-. " /></label>
+                  <label class="field"><span>初始密码</span><input class="input" type="password" placeholder="至少 8 位" /></label>
+                  <label class="field"><span>角色</span><select class="input"><option>普通账号</option><option>管理员</option></select></label>
+                  <button class="btn primary" style="height:34px"><svg class="icon sm"><use href="#i-plus"/></svg>创建账号</button>
+                </div>
+                <div class="acc-grid">
+                  <div class="acc-card">
+                    <div class="acc-head"><span class="avatar">A</span><div><b>admin</b><small>上次登录 14:02 · 1 个会话</small></div><span class="badge blue">管理员</span></div>
+                    <div class="acc-perm"><span>全部工作流</span><span>全部图库</span><span>系统维护</span></div>
+                    <div class="acc-actions"><button class="btn sm">改密码</button><button class="btn sm">踢下线</button></div>
+                  </div>
+                  <div class="acc-card">
+                    <div class="acc-head"><span class="avatar" style="background:linear-gradient(145deg,#9AA4FF,#625BF6)">L</span><div><b>lin</b><small>上次登录 13:58 · 1 个会话</small></div><span class="badge">普通账号</span></div>
+                    <div class="acc-perm"><span>人像写真 · 胶片质感</span><span>二次元立绘</span><span>水墨风景</span><span>+1</span></div>
+                    <div class="acc-actions"><button class="btn sm">改密码</button><button class="btn sm">踢下线</button><button class="btn sm">禁用</button><button class="btn danger sm">删除</button></div>
+                  </div>
+                  <div class="acc-card">
+                    <div class="acc-head"><span class="avatar" style="background:linear-gradient(145deg,#7FD6A2,#2DB65C)">M</span><div><b>mo</b><small>上次登录 12-22 20:10 · 0 个会话</small></div><span class="badge">普通账号</span></div>
+                    <div class="acc-perm"><span>二次元立绘</span><span>赛博朋克城市</span></div>
+                    <div class="acc-actions"><button class="btn sm">改密码</button><button class="btn sm">踢下线</button><button class="btn sm">禁用</button><button class="btn danger sm">删除</button></div>
+                  </div>
+                  <div class="acc-card disabled">
+                    <div class="acc-head"><span class="avatar gray">T</span><div><b>test</b><small>已禁用</small></div><span class="badge bad">已禁用</span></div>
+                    <div class="acc-perm"><span>无工作流</span></div>
+                    <div class="acc-actions"><button class="btn sm">启用</button><button class="btn danger sm">删除</button></div>
+                  </div>
+                </div>
+                <p class="note">权限由账号角色决定：管理员可管理全部工作流与账号；普通账号只能看到勾选的工作流和自己出的图。工作流权限修改后自动保存。</p>
+              </div>
+            </div>
+
+            <!-- 连接与公网 -->
+            <div class="adm-panel" data-panel="connection" hidden>
+              <div class="adm-grid" style="grid-template-columns:1fr 1fr">
+                <div class="card">
+                  <div class="card-head"><h2>访问地址</h2><div class="meta">更新于 14:31:55</div></div>
+                  <div class="addr-row"><span class="addr-label">局域网</span><span class="addr-val">https://192.168.1.20:8189/workbench</span><span class="addr-actions"><button class="btn sm"><svg class="icon sm"><use href="#i-copy"/></svg>复制</button><button class="btn sm"><svg class="icon sm"><use href="#i-external"/></svg>打开</button></span></div>
+                  <div class="addr-row"><span class="addr-label">Tailscale</span><span class="addr-val">https://100.64.0.12:8189/workbench</span><span class="addr-actions"><button class="btn sm"><svg class="icon sm"><use href="#i-copy"/></svg>复制</button><button class="btn sm"><svg class="icon sm"><use href="#i-external"/></svg>打开</button></span></div>
+                  <p class="note">Tailscale 固定地址：手机安装 Tailscale 并登录同一账号后，在任何网络下都能打开。同一 Wi-Fi 下 App 会自动优先局域网。</p>
+                </div>
+                <div class="card" style="margin-top:0">
+                  <div class="card-head"><h2>公网试用 <span class="badge">关闭</span></h2><div class="meta">更新于 14:31:55</div></div>
+                  <div class="filters" style="margin-bottom:10px">
+                    <select class="input" style="flex:1"><option>Tailscale Funnel（固定地址）</option><option>Cloudflare 临时地址</option><option>localhost.run 临时地址</option></select>
+                  </div>
+                  <div class="addr-row"><span class="addr-label">地址</span><span class="addr-val" style="color:var(--text3)">— 未开启 —</span><span class="addr-actions"><button class="btn sm" disabled>复制</button><button class="btn sm" disabled>打开</button></span></div>
+                  <div class="toolbar" style="margin:12px 0 0"><button class="btn primary">开启</button><button class="btn" disabled>关闭</button></div>
+                  <p class="note">开启后把公网地址和账号密码发给对方；对方登录后按账号权限使用，管理权限只由账号角色决定。Funnel 是固定地址，重启也不变。</p>
+                </div>
+              </div>
+            </div>
+
+            <!-- 系统 -->
+            <div class="adm-panel" data-panel="system" hidden>
+              <div class="adm-grid" style="grid-template-columns:1fr 1fr">
+                <div class="card">
+                  <div class="card-head"><h2>模型与空间 <span class="badge ok">正常</span></h2><div class="meta">30s</div></div>
+                  <div class="metric" style="margin-bottom:8px"><div class="m-row"><span>模型目录</span><b>1.28 TB · 剩余 412 GB</b></div><div class="bar"><i style="width:68%"></i></div></div>
+                  <p class="note" style="margin-top:4px">所有已发布模板引用的模型文件均存在。</p>
+                </div>
+                <div class="card" style="margin-top:0">
+                  <div class="card-head"><h2>磁盘清理 <span class="badge warn">可清理 8.4 GB</span></h2><div class="meta">30s</div></div>
+                  <div class="tbl-wrap">
+                    <table>
+                      <thead><tr><th>目录</th><th style="width:54px">张数</th><th style="width:70px">体积</th><th style="width:64px"></th></tr></thead>
+                      <tbody>
+                        <tr><td class="t-mono">output/portrait</td><td>412</td><td>6.1 GB</td><td><div class="t-actions"><button class="btn sm">清理</button></div></td></tr>
+                        <tr><td class="t-mono">output/illust</td><td>188</td><td>2.3 GB</td><td><div class="t-actions"><button class="btn sm">清理</button></div></td></tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div class="toolbar" style="margin:12px 0 0"><span class="note" style="margin:0">批量清理</span><input class="input" style="width:76px" value="30" /><button class="btn">清理 30 天前的图</button></div>
+                </div>
+                <div class="card">
+                  <div class="card-head"><h2>备份</h2><div class="meta">操作失败时提示</div></div>
+                  <div class="toolbar" style="margin:0"><button class="btn primary"><svg class="icon sm"><use href="#i-download"/></svg>导出备份</button><button class="btn"><svg class="icon sm"><use href="#i-upload"/></svg>导入备份</button></div>
+                  <p class="note">模板 + 提示词库打包成 JSON（不含图片），导入前会自动备份当前数据。</p>
+                  <div style="margin-top:10px;padding:8px 10px;border:1px solid var(--line);border-radius:10px;background:var(--surface2);display:flex;align-items:center;gap:8px;font-size:12px"><span class="t-mono">pre-restore-20261223-1402.json</span><span class="badge">导入前自动备份</span><span style="margin-left:auto;display:flex;gap:6px"><button class="btn sm">下载</button><button class="btn sm">恢复</button></span></div>
+                </div>
+                <div class="card" style="margin-top:0">
+                  <div class="card-head"><h2>日志</h2><div class="meta">最近 200 行</div></div>
+                  <div class="log-box">[14:31:52] prompt executed in 18.4s
+[14:31:40] queued prompt 9f3c1a (二次元立绘)
+[14:29:11] saved output/portrait/00042_.png
+[14:24:47] ERROR: model not found: sdxl_base_v1-0.safetensors
+[14:21:19] prompt executed in 58.0s</div>
+                  <div class="toolbar" style="margin:10px 0 0"><button class="btn sm"><svg class="icon sm"><use href="#i-refresh"/></svg>刷新日志</button><span class="note" style="margin:0">启动失败、模型加载报错都先看这里。</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 提示词抽屉 -->
+          <div class="drawer-scrim" id="drawerScrim"></div>
+          <aside class="drawer" id="drawer" aria-label="编辑提示词">
+            <div class="drawer-head">
+              <h3>新建提示词</h3>
+              <button class="btn ghost sm" id="closeDrawer"><svg class="icon"><use href="#i-x"/></svg></button>
+            </div>
+            <div class="drawer-body">
+              <label class="field"><span>提示词内容</span><textarea class="input" rows="5" placeholder="soft window side light, warm tones, film grain…">soft window side light, warm tones, film grain, 35mm</textarea></label>
+              <label class="field"><span>名字（可空）</span><input class="input" placeholder="给这条提示词起个名字" value="柔和的窗边侧光" /></label>
+              <div class="field"><span>类型与共享</span>
+                <div class="radio-row">
+                  <span class="radio on"><i></i>正向</span><span class="radio"><i></i>反向</span>
+                  <span class="radio on"><i></i>共享给所有人</span><span class="radio"><i></i>禁用</span>
+                </div>
+              </div>
+              <label class="field"><span>正向分类（手动纠正）</span><select class="input"><option>自动分类</option><option>人物</option><option>服装配饰</option><option>光线氛围</option><option>镜头构图</option></select></label>
+              <label class="field"><span>主题</span><select class="input"><option>自动划分（日常写真）</option><option>日常写真</option><option>古风</option><option>赛博</option></select></label>
+              <p class="note" style="margin:0">手动纠正的分类会写入「已锁定」，自动重分类不会覆盖。</p>
+            </div>
+            <div class="drawer-foot">
+              <button class="btn" id="cancelDrawer">取消</button>
+              <button class="btn primary">保存</button>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ══════════════ Android App ══════════════ -->
+  <section class="pv-view" data-view="app" hidden>
+    <div class="pv-lead">
+      <div>
+        <h1>Android App · 关键页面</h1>
+        <p>（注：App 视觉方向已更新为《ui-redesign-ios27.html》的整体 iOS 27 + 液态玻璃，本页仅保留早期布局减负思路。）保留现有四 Tab 与创作流程，做减负与统一：连接卡压缩为一行、实况任务卡紧凑化、工具入口统一蓝色语义、表单底栏合并数量选择、管理中心收敛为轻管理。</p>
+      </div>
+      <span class="pv-tagline">浅 / 深跟随右上角切换</span>
+    </div>
+
+    <div class="phones">
+      <!-- 首页 -->
+      <div class="phone-col">
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="sb-r"><i></i><i></i><i></i></span></div>
+          <div class="ph-scroll">
+            <div class="ph-head">
+              <div><h1>创作</h1><p>下午好，lin</p></div>
+              <div class="ph-head-r">
+                <span class="route-pill"><i></i>局域网<small>12ms</small></span>
+                <span class="ph-avatar">L</span>
+              </div>
+            </div>
+
+            <div class="svc">
+              <span class="dot"></span>
+              <span class="srv">192.168.1.20</span>
+              <span class="mini-pill green">管理员</span>
+              <span class="mini-pill">剩 86 张</span>
+              <button class="svc-refresh"><svg class="icon sm"><use href="#i-refresh"/></svg></button>
+            </div>
+
+            <div class="live">
+              <div class="live-top">
+                <span class="live-ico"><svg class="icon"><use href="#i-sparkles"/></svg></span>
+                <div><b>人像写真 · 胶片质感</b><small>生成中 · 第 3 / 4 张 · 00:18</small></div>
+                <span class="live-pct">62%</span>
+              </div>
+              <div class="live-bar"><i style="width:62%"></i></div>
+              <div class="live-foot"><span>采样中 · 18 / 28 步</span><span class="spacer"></span><button class="live-btn">取消</button><button class="live-btn solid">查看进度</button></div>
+            </div>
+
+            <div class="ph-sec"><h2>开始创作</h2><a>全部 6 个<svg class="icon sm"><use href="#i-chev-r"/></svg></a></div>
+            <div class="featured">
+              <svg class="f-art" viewBox="0 0 100 100"><circle cx="72" cy="30" r="26" fill="#0A7CFF" opacity=".35"/><circle cx="48" cy="62" r="32" fill="#625BF6" opacity=".3"/><circle cx="82" cy="72" r="18" fill="#FF9F0A" opacity=".3"/></svg>
+              <div class="f-body">
+                <span class="f-tag">推荐</span>
+                <h3>人像写真 · 胶片质感</h3>
+                <p>4 个参数 · 支持参考图 · 提示词</p>
+              </div>
+            </div>
+            <div class="grid2">
+              <div class="tcard"><div class="cover c-purple"><svg class="icon"><use href="#i-image"/></svg></div><div class="tc-body"><b>二次元立绘</b><small>6 个参数 · 提示词</small></div></div>
+              <div class="tcard"><div class="cover c-orange"><svg class="icon"><use href="#i-image"/></svg></div><div class="tc-body"><b>电商产品图</b><small>5 个参数 · 参考图</small></div></div>
+              <div class="tcard"><div class="cover c-green"><svg class="icon"><use href="#i-image"/></svg></div><div class="tc-body"><b>水墨风景</b><small>3 个参数 · 提示词</small></div></div>
+              <div class="tcard"><div class="cover c-blue"><svg class="icon"><use href="#i-image"/></svg></div><div class="tc-body"><b>赛博朋克城市</b><small>4 个参数 · 提示词</small></div></div>
+            </div>
+
+            <div class="tools">
+              <button class="tool"><span class="ti"><svg class="icon sm"><use href="#i-book"/></svg></span><span>提示词库</span></button>
+              <button class="tool"><span class="ti"><svg class="icon sm"><use href="#i-image"/></svg></span><span>提示词反推</span></button>
+              <button class="tool"><span class="ti"><svg class="icon sm"><use href="#i-sparkles"/></svg></span><span>小黑盒</span></button>
+            </div>
+
+            <div class="ph-sec" style="margin-top:6px"><h2>最近作品</h2><a>查看全部<svg class="icon sm"><use href="#i-chev-r"/></svg></a></div>
+            <div class="recent" style="padding-bottom:12px">
+              <div class="rthumb c-blue"><svg class="icon heart sm"><use href="#i-heart"/></svg><span>14:29</span></div>
+              <div class="rthumb c-purple"><svg class="icon heart sm" style="fill:#fff"><use href="#i-heart"/></svg><span>13:52</span></div>
+              <div class="rthumb c-orange"><span>12:40</span></div>
+              <div class="rthumb c-green"><span>11:18</span></div>
+            </div>
+          </div>
+          <nav class="tabbar">
+            <span class="pill"></span>
+            <button class="tab is-active"><svg class="icon"><use href="#i-sparkles"/></svg>创作</button>
+            <button class="tab"><svg class="icon"><use href="#i-image"/></svg>作品</button>
+            <button class="tab"><svg class="icon"><use href="#i-list"/></svg>任务</button>
+            <button class="tab"><svg class="icon"><use href="#i-user"/></svg>我的</button>
+          </nav>
+        </div></div>
+        <div class="ph-caption">
+          <h3>创作首页 · 减负</h3>
+          <ul>
+            <li><b>连接卡压缩为一行</b>：状态点 + 服务器 + 角色 / 剩余张数胶囊 + 圆形刷新按钮，高度从 ~70dp 降到 44dp。</li>
+            <li><b>实况任务卡紧凑化</b>：标题、进度百分比、进度条、耗时一行呈现，仅在有活跃任务时出现。</li>
+            <li><b>「开始创作」上移</b>：推荐卡 + 2 列等高模板卡，首屏即可看到第二个模板。</li>
+            <li><b>工具入口统一蓝色语义</b>：三个入口不再紫 / 紫 / 蓝混用，图标与底栏统一线性风格。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 模板表单 -->
+      <div class="phone-col">
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="sb-r"><i></i><i></i><i></i></span></div>
+          <div class="form-top">
+            <button class="form-back"><svg class="icon"><use href="#i-chev-l"/></svg>返回</button>
+            <div class="form-title"><span class="sq">人</span><b>人像写真 · 胶片质感</b></div>
+          </div>
+          <div class="ph-scroll">
+            <div class="form-body">
+              <div>
+                <div class="f-label">参考图 <span class="link">从作品选择</span></div>
+                <div class="ref-drop">
+                  <span class="ref-thumb"></span>
+                  <div><b>已选择参考图</b><small>1024 × 1536 · 相册上传</small></div>
+                  <div class="ref-actions"><button class="chip-btn">更换</button></div>
+                </div>
+              </div>
+              <div>
+                <div class="f-label">正向提示词 <span class="link"><svg class="icon sm"><use href="#i-dice"/></svg>抽卡</span></div>
+                <div class="prompt-box">
+                  <div class="pt"><em>柔和的窗边侧光</em>，<em>白色针织开衫</em>，<em>低角度仰拍</em>，自然肤质，胶片颗粒</div>
+                  <div class="prompt-foot"><span>42 字</span><span class="spacer"></span><button class="pill-btn"><svg class="icon sm"><use href="#i-book"/></svg>词库</button><button class="pill-btn plain">搭配</button></div>
+                </div>
+              </div>
+              <div>
+                <div class="f-label">反向提示词</div>
+                <div class="form-row"><span style="color:var(--text3)">lowres, blurry, bad anatomy…</span><span class="val"><svg class="icon sm"><use href="#i-chev-r"/></svg></span></div>
+              </div>
+              <div>
+                <div class="f-label">风格</div>
+                <div class="seg"><button>写实</button><button class="on">胶片</button><button>清新</button></div>
+              </div>
+              <div>
+                <div class="f-label">随机种子</div>
+                <div class="form-row"><span class="t-mono">482910371</span><span class="val"><svg class="icon sm"><use href="#i-dice"/></svg>随机</span></div>
+              </div>
+              <div class="form-row"><div><b style="font-weight:600">步数</b><small style="display:block">28 步 · 管理员锁定</small></div><span class="val"><svg class="icon sm"><use href="#i-lock"/></svg></span></div>
+              <div class="form-row"><div><b style="font-weight:600">CFG</b><small style="display:block">6.5 · 管理员锁定</small></div><span class="val"><svg class="icon sm"><use href="#i-lock"/></svg></span></div>
+            </div>
+          </div>
+          <div class="form-foot">
+            <div class="seg"><button class="on">1</button><button>2</button><button>4</button><button>8</button></div>
+            <button class="gen-btn"><svg class="icon"><use href="#i-sparkles"/></svg>生成 1 张</button>
+          </div>
+        </div></div>
+        <div class="ph-caption">
+          <h3>模板表单 · 底栏合并</h3>
+          <ul>
+            <li><b>数量与生成合并到底栏</b>：分段选择 1 / 2 / 4 / 8 紧邻主按钮，减少一次上下滚动。</li>
+            <li><b>抽卡 / 词库入口贴近输入框</b>：提示词框底部放置抽卡、词库、搭配，回填后光标回到开头。</li>
+            <li><b>锁定参数弱化展示</b>：普通账号不可改的参数只显示值与锁图标，不占编辑控件。</li>
+            <li><b>字号统一走令牌</b>：替换本页 61 处手写 fontSize，主按钮与标题使用同一套 Typography。</li>
+          </ul>
+        </div>
+      </div>
+
+      <!-- 管理中心 -->
+      <div class="phone-col">
+        <div class="phone"><div class="screen">
+          <div class="statusbar"><span>9:41</span><span class="sb-r"><i></i><i></i><i></i></span></div>
+          <div class="form-top">
+            <button class="form-back"><svg class="icon"><use href="#i-chev-l"/></svg>返回</button>
+            <div class="form-title" style="padding-right:56px"><b>管理中心</b></div>
+          </div>
+          <div class="ph-scroll" style="padding-top:12px;padding-bottom:12px">
+            <div class="adm-ph">
+              <div class="ph-card">
+                <h3>运行状态 <span class="badge ok">正常</span></h3>
+                <div class="hstats">
+                  <div class="hstat"><small>GPU</small><b>68%</b><div class="bar"><i style="width:68%"></i></div></div>
+                  <div class="hstat"><small>显存</small><b>14.2G</b><div class="bar"><i style="width:59%"></i></div></div>
+                  <div class="hstat"><small>队列</small><b>2</b><div class="bar"><i style="width:20%"></i></div></div>
+                </div>
+                <div style="margin-top:10px">
+                  <div class="run-line"><span class="nm">人像写真 · 胶片质感</span><span class="badge blue">62%</span><span class="tm">00:18</span></div>
+                  <div class="run-line"><span class="nm">二次元立绘</span><span class="badge">排队</span><span class="tm">—</span></div>
+                </div>
+              </div>
+
+              <div class="ph-card">
+                <h3>模板 <span class="badge">6</span></h3>
+                <div class="list-row"><span class="ti c-blue"><svg class="icon sm"><use href="#i-sparkles"/></svg></span><div><b>人像写真 · 胶片质感</b><small>4 个参数 · 支持参考图</small></div><svg class="icon sm"><use href="#i-chev-r"/></svg></div>
+                <div class="list-row"><span class="ti c-purple"><svg class="icon sm"><use href="#i-image"/></svg></span><div><b>二次元立绘</b><small>6 个参数</small></div><svg class="icon sm"><use href="#i-chev-r"/></svg></div>
+                <div class="list-row"><span class="ti c-orange"><svg class="icon sm"><use href="#i-image"/></svg></span><div><b>电商产品图</b><small>5 个参数 · 支持参考图</small></div><svg class="icon sm"><use href="#i-chev-r"/></svg></div>
+              </div>
+
+              <div class="ph-card">
+                <h3>账号 <span class="badge">4</span></h3>
+                <div class="list-row"><span class="ti c-blue"><svg class="icon sm"><use href="#i-user"/></svg></span><div><b>admin</b><small>管理员 · 1 个会话</small></div><svg class="icon sm"><use href="#i-chev-r"/></svg></div>
+                <div class="list-row"><span class="ti c-green"><svg class="icon sm"><use href="#i-user"/></svg></span><div><b>lin</b><small>普通账号 · 4 个工作流</small></div><svg class="icon sm"><use href="#i-chev-r"/></svg></div>
+              </div>
+
+              <div class="ph-card">
+                <h3>公网试用 <span class="badge">关闭</span><button class="switch" style="margin-left:auto" aria-label="公网试用"></button></h3>
+                <div class="run-line" style="border-top:0;padding-top:0"><span class="nm" style="font-weight:500;color:var(--text2)">Tailscale Funnel · 固定地址</span></div>
+              </div>
+
+              <div class="ph-note">
+                <svg class="icon" style="color:var(--blue);margin-top:1px"><use href="#i-info"/></svg>
+                <div>
+                  <b>重操作在电脑管理页完成</b>
+                  备份恢复、磁盘清理、日志、提示词主题补全不再在 App 内重复实现。
+                  <br /><button class="ph-btn"><svg class="icon sm"><use href="#i-external"/></svg>在浏览器打开管理页</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div></div>
+        <div class="ph-caption">
+          <h3>管理中心 · 瘦身</h3>
+          <ul>
+            <li><b>保留轻管理</b>：运行状态、模板改名/删除、账号管理、公网开关。</li>
+            <li><b>重操作跳转浏览器</b>：备份、磁盘、日志、主题补全统一在电脑管理页，避免两套实现长期漂移。</li>
+            <li><b>健康数据磁贴化</b>：GPU / 显存 / 队列三个等宽磁贴，替代原来的长列表。</li>
+            <li><b>代码目标</b>：<code>Admin.kt</code> 1401 行 → 约 500 行，其余能力由 Web 管理页承担。</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</main>
+
+<script>
+(function () {
+  const root = document.documentElement;
+  // 主题
+  const themeBtn = document.getElementById('themeBtn');
+  const themeLabel = document.getElementById('themeLabel');
+  function setTheme(dark) {
+    root.setAttribute('data-theme', dark ? 'dark' : 'light');
+    themeLabel.textContent = dark ? '浅色' : '深色';
+    try { localStorage.setItem('wb-preview-theme', dark ? 'dark' : 'light'); } catch (e) {}
+  }
+  let saved = 'light';
+  try { saved = localStorage.getItem('wb-preview-theme') || 'light'; } catch (e) {}
+  setTheme(saved === 'dark');
+  themeBtn.addEventListener('click', () => setTheme(root.getAttribute('data-theme') !== 'dark'));
+
+  // 顶部视图切换（支持 ?view=tokens|pc|app 与 ?theme=dark 直达）
+  const views = document.querySelectorAll('.pv-view');
+  const tabs = document.querySelectorAll('.pv-tab');
+  function showView(name) {
+    tabs.forEach((x) => x.setAttribute('aria-selected', String(x.dataset.view === name)));
+    views.forEach((v) => { v.hidden = v.dataset.view !== name; });
+  }
+  tabs.forEach((t) => t.addEventListener('click', () => {
+    showView(t.dataset.view);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }));
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('view')) showView(qs.get('view'));
+  if (qs.get('theme') === 'dark' || qs.get('theme') === 'light') setTheme(qs.get('theme') === 'dark');
+
+  // PC 面板切换
+  const meta = {
+    overview: ['概览', '运行状态与最近任务'],
+    templates: ['模板', '已发布模板与来源工作流'],
+    prompts: ['提示词库', '正向 / 反向提示词、分类与主题'],
+    accounts: ['账号', '创建账号并设置可见工作流'],
+    connection: ['连接与公网', '局域网地址、Tailscale 固定地址与公网试用'],
+    system: ['系统', '模型空间、磁盘清理、备份与日志'],
+  };
+  const navs = document.querySelectorAll('.adm-nav');
+  const panels = document.querySelectorAll('.adm-panel');
+  navs.forEach((n) => n.addEventListener('click', () => {
+    navs.forEach((x) => x.classList.toggle('is-active', x === n));
+    const key = n.dataset.panelLink;
+    panels.forEach((p) => { p.hidden = p.dataset.panel !== key; });
+    document.getElementById('adm-title').textContent = meta[key][0];
+    document.getElementById('adm-sub').textContent = meta[key][1];
+    closeDrawer();
+  }));
+
+  // 抽屉
+  const drawer = document.getElementById('drawer');
+  const scrim = document.getElementById('drawerScrim');
+  function openDrawer() { drawer.classList.add('show'); scrim.classList.add('show'); }
+  function closeDrawer() { drawer.classList.remove('show'); scrim.classList.remove('show'); }
+  document.getElementById('openDrawer').addEventListener('click', openDrawer);
+  document.querySelectorAll('[data-open-drawer]').forEach((b) => b.addEventListener('click', openDrawer));
+  document.getElementById('closeDrawer').addEventListener('click', closeDrawer);
+  document.getElementById('cancelDrawer').addEventListener('click', closeDrawer);
+  scrim.addEventListener('click', closeDrawer);
+
+  // 调试直达：?panel=prompts&drawer=1
+  if (qs.get('panel')) {
+    const target = document.querySelector('.adm-nav[data-panel-link="' + qs.get('panel') + '"]');
+    if (target) target.click();
+  }
+  if (qs.get('drawer') === '1') openDrawer();
+})();
+</script>
+</body>
+</html>
