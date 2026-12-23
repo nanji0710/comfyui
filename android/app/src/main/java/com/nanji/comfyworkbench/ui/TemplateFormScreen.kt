@@ -47,6 +47,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -60,6 +61,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -74,6 +76,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIsland
@@ -160,6 +163,7 @@ internal fun TemplateFormScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val listState = rememberLazyListState()
+    val formBackdrop = rememberWbBackdrop()
 
     // 生成中状态/进度全部来自共享 RunMonitor；只在终态时拉一次完整详情拿结果图/错误信息。
     var liveRun by remember(template.id) { mutableStateOf<QueueRun?>(null) }
@@ -859,64 +863,45 @@ internal fun TemplateFormScreen(
     val imeInsets = WindowInsets.ime
     when (viewMode) {
         FormView.Form -> {
-            Column(Modifier.fillMaxSize()) {
-                FormTopBar(template.name, onBack)
-                Box(Modifier.weight(1f).fadeIntoPageBottom(30.dp).imePadding()) {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(11.dp),
+            Box(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize()) {
+                    FormTopBar(template.name, onBack)
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .imePadding()
+                            .layerBackdrop(formBackdrop)
+                            .fadeIntoPageBottom(84.dp),
                     ) {
-                        item(key = "form-summary") {
-                            WbCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(15.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Box(
-                                        Modifier
-                                            .size(54.dp)
-                                            .clip(RoundedCornerShape(17.dp))
-                                            .background(
-                                                Brush.linearGradient(
-                                                    listOf(Color(0xFF77C6FF), WbColors.Blue, Color(0xFF5059EA))
-                                                )
-                                            ),
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Text(
-                                            template.name.trim().take(1).ifBlank { "?" },
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
-                                            fontWeight = FontWeight.Bold,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            template.name,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                                            fontWeight = FontWeight.Bold,
-                                            color = WbColors.Ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Spacer(Modifier.height(3.dp))
-                                        Text(
-                                            buildString {
-                                                append("${template.params.size} 个参数")
-                                                WorkbenchStore.me?.remaining?.let { append(" · 剩 $it 张") }
-                                            },
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                            color = if ((WorkbenchStore.me?.remaining ?: 1) <= 0) WbColors.Danger else WbColors.InkSoft,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 136.dp),
+                            verticalArrangement = Arrangement.spacedBy(11.dp),
+                        ) {
+                        item(key = "form-meta") {
+                            Row(
+                                Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val remaining = WorkbenchStore.me?.remaining
+                                Text(
+                                    buildString {
+                                        append("${template.params.size} 个参数")
+                                        remaining?.let { append(" · 剩 $it 张") }
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    color = if (remaining != null && remaining <= 0) WbColors.Danger else WbColors.InkSoft,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (extras.isNotEmpty()) {
                                     WbSegmented(
                                         options = listOf("普通", "专业"),
                                         selectedIndex = if (pro) 1 else 0,
                                         onSelect = { pro = it == 1 },
-                                        modifier = Modifier.width(118.dp),
+                                        modifier = Modifier.width(112.dp),
                                     )
                                 }
                             }
@@ -1139,46 +1124,6 @@ internal fun TemplateFormScreen(
                                 }
                             }
                         }
-                        item(key = "batch-card") {
-                            WbCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(14.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(
-                                            "一次生成几张",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                                            fontWeight = FontWeight.Bold,
-                                            color = WbColors.Ink,
-                                        )
-                                    }
-                                    Spacer(Modifier.width(8.dp))
-                                    Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                        listOf(1, 2, 4, 8).forEach { option ->
-                                            val selected = batch == option
-                                            Box(
-                                                Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(12.dp))
-                                                    .then(
-                                                        if (selected) Modifier.background(WbColors.Blue)
-                                                        else Modifier.background(WbColors.Surface2).border(1.dp, WbColors.Line, RoundedCornerShape(12.dp))
-                                                    )
-                                                    .clickable(interactionSource = null, indication = null, role = Role.RadioButton) {
-                                                        batch = option
-                                                    },
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Text(
-                                                    option.toString(),
-                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = if (selected) Color.White else WbColors.InkSoft,
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
                         error?.let { message ->
                             if (viewMode == FormView.Form) {
                                 item(key = "form-error") {
@@ -1240,17 +1185,21 @@ internal fun TemplateFormScreen(
                         }
                     }
                 }
-                Box(Modifier.hideWhenImeVisible(imeInsets)) {
-                    FormBottomBar(
-                        checking = checking,
-                        busy = busy,
-                        run = run,
-                        currentRunId = currentRunId,
-                        batch = batch,
-                        onGenerate = { startGenerate() },
-                        onViewProgress = { showGeneratingFromForm() },
-                        onCancel = { showCancelConfirm = true },
-                    )
+                }
+                Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().hideWhenImeVisible(imeInsets)) {
+                    CompositionLocalProvider(LocalWbBackdrop provides formBackdrop) {
+                        FormBottomBar(
+                            checking = checking,
+                            busy = busy,
+                            run = run,
+                            currentRunId = currentRunId,
+                            batch = batch,
+                            onBatchChange = { batch = it },
+                            onGenerate = { startGenerate() },
+                            onViewProgress = { showGeneratingFromForm() },
+                            onCancel = { showCancelConfirm = true },
+                        )
+                    }
                 }
             }
         }
@@ -1395,60 +1344,101 @@ internal fun TemplateFormScreen(
 
 @Composable
 private fun FormTopBar(name: String, onBack: () -> Unit) {
-    Column(
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
+    Box(
         Modifier
             .fillMaxWidth()
-            .background(WbColors.Surface2)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .padding(horizontal = 10.dp)
+            .height(54.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onBack)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = WbColors.Blue)
-                Text(
-                    "返回",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                    color = WbColors.Blue,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-            Row(
-                Modifier.align(Alignment.Center).padding(horizontal = 88.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                Box(
-                    Modifier
-                        .size(27.dp)
-                        .background(WbColors.Blue, RoundedCornerShape(9.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        name.trim().take(1).ifBlank { "?" },
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-                Text(
-                    name,
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = WbColors.Ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+        Row(
+            Modifier
+                .align(Alignment.CenterStart)
+                .wbPressScale(highlight, grow = true, amount = 0.04f)
+                .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
+                .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onBack)
+                .then(highlight.modifier)
+                .then(highlight.gestureModifier)
+                .padding(start = 7.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = WbColors.BlueDeep)
+            Text(
+                "返回",
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                color = WbColors.BlueDeep,
+                fontWeight = FontWeight.SemiBold,
+            )
         }
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
+        Row(
+            Modifier.align(Alignment.Center).padding(horizontal = 92.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(24.dp)
+                    .background(WbColors.Blue, RoundedCornerShape(8.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    name.trim().take(1).ifBlank { "?" },
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            Text(
+                name,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                fontWeight = FontWeight.Bold,
+                color = WbColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BarPrimaryButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    loading: Boolean = false,
+) {
+    val highlight = rememberInteractiveHighlight(intensity = 0.8f)
+    val shape = RoundedCornerShape(50)
+    Row(
+        modifier
+            .height(48.dp)
+            .wbPressScale(highlight, grow = false, amount = 0.03f)
+            .clip(shape)
+            .background(if (enabled) WbColors.Blue else WbColors.Blue.copy(alpha = 0.55f))
+            .clickable(enabled = enabled, interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .then(highlight.modifier)
+            .then(highlight.gestureModifier)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (loading) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+        } else {
+            WbIconView(WbIcon.Sparkles, Modifier.size(17.dp), tint = Color.White)
+        }
+        Spacer(Modifier.width(7.dp))
+        Text(
+            text,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp),
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -1459,83 +1449,69 @@ private fun FormBottomBar(
     run: RunInfo?,
     currentRunId: String?,
     batch: Int,
+    onBatchChange: (Int) -> Unit,
     onGenerate: () -> Unit,
     onViewProgress: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    Column(
+    Row(
         Modifier
             .fillMaxWidth()
-            .background(WbColors.Surface2),
+            .navigationBarsPadding()
+            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+            .wbLiquidGlass(RoundedCornerShape(34.dp), elevation = 18.dp, strong = true)
+            .padding(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
-        Column(Modifier.navigationBarsPadding().padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 14.dp)) {
-            when {
-                checking -> {
-                    WbButton(
-                        onClick = {},
-                        enabled = false,
-                        filled = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 15.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                        Spacer(Modifier.width(8.dp))
-                        Text("正在确认生成状态…", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    }
+        when {
+            checking -> {
+                BarPrimaryButton(
+                    text = "正在确认生成状态…",
+                    onClick = {},
+                    enabled = false,
+                    loading = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            busy -> {
+                if (currentRunId != null) {
+                    SoftActionButton(
+                        text = "取消",
+                        onClick = onCancel,
+                        modifier = Modifier.width(84.dp),
+                        color = WbColors.Danger,
+                        background = WbColors.RedSoft,
+                    )
                 }
-                busy -> {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                        if (currentRunId != null) {
-                            SoftActionButton(
-                                text = "取消",
-                                onClick = onCancel,
-                                modifier = Modifier.width(96.dp),
-                                color = WbColors.Danger,
-                                background = WbColors.RedSoft,
-                            )
-                        }
-                        WbButton(
-                            onClick = onViewProgress,
-                            filled = true,
-                            modifier = Modifier.weight(1f),
-                            contentPadding = PaddingValues(vertical = 15.dp),
-                        ) {
-                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                            Spacer(Modifier.width(8.dp))
-                            Text("查看生成进度", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                        }
-                    }
-                }
-                run != null -> {
-                    WbButton(
-                        onClick = onViewProgress,
-                        filled = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 15.dp),
-                    ) {
-                        WbIconView(WbIcon.Sparkles, Modifier.size(17.dp), tint = Color.White)
-                        Spacer(Modifier.width(8.dp))
-                        Text("查看生成结果", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-                    }
-                }
-                else -> {
-                    WbButton(
-                        onClick = onGenerate,
-                        filled = true,
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 15.dp),
-                    ) {
-                        WbIconView(WbIcon.Sparkles, Modifier.size(17.dp), tint = Color.White)
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            if (batch > 1) "生成 $batch 张" else "生成 1 张",
-                            color = Color.White,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 15.sp,
-                        )
-                    }
-                }
+                BarPrimaryButton(
+                    text = "查看生成进度",
+                    onClick = onViewProgress,
+                    loading = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            run != null -> {
+                BarPrimaryButton(
+                    text = "查看生成结果",
+                    onClick = onViewProgress,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            else -> {
+                val options = listOf(1, 2, 4, 8)
+                WbSegmented(
+                    options = options.map { it.toString() },
+                    selectedIndex = options.indexOf(batch).coerceAtLeast(0),
+                    onSelect = { onBatchChange(options[it]) },
+                    modifier = Modifier.width(142.dp),
+                    glass = true,
+                )
+                BarPrimaryButton(
+                    text = "生成 $batch 张",
+                    onClick = onGenerate,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
     }

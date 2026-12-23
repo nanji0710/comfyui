@@ -102,9 +102,9 @@ fun PromptInputRow(
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             Text(
                 label,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.Bold,
-                color = WbColors.TextStrong,
+                color = WbColors.InkSoft,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -112,20 +112,20 @@ fun PromptInputRow(
             Spacer(Modifier.width(8.dp))
             Row(
                 Modifier
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(11.dp))
-                    .background(WbColors.PurpleSoft)
+                    .heightIn(min = 36.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(WbColors.BlueSoft)
                     .clickable(interactionSource = null, indication = null, onClick = onOpenPicker)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                WbIconView(WbIcon.Book, Modifier.size(13.dp), tint = WbColors.PurpleInk)
+                WbIconView(WbIcon.Book, Modifier.size(13.dp), tint = WbColors.BlueDeep)
                 Text(
                     "从词库选择",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     fontWeight = FontWeight.Bold,
-                    color = WbColors.PurpleInk,
+                    color = WbColors.BlueDeep,
                     maxLines = 1,
                 )
             }
@@ -133,11 +133,11 @@ fun PromptInputRow(
                 Spacer(Modifier.width(6.dp))
                 Row(
                     Modifier
-                        .heightIn(min = 40.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(WbColors.BlueSoft)
+                        .heightIn(min = 36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(WbColors.BlueSoft.copy(alpha = 0.62f))
                         .clickable(enabled = !drawing, interactionSource = null, indication = null, onClick = onDraw)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -185,11 +185,11 @@ fun PromptInputRow(
                         Row(
                             Modifier
                                 .weight(1f, fill = false)
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(50))
                                 .background(WbColors.BlueSoft)
                                 .clickable(interactionSource = null, indication = null, onClick = onThemeClick)
-                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(3.dp),
                         ) {
@@ -208,10 +208,10 @@ fun PromptInputRow(
                     if (onSavePack != null) {
                         Row(
                             Modifier
-                                .heightIn(min = 44.dp)
-                                .clip(RoundedCornerShape(9.dp))
+                                .heightIn(min = 38.dp)
+                                .clip(RoundedCornerShape(50))
                                 .clickable(interactionSource = null, indication = null, onClick = onSavePack)
-                                .padding(horizontal = 6.dp, vertical = 8.dp),
+                                .padding(horizontal = 7.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
@@ -639,6 +639,16 @@ private fun PromptPickRow(
 
 /* ───────────────────────── 提示词库页面 ───────────────────────── */
 
+@Composable
+private fun PromptBarDivider() {
+    Box(
+        Modifier
+            .width(1.dp)
+            .height(22.dp)
+            .background(WbColors.Line),
+    )
+}
+
 /** 提示词库（二级页面）：所有账号都能进；管理员能管全部，普通账号只能改 / 删自己的。 */
 @Composable
 fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit = {}) {
@@ -970,20 +980,21 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                    .liquidGlass(RoundedCornerShape(22.dp), WbTone.Surface, elevation = 18.dp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .wbLiquidGlass(RoundedCornerShape(34.dp), elevation = 18.dp, strong = true)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SelectAction(
                     icon = WbIcon.Check,
-                    label = if (allSelected) "取消全选" else "全选",
+                    label = if (allSelected) "全不选" else "全选",
                     modifier = Modifier.weight(1f),
                     enabled = selectable.isNotEmpty() && !bulkBusy,
                     onClick = {
                         selectedIds = if (allSelected) emptySet() else selectable.map { it.id }.toSet()
                     },
                 )
+                PromptBarDivider()
                 SelectAction(
                     icon = if (allDisabled) WbIcon.Check else WbIcon.Lock,
                     label = if (allDisabled) "启用" else "禁用",
@@ -992,14 +1003,16 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     onClick = { doBulk(if (allDisabled) "enable" else "disable") },
                 )
                 if (isAdmin) {
+                    PromptBarDivider()
                     SelectAction(
                         icon = if (allShared) WbIcon.Close else WbIcon.Globe,
-                        label = if (allShared) "取消共享" else "共享",
+                        label = if (allShared) "不共享" else "共享",
                         modifier = Modifier.weight(1f),
                         enabled = chosen.isNotEmpty() && !bulkBusy,
                         onClick = { doBulk(if (allShared) "unshare" else "share") },
                     )
                 }
+                PromptBarDivider()
                 SelectAction(
                     icon = WbIcon.Trash,
                     label = "删除",
@@ -1008,6 +1021,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     enabled = chosen.isNotEmpty() && !bulkBusy,
                     onClick = { bulkDeleting = true },
                 )
+                PromptBarDivider()
                 SelectAction(
                     icon = WbIcon.Close,
                     label = "完成",

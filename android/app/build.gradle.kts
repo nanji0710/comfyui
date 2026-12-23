@@ -71,7 +71,11 @@ android {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2025.06.00")
+    // 必须 enforcedPlatform：Kyant Backdrop 的模块元数据声明了 Compose 1.9.4，
+    // 普通 platform 会被它把 Compose 抬到 1.9.4（连带 lifecycle 2.9.4），而 AGP 8.7.3
+    // 自带 lint 的 Kotlin analysis API 读不了 1.9.4 lint 检查器，:app:lintDebug 会
+    // 直接 IncompatibleClassChangeError 崩溃；钉死 BOM 版本保证编译/运行/lint 一致。
+    val composeBom = enforcedPlatform("androidx.compose:compose-bom:2025.06.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
@@ -82,9 +86,10 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("io.coil-kt:coil-compose:2.7.0")
-    // 注：原先的 io.github.kyant0:backdrop/capsule 已移除 —— 它的 drawBackdrop 在本机
-    // （Android 14 + Adreno 750）采样正常但 blur/vibrancy/lens/highlight 全部静默失效，
-    // 玻璃改用「graphicsLayer 截层 + 系统 RenderEffect 模糊 + 渐变材质」（见 ui/LiquidGlass.kt）。
+    // 液态玻璃：Kyant Backdrop（vibrancy + blur + lens 的 AGSL/RuntimeShader 效果链）
+    // 与参考项目 LootArchive 使用同一版本；具体材质在 ui/WbLiquidGlass.kt 接入。
+    implementation("io.github.kyant0:backdrop:1.0.0")
+    implementation("io.github.kyant0:capsule:2.1.1")
     debugImplementation("androidx.compose.ui:ui-tooling")
     testImplementation("junit:junit:4.13.2")
 }

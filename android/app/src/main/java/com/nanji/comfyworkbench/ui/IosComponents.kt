@@ -46,7 +46,7 @@ import androidx.compose.ui.unit.sp
 
 /* ───────────────────────── 方案 B 通用布局件 ───────────────────────── */
 
-/** 方案 B 的二级页面导航栏：左返回、中标题、右动作，底部细分隔线。 */
+/** iOS 27 二级页面导航栏：透明底 + 左下悬浮玻璃返回胶囊 + 居中标题 + 右侧动作。 */
 @Composable
 fun IosNavBar(
     title: String,
@@ -55,51 +55,52 @@ fun IosNavBar(
     backLabel: String = "返回",
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
-    Column(
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
+    Box(
         modifier
             .fillMaxWidth()
-            .background(WbColors.Surface2)
-            .statusBarsPadding(),
+            .statusBarsPadding()
+            .padding(horizontal = 8.dp)
+            .height(54.dp),
     ) {
-        Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
-            Row(
-                Modifier
-                    .align(Alignment.CenterStart)
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onBack)
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-            ) {
-                WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = WbColors.Blue)
-                Text(
-                    backLabel,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                    color = WbColors.Blue,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
+        Row(
+            Modifier
+                .align(Alignment.CenterStart)
+                .wbPressScale(highlight, grow = true, amount = 0.04f)
+                .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
+                .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onBack)
+                .then(highlight.modifier)
+                .then(highlight.gestureModifier)
+                .padding(start = 7.dp, end = 12.dp, top = 7.dp, bottom = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(1.dp),
+        ) {
+            WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = WbColors.BlueDeep)
             Text(
-                title,
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 92.dp),
-                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                backLabel,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp),
+                color = WbColors.BlueDeep,
                 fontWeight = FontWeight.SemiBold,
-                color = WbColors.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-            )
-            Row(
-                Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                content = trailing,
             )
         }
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
+        Text(
+            title,
+            modifier = Modifier
+                .align(Alignment.Center)
+                .padding(horizontal = 92.dp),
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
+            fontWeight = FontWeight.Bold,
+            color = WbColors.Ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+        )
+        Row(
+            Modifier.align(Alignment.CenterEnd).padding(end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            content = trailing,
+        )
     }
 }
 
@@ -129,7 +130,7 @@ fun NavTextButton(
     }
 }
 
-/** 四个主页面共用的大标题区（34sp 粗体标题 + 副标题 + 右侧操作）。 */
+/** 四个主页面共用的大标题区（iOS 大标题 30sp + 副标题 + 右侧操作）。 */
 @Composable
 fun LargeHead(
     title: String,
@@ -147,11 +148,11 @@ fun LargeHead(
             Text(
                 title,
                 style = MaterialTheme.typography.headlineLarge.copy(
-                    fontSize = 34.sp,
-                    lineHeight = 37.sp,
-                    letterSpacing = (-1.1).sp,
+                    fontSize = 30.sp,
+                    lineHeight = 34.sp,
+                    letterSpacing = (-0.9).sp,
                 ),
-                fontWeight = FontWeight.Bold,
+                fontWeight = FontWeight.ExtraBold,
                 color = WbColors.Ink,
                 maxLines = 1,
             )
@@ -175,7 +176,7 @@ fun LargeHead(
     }
 }
 
-/** 线路状态胶囊：绿点=自动线路，橙点=强制公网兜底。 */
+/** 线路状态胶囊：绿点=自动线路，橙点=强制公网兜底；悬浮玻璃材质。 */
 @Composable
 fun RoutePill(
     label: String,
@@ -184,20 +185,24 @@ fun RoutePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     val dotColor = if (fallback) WbColors.Warn else WbColors.Green
     Row(
         modifier
-            .heightIn(min = 44.dp)
-            .liquidGlass(RoundedCornerShape(50), WbTone.Surface, elevation = 3.dp)
+            .heightIn(min = 38.dp)
+            .wbPressScale(highlight, grow = true, amount = 0.04f)
+            .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 7.dp),
+            .then(highlight.modifier)
+            .then(highlight.gestureModifier)
+            .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             Modifier
-                .size(7.dp)
-                .background(dotColor.copy(alpha = 0.16f), CircleShape)
+                .size(11.dp)
+                .background(dotColor.copy(alpha = 0.20f), CircleShape)
                 .padding(2.dp)
                 .background(dotColor, CircleShape)
         )
@@ -272,7 +277,7 @@ fun IosPill(
     )
 }
 
-/** 设置分组容器：白底、20dp 圆角、行内自动分隔。 */
+/** 设置分组容器：白底、18dp 圆角、细描边 + 轻投影。 */
 @Composable
 fun SettingsGroup(
     modifier: Modifier = Modifier,
@@ -281,13 +286,13 @@ fun SettingsGroup(
     Column(
         modifier
             .fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(20.dp), WbTone.Surface, elevation = 4.dp),
+            .liquidGlass(RoundedCornerShape(18.dp), WbTone.Surface, elevation = 4.dp),
         content = content,
     )
 }
 
 @Composable
-fun SettingsDivider(startIndent: Dp = 58.dp) {
+fun SettingsDivider(startIndent: Dp = 53.dp) {
     Box(
         Modifier
             .fillMaxWidth()
@@ -322,23 +327,23 @@ fun SettingsRow(
                 role = Role.Button,
                 onClick = { onClick?.invoke() },
             )
-            .padding(horizontal = 13.dp, vertical = 10.dp)
+            .padding(horizontal = 13.dp, vertical = 11.dp)
             .alpha(if (enabled) 1f else 0.55f),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             Modifier
-                .size(34.dp)
-                .background(iconBg, RoundedCornerShape(10.dp)),
+                .size(30.dp)
+                .background(iconBg, RoundedCornerShape(8.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            WbIconView(icon, Modifier.size(18.dp), tint = iconTint)
+            WbIconView(icon, Modifier.size(16.dp), tint = iconTint)
         }
-        Spacer(Modifier.width(11.dp))
+        Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = if (danger) WbColors.Danger else WbColors.Ink,
                 maxLines = 1,
@@ -348,7 +353,7 @@ fun SettingsRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                     color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -362,7 +367,7 @@ fun SettingsRow(
         )
         if (showChevron) {
             Spacer(Modifier.width(4.dp))
-            WbChevron(Modifier.size(17.dp), tint = WbColors.InkFaint)
+            WbChevron(Modifier.size(16.dp), tint = WbColors.InkFaint)
         }
     }
 }
@@ -379,14 +384,14 @@ fun SectionHead(
     Row(
         modifier
             .fillMaxWidth()
-            .padding(start = 4.dp, end = 2.dp, top = 17.dp, bottom = 7.dp),
+            .padding(start = 4.dp, end = 2.dp, top = 16.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, letterSpacing = 0.3.sp),
-            fontWeight = FontWeight.Bold,
-            color = WbColors.InkSoft,
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, letterSpacing = (-0.1).sp),
+            fontWeight = FontWeight.ExtraBold,
+            color = WbColors.Ink,
             modifier = Modifier.weight(1f),
         )
         if (actionLabel != null && onAction != null) {
@@ -397,16 +402,16 @@ fun SectionHead(
                     .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onAction)
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
                 Text(
                     actionLabel,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                    fontWeight = FontWeight.Medium,
-                    color = WbColors.Blue,
+                    fontWeight = FontWeight.SemiBold,
+                    color = WbColors.BlueDeep,
                 )
                 if (actionIcon != null) {
-                    WbIconView(actionIcon, Modifier.size(14.dp), tint = WbColors.Blue)
+                    WbIconView(actionIcon, Modifier.size(14.dp), tint = WbColors.BlueDeep)
                 }
             }
         }

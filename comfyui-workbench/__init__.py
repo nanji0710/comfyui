@@ -4179,11 +4179,11 @@ async def workbench_sw(request: web.Request) -> web.Response:
 
 @routes.get("/workbench/static/{name:.*}")
 async def workbench_static(request: web.Request) -> web.Response:
-    """静态资源：根级 app.js / style.css / tokens.css / sw.js + admin/ 下的零构建 ES Modules。"""
+    """静态资源：根级 app.js / style.css / tokens.css / sw.js + admin/ 与 views/ 下的零构建 ES Modules。"""
     name = request.match_info["name"]
     if name in {"app.js", "style.css", "tokens.css", "sw.js"}:
         rel = name
-    elif name.startswith("admin/"):
+    elif name.startswith(("admin/", "views/")):
         rel = name
     else:
         raise web.HTTPNotFound()
@@ -9117,6 +9117,11 @@ def _cross_site(request: web.Request) -> bool:
     origin = (request.headers.get("Origin") or "").strip()
     if not origin:
         return False
+    if origin.lower() == "null":
+        # 少数浏览器在表单提交时会给出不透明来源 null；只有明确同源导航才放行，
+        # 缺省或跨站一率拒绝，避免被第三方沙箱表单绕过。
+        site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        return site not in {"same-origin", "none"}
     host = (request.headers.get("Host") or "").strip().lower()
     if not host:
         return False
@@ -9181,7 +9186,10 @@ def _apply_security_headers(response: Any) -> None:
         return
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
-    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    # 用 same-origin 而不是 no-referrer：no-referrer 会让浏览器在登录表单 POST 时
+    # 发送 `Origin: null`，被 _cross_site 当成跨站请求拒绝；same-origin 只在同源请求
+    # 保留来源，跨站仍不泄露。
+    response.headers.setdefault("Referrer-Policy", "same-origin")
     response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
     response.headers.setdefault(
         "Content-Security-Policy",

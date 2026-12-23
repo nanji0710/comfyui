@@ -228,118 +228,30 @@ internal fun ProfileScreen(
             Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(bottom = 112.dp),
+                .padding(bottom = 148.dp),
         ) {
-            LargeHead(title = "我的")
-
-            // 账号卡
-            Row(
-                Modifier
-                    .padding(horizontal = 16.dp)
-                    .fillMaxWidth()
-                    .liquidGlass(RoundedCornerShape(25.dp), WbTone.Surface, elevation = 5.dp)
-                    .padding(17.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                GradientAvatar(username, size = 58.dp, corner = 19.dp, guest = !adminAccount)
-                Spacer(Modifier.width(13.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        username.ifBlank { "未登录" },
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp, letterSpacing = (-0.4).sp),
-                        fontWeight = FontWeight.Bold,
-                        color = WbColors.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        accountSubtitle,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = if (adminAccount && !isAdmin) WbColors.WarnInk else WbColors.InkSoft,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(WbColors.Fill)
-                        .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                            switchAccounts = null
-                            showSwitch = true
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        "切换账号",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = WbColors.TextStrong,
-                        maxLines = 1,
-                    )
-                }
-            }
-
-            if (isAdmin) {
-                Row(
-                    Modifier
-                        .padding(horizontal = 16.dp)
-                        .padding(top = 11.dp)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(23.dp))
-                        .background(
-                            Brush.linearGradient(
-                                listOf(Color(0xFF131D44), Color(0xFF103E91), WbColors.Blue)
-                            )
-                        )
-                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenAdmin)
-                        .padding(15.dp),
-                ) {
-                    Column(Modifier.fillMaxWidth()) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                Modifier
-                                    .size(31.dp)
-                                    .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(10.dp)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                WbIconView(WbIcon.Shield, Modifier.size(17.dp), tint = Color.White)
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                "管理中心",
-                                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Box(
-                                Modifier
-                                    .size(31.dp)
-                                    .background(Color.White.copy(alpha = 0.92f), CircleShape),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = Color(0xFF0E438F))
-                            }
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(20.dp)) {
-                            AdminStat(gpuText, "GPU")
-                            AdminStat("$runningCount 个", "运行中")
-                            AdminStat("$templateCount 个", "工作流")
-                        }
+            LargeHead(
+                title = "我的",
+                subtitle = "${username.ifBlank { "未登录" }} · $accountSubtitle",
+                actions = {
+                    Box(
+                        Modifier
+                            .clip(CircleShape)
+                            .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                switchAccounts = null
+                                showSwitch = true
+                            },
+                    ) {
+                        GradientAvatar(username, size = 42.dp, guest = !adminAccount)
                     }
-                }
-            }
+                },
+            )
+
             if (permissionMissing) {
                 Row(
                     Modifier
                         .padding(horizontal = 16.dp)
-                        .padding(top = 11.dp)
+                        .padding(bottom = 4.dp)
                         .fillMaxWidth()
                         .background(WbColors.OrangeSoft, RoundedCornerShape(18.dp))
                         .border(1.dp, WbColors.Warn.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
@@ -372,8 +284,19 @@ internal fun ProfileScreen(
                 }
             }
 
-            ProfileSectionLabel("资源")
+            ProfileSectionLabel("内容")
             SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
+                if (isAdmin) {
+                    SettingsRow(
+                        icon = WbIcon.Shield,
+                        title = "管理中心",
+                        subtitle = "GPU $gpuText · 运行 $runningCount · 工作流 $templateCount",
+                        iconTint = WbColors.Blue,
+                        iconBg = WbColors.BlueSoft,
+                        onClick = onOpenAdmin,
+                    )
+                    SettingsDivider()
+                }
                 SettingsRow(
                     icon = WbIcon.Book,
                     title = "提示词库",
@@ -383,8 +306,8 @@ internal fun ProfileScreen(
                     trailing = {
                         Text(
                             "$promptCount 条",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = WbColors.InkFaint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
                         )
                     },
                 )
@@ -398,8 +321,8 @@ internal fun ProfileScreen(
                     trailing = {
                         Text(
                             "$galleryCount 张",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = WbColors.InkFaint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
                         )
                     },
                 )
@@ -407,7 +330,6 @@ internal fun ProfileScreen(
                 SettingsRow(
                     icon = WbIcon.Trash,
                     title = "清除图片缓存",
-                    subtitle = "已缓存 $cacheSizeText",
                     iconTint = WbColors.Warn,
                     iconBg = WbColors.OrangeSoft,
                     onClick = {
@@ -429,21 +351,19 @@ internal fun ProfileScreen(
                         }
                     },
                     trailing = {
-                        if (clearingCache) {
-                            Text("清理中…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = WbColors.InkFaint)
-                        }
+                        Text(
+                            if (clearingCache) "清理中…" else cacheSizeText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
+                        )
                     },
                 )
-            }
-
-            ProfileSectionLabel("外观")
-            SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
+                SettingsDivider()
                 SettingsRow(
-                    icon = WbIcon.Image,
+                    icon = WbIcon.Moon,
                     title = "主题",
-                    subtitle = "跟随系统 / 浅色 / 深色",
-                    iconTint = WbColors.Purple,
-                    iconBg = WbColors.PurpleSoft,
+                    iconTint = WbColors.OkInk,
+                    iconBg = WbColors.GreenSoft,
                     onClick = { showThemeSheet = true },
                     trailing = {
                         Text(
@@ -452,8 +372,8 @@ internal fun ProfileScreen(
                                 "dark" -> "深色"
                                 else -> "跟随系统"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = WbColors.InkFaint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
                         )
                     },
                 )
@@ -463,16 +383,16 @@ internal fun ProfileScreen(
             SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
                 SettingsRow(
                     icon = WbIcon.Wifi,
-                    title = "线路与连接",
+                    title = "线路",
                     subtitle = "$routeLabel · $host",
-                    iconTint = WbColors.OkInk,
-                    iconBg = WbColors.GreenSoft,
+                    iconTint = WbColors.WarnInk,
+                    iconBg = WbColors.OrangeSoft,
                     onClick = onOpenRoute,
                     trailing = {
                         Text(
                             if (liveLatency >= 0) "${liveLatency}ms" else "--",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = if (liveLatency >= 800) WbColors.Warn else WbColors.InkFaint,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = if (liveLatency >= 800) WbColors.Warn else WbColors.InkSoft,
                         )
                     },
                 )
@@ -498,35 +418,36 @@ internal fun ProfileScreen(
                     },
                 )
                 SettingsDivider()
+                val handleNotify = {
+                    if (notifyGranted) {
+                        openNotificationSettings()
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    } else {
+                        openNotificationSettings()
+                    }
+                }
                 SettingsRow(
-                    icon = WbIcon.Info,
+                    icon = WbIcon.Bell,
                     title = "生成完成通知",
-                    subtitle = if (notifyGranted) "已开启" else "未授权，后台完成时不会提醒",
-                    iconTint = WbColors.Warn,
-                    iconBg = WbColors.OrangeSoft,
-                    onClick = {
-                        if (notifyGranted) {
-                            openNotificationSettings()
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                            notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        } else {
-                            openNotificationSettings()
-                        }
-                    },
+                    iconTint = WbColors.OkInk,
+                    iconBg = WbColors.GreenSoft,
+                    showChevron = false,
+                    onClick = handleNotify,
                     trailing = {
-                        IosPill(
-                            if (notifyGranted) "已开启" else "去开启",
-                            if (notifyGranted) WbColors.OkInk else WbColors.WarnInk,
-                            if (notifyGranted) WbColors.GreenSoft else WbColors.OrangeSoft,
+                        WbSwitch(
+                            checked = notifyGranted,
+                            onCheckedChange = { handleNotify() },
                         )
                     },
                 )
                 SettingsDivider()
                 SettingsRow(
-                    icon = WbIcon.Terminal,
-                    title = "运行诊断",
-                    iconTint = WbColors.InkSoft,
-                    iconBg = WbColors.Fill,
+                    icon = WbIcon.Phone,
+                    title = "连接设置",
+                    subtitle = "服务器与运行诊断",
+                    iconTint = WbColors.Blue,
+                    iconBg = WbColors.BlueSoft,
                     onClick = onOpenConnection,
                 )
             }
@@ -534,9 +455,26 @@ internal fun ProfileScreen(
             ProfileSectionLabel("账号")
             SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
                 SettingsRow(
+                    icon = WbIcon.Users,
+                    title = "切换账号",
+                    iconTint = WbColors.Purple,
+                    iconBg = WbColors.PurpleSoft,
+                    onClick = {
+                        switchAccounts = null
+                        showSwitch = true
+                    },
+                    trailing = {
+                        Text(
+                            username.ifBlank { "未登录" },
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
+                        )
+                    },
+                )
+                SettingsDivider()
+                SettingsRow(
                     icon = WbIcon.Power,
                     title = "全部下线",
-                    subtitle = "保留本机登录",
                     iconTint = WbColors.InkSoft,
                     iconBg = WbColors.Fill,
                     onClick = {
@@ -551,22 +489,8 @@ internal fun ProfileScreen(
                 )
                 SettingsDivider()
                 SettingsRow(
-                    icon = WbIcon.Logout,
-                    title = "退出登录",
-                    subtitle = "需重新输入密码",
-                    iconTint = WbColors.Danger,
-                    iconBg = WbColors.RedSoft,
-                    danger = true,
-                    onClick = { confirmLogout = true },
-                )
-            }
-
-            ProfileSectionLabel("关于")
-            SettingsGroup(Modifier.padding(horizontal = 16.dp)) {
-                SettingsRow(
-                    icon = WbIcon.Refresh,
+                    icon = WbIcon.Download,
                     title = "检查更新",
-                    subtitle = "当前版本 ${BuildConfig.VERSION_NAME}",
                     iconTint = WbColors.Blue,
                     iconBg = WbColors.BlueSoft,
                     onClick = onOpenUpdate,
@@ -574,7 +498,28 @@ internal fun ProfileScreen(
                         if (!updateAvailableVersion.isNullOrBlank()) {
                             IosPill("新版本", WbColors.BlueDeep, WbColors.BlueSoft)
                         }
+                        Text(
+                            BuildConfig.VERSION_NAME,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = WbColors.InkSoft,
+                        )
                     },
+                )
+            }
+
+            SettingsGroup(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 14.dp),
+            ) {
+                SettingsRow(
+                    icon = WbIcon.Logout,
+                    title = "退出登录",
+                    iconTint = WbColors.Danger,
+                    iconBg = WbColors.RedSoft,
+                    danger = true,
+                    showChevron = false,
+                    onClick = { confirmLogout = true },
                 )
             }
 
@@ -678,25 +623,6 @@ private fun ProfileSectionLabel(text: String) {
         color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 19.dp, end = 19.dp, top = 18.dp, bottom = 7.dp),
     )
-}
-
-@Composable
-private fun AdminStat(value: String, label: String) {
-    Column {
-        Text(
-            value,
-            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-            fontWeight = FontWeight.Bold,
-            color = Color.White,
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(2.dp))
-        Text(
-            label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-            color = Color.White.copy(alpha = 0.66f),
-        )
-    }
 }
 
 @Composable
