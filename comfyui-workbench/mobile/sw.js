@@ -1,10 +1,11 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v11";
-const DATA_CACHE = "workbench-data-v11";
-const ASSET_VERSION = "v=11";
+const CACHE = "workbench-shell-v12";
+const DATA_CACHE = "workbench-data-v12";
+const ASSET_VERSION = "v=12";
 const SHELL = [
   "/workbench/",
+  `/workbench/static/tokens.css?${ASSET_VERSION}`,
   `/workbench/static/style.css?${ASSET_VERSION}`,
   `/workbench/static/app.js?${ASSET_VERSION}`,
   "/workbench/manifest.webmanifest",
@@ -46,8 +47,8 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // 管理页永远走网络：数据不能是旧的
-  if (url.pathname.startsWith("/workbench/admin")) {
+  // 管理页永远走网络：数据和脚本都不能是旧的
+  if (url.pathname.startsWith("/workbench/admin") || url.pathname.startsWith("/workbench/static/admin/")) {
     return;
   }
   if (url.pathname.startsWith("/workbench/api/")) {

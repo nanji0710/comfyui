@@ -4165,7 +4165,7 @@ async def workbench_page(request: web.Request) -> web.Response:
 async def workbench_admin(request: web.Request) -> web.Response:
     if not _request_access(request)["admin"]:
         return web.Response(status=403, text=_ADMIN_DENIED_PAGE, content_type="text/html")
-    return web.FileResponse(os.path.join(_MOBILE_DIR, "admin.html"), headers=_NO_CACHE)
+    return web.FileResponse(os.path.join(_MOBILE_DIR, "admin", "admin.html"), headers=_NO_CACHE)
 
 
 @routes.get("/workbench/sw.js")
@@ -4177,12 +4177,24 @@ async def workbench_sw(request: web.Request) -> web.Response:
     )
 
 
-@routes.get("/workbench/static/{name}")
+@routes.get("/workbench/static/{name:.*}")
 async def workbench_static(request: web.Request) -> web.Response:
+    """静态资源：根级 app.js / style.css / tokens.css / sw.js + admin/ 下的零构建 ES Modules。"""
     name = request.match_info["name"]
-    if name not in {"app.js", "style.css", "admin.js", "sw.js"}:
+    if name in {"app.js", "style.css", "tokens.css", "sw.js"}:
+        rel = name
+    elif name.startswith("admin/"):
+        rel = name
+    else:
         raise web.HTTPNotFound()
-    return web.FileResponse(os.path.join(_MOBILE_DIR, name), headers=_NO_CACHE)
+    parts = rel.replace("\\", "/").split("/")
+    if any(part in {"", ".", ".."} for part in parts) or not rel.endswith((".js", ".css")):
+        raise web.HTTPNotFound()
+    root = os.path.normpath(_MOBILE_DIR)
+    path = os.path.normpath(os.path.join(root, *parts))
+    if not path.startswith(root + os.sep) or not os.path.isfile(path):
+        raise web.HTTPNotFound()
+    return web.FileResponse(path, headers=_NO_CACHE)
 
 
 def _make_icon(path: str, size: int) -> None:
