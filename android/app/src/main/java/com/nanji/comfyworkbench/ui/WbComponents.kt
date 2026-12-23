@@ -120,7 +120,7 @@ fun WbButton(
     )
 }
 
-/** 纯图标按钮（44dp 圆形白底）：返回、刷新、关闭等。 */
+/** 纯图标按钮（44dp 圆形玻璃按钮）：返回、刷新、搜索、关闭等。 */
 @Composable
 fun WbIconButton(
     icon: WbIcon,
@@ -130,16 +130,12 @@ fun WbIconButton(
     size: Dp = 44.dp,
     contentDescription: String? = null,
 ) {
-    val highlight = rememberInteractiveHighlight()
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     Box(
         modifier
             .size(size)
-            .liquidGlass(CircleShape, WbTone.Surface, elevation = 4.dp)
-            .graphicsLayer {
-                val scale = lerp(1f, 0.93f, highlight.pressProgress)
-                scaleX = scale
-                scaleY = scale
-            }
+            .wbPressScale(highlight, grow = true, amount = 0.05f)
+            .wbLiquidGlass(CircleShape, elevation = 8.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
             .semantics { contentDescription?.let { this.contentDescription = it } }
             .then(highlight.modifier)
@@ -150,7 +146,7 @@ fun WbIconButton(
     }
 }
 
-/** 刷新图标按钮（可显示加载圈），用于各页大标题右侧。 */
+/** 刷新图标按钮（可显示加载圈），用于各页大标题右侧，圆形玻璃材质。 */
 @Composable
 fun CircleRefreshButton(
     loading: Boolean,
@@ -158,18 +154,22 @@ fun CircleRefreshButton(
     modifier: Modifier = Modifier,
     contentDescription: String = "刷新",
 ) {
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     Box(
         modifier
-            .size(44.dp)
-            .liquidGlass(CircleShape, WbTone.Surface, elevation = 4.dp)
+            .size(40.dp)
+            .wbPressScale(highlight, grow = true, amount = 0.05f)
+            .wbLiquidGlass(CircleShape, elevation = 8.dp)
             .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .semantics { this.contentDescription = contentDescription },
+            .semantics { this.contentDescription = contentDescription }
+            .then(highlight.modifier)
+            .then(highlight.gestureModifier),
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+            CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = WbColors.Blue)
         } else {
-            WbIconView(WbIcon.Refresh, Modifier.size(20.dp), tint = WbColors.InkSoft)
+            WbIconView(WbIcon.Refresh, Modifier.size(19.dp), tint = WbColors.BlueDeep)
         }
     }
 }
@@ -309,10 +309,13 @@ fun WbSegmented(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    glass: Boolean = false,
 ) {
     if (options.isEmpty()) return
-    val containerShape = RoundedCornerShape(12.dp)
-    val pillShape = RoundedCornerShape(9.dp)
+    val dark = WbColors.isDark
+    val containerShape = RoundedCornerShape(if (glass) 50.dp else 12.dp)
+    val pillShape = RoundedCornerShape(if (glass) 50.dp else 9.dp)
     val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
     val pillProgress by animateFloatAsState(
         targetValue = safeIndex.toFloat(),
@@ -322,27 +325,68 @@ fun WbSegmented(
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier
             .height(44.dp)
-            .background(WbColors.Surface3, containerShape)
-            .padding(3.dp),
+            .then(
+                if (glass) {
+                    Modifier
+                        .background(
+                            if (dark) Color(0xFF121212).copy(alpha = 0.28f)
+                            else Color.White.copy(alpha = 0.36f),
+                            containerShape,
+                        )
+                        .border(
+                            1.dp,
+                            if (dark) Color.White.copy(alpha = 0.16f)
+                            else Color.White.copy(alpha = 0.62f),
+                            containerShape,
+                        )
+                } else {
+                    Modifier.background(WbColors.Surface3, containerShape)
+                }
+            )
+            .alpha(if (enabled) 1f else 0.55f)
+            .padding(if (glass) 4.dp else 3.dp),
     ) {
         val cell = (maxWidth) / options.size
         Box(
             Modifier
                 .width(cell)
-                .height(38.dp)
+                .height(if (glass) 36.dp else 38.dp)
                 .graphicsLayer { translationX = cell.toPx() * pillProgress }
-                .shadow(1.dp, pillShape, clip = false, ambientColor = Color(0x29181E2A), spotColor = Color(0x33181E2A))
-                .background(WbColors.SegmentPill, pillShape),
+                .shadow(
+                    1.dp,
+                    pillShape,
+                    clip = false,
+                    ambientColor = Color(0x29181E2A),
+                    spotColor = Color(0x33181E2A),
+                )
+                .background(
+                    when {
+                        !glass -> WbColors.SegmentPill
+                        // 深色玻璃分段：选中块用半透明白（与深色玻璃底同源），
+                        // 不能用 92% 白实心圆，在深色底栏里会像一块突兀的白斑。
+                        dark -> Color.White.copy(alpha = 0.18f)
+                        else -> Color.White.copy(alpha = 0.92f)
+                    },
+                    pillShape,
+                )
+                .then(
+                    if (glass && dark) {
+                        Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), pillShape)
+                    } else {
+                        Modifier
+                    },
+                ),
         )
-        Row(Modifier.fillMaxWidth().height(38.dp)) {
+        Row(Modifier.fillMaxWidth().height(if (glass) 36.dp else 38.dp)) {
             options.forEachIndexed { index, label ->
                 val selected = index == safeIndex
                 Box(
                     Modifier
                         .width(cell)
-                        .height(38.dp)
+                        .height(if (glass) 36.dp else 38.dp)
                         .selectable(
                             selected = selected,
+                            enabled = enabled,
                             interactionSource = null,
                             indication = null,
                             role = Role.RadioButton,
@@ -353,8 +397,13 @@ fun WbSegmented(
                     Text(
                         label,
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) WbColors.Ink else WbColors.InkSoft,
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        color = when {
+                            selected && glass -> WbColors.BlueDeep
+                            selected -> WbColors.Ink
+                            glass && dark -> Color.White.copy(alpha = 0.86f)
+                            else -> WbColors.InkSoft
+                        },
                         maxLines = 1,
                     )
                 }
@@ -414,7 +463,7 @@ fun WbCard(
     tone: WbTone = WbTone.Surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
+    val shape = RoundedCornerShape(20.dp)
     Column(
         modifier
             .fillMaxWidth()
@@ -438,7 +487,7 @@ internal fun Modifier.containVerticalScroll(): Modifier = nestedScroll(object : 
         Velocity(0f, available.y)
 })
 
-/** 方案 B 输入框：浅灰底 + 细描边，聚焦变蓝；label 为空时不占位。 */
+/** iOS 风格输入框：白底圆角 + 细描边，聚焦时蓝色描边并加一圈淡蓝光晕。 */
 @Composable
 fun WbTextField(
     value: String,
@@ -478,13 +527,12 @@ fun WbTextField(
     }
     val shape = RoundedCornerShape(13.dp)
     val borderColor = when {
-        focused -> WbColors.Blue.copy(alpha = 0.55f)
-        else -> WbColors.Line
+        focused -> WbColors.Blue
+        else -> WbColors.LineStrong.copy(alpha = 0.55f)
     }
     val fieldBg = when {
         !enabled -> WbColors.Surface2
-        focused -> WbColors.Surface
-        else -> WbColors.Surface2
+        else -> WbColors.Surface
     }
     Column(modifier.fillMaxWidth()) {
         if (label.isNotBlank()) {
@@ -500,7 +548,7 @@ fun WbTextField(
             Modifier
                 .fillMaxWidth()
                 .background(fieldBg, shape)
-                .border(1.dp, borderColor, shape)
+                .border(if (focused) 1.5.dp else 1.dp, borderColor, shape)
                 .containVerticalScroll()
                 .padding(horizontal = 13.dp, vertical = 11.dp),
         ) {
@@ -877,11 +925,14 @@ fun SelectAction(
     modifier: Modifier = Modifier,
     danger: Boolean = false,
     enabled: Boolean = true,
+    onDark: Boolean = false,
 ) {
-    Column(
+    val contentColor = if (onDark) Color.White else WbColors.Ink
+    val dangerColor = if (onDark) Color(0xFFFF8A80) else WbColors.Danger
+    Row(
         modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(13.dp))
+            .heightIn(min = 44.dp)
+            .clip(RoundedCornerShape(50))
             .clickable(
                 enabled = enabled,
                 interactionSource = null,
@@ -889,21 +940,22 @@ fun SelectAction(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
     ) {
         WbIconView(
             icon,
-            Modifier.size(19.dp),
-            tint = (if (danger) WbColors.Danger else WbColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            Modifier.size(16.dp),
+            tint = (if (danger) dangerColor else contentColor).copy(alpha = if (enabled) 1f else 0.35f),
         )
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-            fontWeight = FontWeight.Medium,
-            color = (if (danger) WbColors.Danger else WbColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = (if (danger) dangerColor else contentColor).copy(alpha = if (enabled) 1f else 0.35f),
             maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

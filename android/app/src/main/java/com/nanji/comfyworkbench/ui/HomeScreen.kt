@@ -117,7 +117,6 @@ internal fun HomeScreen(
     var remainingNow by remember { mutableStateOf(remaining ?: WorkbenchStore.me?.remaining) }
     var loading by remember { mutableStateOf(false) }
     val loadSerial = remember { intArrayOf(0) }
-    var updatedAt by remember { mutableStateOf(WorkbenchStore.templatesAt) }
     var reload by remember { mutableStateOf(0) }
     var handledReload by remember { mutableStateOf(0) }
     val listState = WorkbenchStore.templatesScroll
@@ -161,7 +160,6 @@ internal fun HomeScreen(
                 if (!WorkbenchStore.acceptLoad(ticket)) return@onSuccess
                 WorkbenchStore.saveTemplates(list, admin)
                 items = list
-                updatedAt = WorkbenchStore.templatesAt
                 templatesConfirmed = true
                 failed = null
                 updateTemplateCheck("✅ ${list.size} 个")
@@ -242,7 +240,6 @@ internal fun HomeScreen(
                     templates.onSuccess { (list, admin) ->
                         WorkbenchStore.saveTemplates(list, admin)
                         items = list
-                        updatedAt = WorkbenchStore.templatesAt
                         templatesConfirmed = true
                         failed = null
                         updateTemplateCheck("✅ ${list.size} 个")
@@ -459,9 +456,7 @@ internal fun HomeScreen(
                         isAdmin = isAdmin,
                         accountIsAdmin = accountIsAdmin,
                         remaining = remainingNow,
-                        count = list.size,
                         loading = loading,
-                        updatedAt = updatedAt,
                         lanHint = lanHint,
                         onRefresh = { if (!loading) reload += 1 },
                     )
@@ -506,14 +501,22 @@ internal fun HomeScreen(
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         SectionHead(title = "开始创作")
                         if (list.isEmpty()) {
-                            WbCard(Modifier.fillMaxWidth()) {
+                            val message = if (!networkAvailable) "当前网络不可用，请检查网络或打开 Tailscale 后重试" else failed
+                            if (message == null) {
+                                WbCard(Modifier.fillMaxWidth()) {
+                                    Text(
+                                        "还没有可用的工作流",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = WbColors.InkSoft,
+                                    )
+                                }
+                            } else {
                                 Text(
-                                    if (!networkAvailable) "当前网络不可用，请检查网络或打开 Tailscale 后重试"
-                                    else failed ?: "还没有可用的工作流",
+                                    message,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = WbColors.InkSoft,
+                                    color = if (failed != null) WbColors.Danger else WbColors.InkSoft,
+                                    modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 8.dp),
                                 )
-                                Spacer(Modifier.height(10.dp))
                                 DiagCard(checks) { reload += 1 }
                             }
                         } else {
@@ -556,25 +559,25 @@ internal fun HomeScreen(
                     ) {
                         ToolBarButton(
                             icon = WbIcon.Book,
-                            iconTint = WbColors.Purple,
-                            iconBg = WbColors.PurpleSoft,
+                            iconTint = Color.White,
+                            iconBg = WbColors.Blue,
                             title = "提示词库",
                             onClick = onOpenPrompts,
                             modifier = Modifier.weight(1f),
                         )
                         ToolBarButton(
                             icon = WbIcon.Image,
-                            iconTint = WbColors.Purple,
-                            iconBg = WbColors.PurpleSoft,
+                            iconTint = Color.White,
+                            iconBg = WbColors.Purple,
                             title = "提示词反推",
                             onClick = { reverseSourceSheet = true },
                             modifier = Modifier.weight(1f),
                         )
                         ToolBarButton(
                             icon = WbIcon.Sparkles,
-                            iconTint = WbColors.BlueDeep,
-                            iconBg = WbColors.BlueSoft,
-                            title = "小黑盒提示词",
+                            iconTint = Color.White,
+                            iconBg = WbColors.Warn,
+                            title = "小黑盒",
                             onClick = onOpenXhhFeed,
                             modifier = Modifier.weight(1f),
                         )
@@ -601,7 +604,13 @@ internal fun HomeScreen(
                             horizontalArrangement = Arrangement.spacedBy(9.dp),
                         ) {
                             recent.forEach { item ->
-                                RecentTile(api, item.image, item.run, onClick = { viewerItem = item })
+                                RecentTile(
+                                    api = api,
+                                    image = item.image,
+                                    run = item.run,
+                                    isFavorite = favKey(item.image) in favorites,
+                                    onClick = { viewerItem = item },
+                                )
                             }
                         }
                     }

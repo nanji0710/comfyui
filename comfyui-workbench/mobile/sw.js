@@ -1,13 +1,24 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v12";
-const DATA_CACHE = "workbench-data-v12";
-const ASSET_VERSION = "v=12";
+const CACHE = "workbench-shell-v13";
+const DATA_CACHE = "workbench-data-v13";
+const ASSET_VERSION = "v=13";
 const SHELL = [
   "/workbench/",
   `/workbench/static/tokens.css?${ASSET_VERSION}`,
   `/workbench/static/style.css?${ASSET_VERSION}`,
   `/workbench/static/app.js?${ASSET_VERSION}`,
+  `/workbench/static/views/core.js?${ASSET_VERSION}`,
+  `/workbench/static/views/dom.js?${ASSET_VERSION}`,
+  `/workbench/static/views/form.js?${ASSET_VERSION}`,
+  `/workbench/static/views/gallery-state.js?${ASSET_VERSION}`,
+  `/workbench/static/views/gallery.js?${ASSET_VERSION}`,
+  `/workbench/static/views/list.js?${ASSET_VERSION}`,
+  `/workbench/static/views/prompt-library.js?${ASSET_VERSION}`,
+  `/workbench/static/views/queue.js?${ASSET_VERSION}`,
+  `/workbench/static/views/settings.js?${ASSET_VERSION}`,
+  `/workbench/static/views/ui-nav.js?${ASSET_VERSION}`,
+  `/workbench/static/views/viewer.js?${ASSET_VERSION}`,
   "/workbench/manifest.webmanifest",
   "/workbench/icon/192",
   "/workbench/icon/512",

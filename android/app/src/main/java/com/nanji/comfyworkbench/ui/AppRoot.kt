@@ -39,6 +39,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
@@ -71,6 +72,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.kyant.backdrop.backdrops.layerBackdrop
 import com.nanji.comfyworkbench.BuildConfig
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.ApkDownloadManager
@@ -632,12 +634,18 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
 
     val tabs = listOf(Tab.Create, Tab.Gallery, Tab.Tasks, Tab.Profile)
     val imeInsets = WindowInsets.ime
+    val pageBackdrop = rememberWbBackdrop()
 
     Box(
         Modifier
             .fillMaxSize()
             .drawBehind { drawPageBackdrop() },
     ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .layerBackdrop(pageBackdrop),
+        ) {
         when {
             detail != null -> TemplateFormScreen(
                 api = api,
@@ -787,6 +795,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 )
             }
         }
+        }
 
         // 二级页面覆盖层：底下主页面保持组合，返回时滚动/表单状态不丢
         subStack.lastOrNull()?.let { page ->
@@ -870,20 +879,38 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .hideWhenImeVisible(imeInsets)
-                    .navigationBarsPadding()
-                    .padding(horizontal = 14.dp)
-                    .padding(bottom = 5.dp),
-            ) {
-                WbBottomBar(
-                    items = tabs.map { WbTab(it.icon, it.label) },
-                    selectedIndex = tabs.indexOf(tab),
-                    onSelect = { i ->
-                        tab = tabs[i]
-                        closeDetail()
-                        subStack = emptyList()
-                        gallerySelecting = false
+                    .height(116.dp)
+                    .drawBehind {
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.58f to WbColors.Bg.copy(alpha = 0.55f),
+                                1f to WbColors.Bg,
+                            )
+                        )
                     },
-                )
+            )
+            CompositionLocalProvider(LocalWbBackdrop provides pageBackdrop) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .hideWhenImeVisible(imeInsets)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 8.dp),
+                ) {
+                    WbBottomBar(
+                        items = tabs.map { WbTab(it.icon, it.label) },
+                        selectedIndex = tabs.indexOf(tab),
+                        onSelect = { i ->
+                            tab = tabs[i]
+                            closeDetail()
+                            subStack = emptyList()
+                            gallerySelecting = false
+                        },
+                    )
+                }
             }
         }
 

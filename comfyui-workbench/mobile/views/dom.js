@@ -1,0 +1,24 @@
+export const view = document.getElementById("view");
+export const titleEl = document.getElementById("title");
+export const backBtn = document.getElementById("back");
+export const actionbar = document.getElementById("actionbar");
+export const batchGroup = document.getElementById("batch");
+export const generateBtn = document.getElementById("generate");
+export const saveBtn = document.getElementById("save");
+export const tabbar = document.getElementById("tabbar");
+export const adminTab = document.getElementById("tab-admin");
+export const adminFrame = document.getElementById("admin-frame");
+export const viewer = document.getElementById("viewer");
+export const viewerScroll = document.getElementById("viewer-scroll");
+export const viewerImg = document.getElementById("viewer-img");
+export const viewerCaption = document.getElementById("viewer-caption");
+export const viewerSave = document.getElementById("viewer-save");
+export const viewerFav = document.getElementById("viewer-fav");
+export const compareBox = document.getElementById("compare");
+export const cmpA = document.getElementById("cmp-a");
+export const cmpB = document.getElementById("cmp-b");
+export const cmpSlider = document.getElementById("cmp-slider");
+export const viewerReuse = document.getElementById("viewer-reuse");
+
+export const perfChip = document.getElementById("perf-chip");
+export const perfPanel = document.getElementById("perf-panel");

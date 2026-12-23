@@ -1,5 +1,7 @@
 package com.nanji.comfyworkbench.ui
 
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.CompositionLocalProvider
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -54,6 +56,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -75,6 +78,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import coil.imageLoader
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.nanji.comfyworkbench.data.GalleryRun
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.ImageRef
@@ -95,6 +100,84 @@ private data class DayGroup(val day: String, val items: List<GalleryItem>)
 
 private fun shortTemplateLabel(name: String): String = name.ifBlank { "未命名" }
 
+@Composable
+private fun GalleryFilterSegments(
+    filters: List<Pair<String, String>>,
+    selectedKey: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier
+            .height(40.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(WbColors.Surface3)
+            .padding(2.dp)
+            .horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        filters.forEach { (key, label) ->
+            val selected = key == selectedKey
+            Box(
+                Modifier
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .then(if (selected) Modifier.background(WbColors.SegmentPill) else Modifier)
+                    .selectable(
+                        selected = selected,
+                        interactionSource = null,
+                        indication = null,
+                        role = Role.RadioButton,
+                        onClick = { onSelect(key) },
+                    )
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    color = if (selected) WbColors.Ink else WbColors.InkSoft,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GalleryGlassCircle(
+    icon: WbIcon,
+    description: String,
+    onClick: () -> Unit,
+) {
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
+    Box(
+        Modifier
+            .size(40.dp)
+            .wbPressScale(highlight, grow = true, amount = 0.05f)
+            .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = description }
+            .then(highlight.modifier)
+            .then(highlight.gestureModifier),
+        contentAlignment = Alignment.Center,
+    ) {
+        WbIconView(icon, Modifier.size(18.dp), tint = WbColors.BlueDeep)
+    }
+}
+
+
+@Composable
+private fun GalleryBarDivider(onDark: Boolean = false) {
+    Box(
+        Modifier
+            .width(1.dp)
+            .height(22.dp)
+            .background(if (onDark) Color.White.copy(alpha = 0.24f) else WbColors.Line),
+    )
+}
+
 /** 方案 B 的作品页：筛选胶囊 + 3 列按日分组 + 多选底部操作栏 + 深色全屏看图器。 */
 @Composable
 internal fun GalleryScreen(
@@ -106,15 +189,19 @@ internal fun GalleryScreen(
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewer by remember { mutableStateOf<GalleryItem?>(null) }
     var loading by remember { mutableStateOf(false) }
-    var updatedAt by remember { mutableStateOf(WorkbenchStore.galleryAt) }
     var reload by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(GALLERY_PAGE) }
     var filterKey by remember { mutableStateOf("all") }
     var query by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(false) }
     var nextBefore by remember { mutableStateOf<Double?>(null) }
     var nextBeforeId by remember { mutableStateOf("") }
     var loadingMore by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
+    val galleryBackdrop = rememberWbBackdrop()
+    // 顶部三个玻璃圆钮的背景采样层（整页底色渐变）；按钮在列表捕获层内部，
+    // 不能采样 galleryBackdrop（会自采样），用独立背景层获得真实液态玻璃材质。
+    val actionsBackdrop = rememberLayerBackdrop { drawPageBackdrop() }
     var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
     var confirmDelete by remember { mutableStateOf<List<ImageRef>?>(null) }
     var batchBusy by remember { mutableStateOf(false) }
@@ -163,7 +250,6 @@ internal fun GalleryScreen(
                         runs = page.runs
                         nextBefore = page.nextBefore
                         nextBeforeId = page.nextBeforeId
-                        updatedAt = WorkbenchStore.galleryAt
                     }.onFailure {
                         if (runs == null) runs = emptyList()
                     }
@@ -391,25 +477,31 @@ internal fun GalleryScreen(
     }
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
+        Box(Modifier.fillMaxSize().layerBackdrop(actionsBackdrop))
         if (runs == null) {
             Loading()
         } else {
+            val favoriteCount = remember(allItems, favorites) {
+                allItems.count { favKey(it.image) in favorites }
+            }
             val subtitle = when {
                 selecting -> "已选 ${selected.size} 张"
                 loading -> "刷新中… · 共 ${filteredItems.size} 张"
                 else -> buildString {
                     append("共 ${filteredItems.size} 张")
-                    if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 刷新")
+                    if (favoriteCount > 0) append(" · 收藏 $favoriteCount")
                 }
             }
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(minSize = 100.dp),
                 state = gridState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .layerBackdrop(galleryBackdrop),
                 contentPadding = PaddingValues(
                     start = 16.dp,
                     end = 16.dp,
-                    bottom = if (selecting) 100.dp else 112.dp,
+                    bottom = if (selecting) 104.dp else 136.dp,
                 ),
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -419,44 +511,58 @@ internal fun GalleryScreen(
                         title = "作品",
                         subtitle = subtitle,
                         actions = {
-                            if (!selecting && allItems.isNotEmpty()) {
-                                NavTextButton("选择", onClick = {
-                                    selecting = true
-                                    selected = emptySet()
-                                })
+                            CompositionLocalProvider(LocalWbBackdrop provides actionsBackdrop) {
+                                CircleRefreshButton(
+                                    loading = loading,
+                                    onClick = { if (!loading) reload += 1 },
+                                    contentDescription = "刷新作品",
+                                )
+                                GalleryGlassCircle(
+                                    icon = if (searching) WbIcon.Close else WbIcon.Search,
+                                    description = if (searching) "关闭搜索" else "搜索作品",
+                                    onClick = {
+                                        if (searching) {
+                                            searching = false
+                                            query = ""
+                                        } else {
+                                            searching = true
+                                        }
+                                    },
+                                )
+                                if (!selecting && allItems.isNotEmpty()) {
+                                    GalleryGlassCircle(
+                                        icon = WbIcon.Check,
+                                        description = "选择作品",
+                                        onClick = {
+                                            selecting = true
+                                            selected = emptySet()
+                                        },
+                                    )
+                                }
                             }
-                            CircleRefreshButton(
-                                loading = loading,
-                                onClick = { if (!loading) reload += 1 },
-                                contentDescription = "刷新作品",
-                            )
                         },
                     )
                 }
-                item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-search") {
-                    WbTextField(
-                        value = query,
-                        onValueChange = { query = it },
-                        label = "搜索作品",
-                        placeholder = "提示词 / 模板 / 文件名",
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                    )
-                }
                 item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-filters") {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    ) {
-                        filters.forEach { (key, label) ->
-                            IosFilterChip(
-                                label = label,
-                                selected = filterKey == key,
-                                leadingIcon = if (key == "fav") WbIcon.Heart else null,
-                                onClick = { filterKey = key },
+                    Column(Modifier.padding(bottom = 8.dp)) {
+                        GalleryFilterSegments(
+                            filters = filters,
+                            selectedKey = filterKey,
+                            onSelect = { key ->
+                                filterKey = key
+                                selected = emptySet()
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        if (searching) {
+                            Spacer(Modifier.height(8.dp))
+                            WbTextField(
+                                value = query,
+                                onValueChange = { query = it },
+                                label = "",
+                                placeholder = "搜索提示词 / 模板 / 文件名",
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
                             )
                         }
                     }
@@ -475,7 +581,11 @@ internal fun GalleryScreen(
                                 icon = WbIcon.Image,
                                 title = "没有符合条件的作品",
                                 actionLabel = "查看全部",
-                                onAction = { filterKey = "all" },
+                                onAction = {
+                                    filterKey = "all"
+                                    query = ""
+                                    searching = false
+                                },
                             )
                         }
                     }
@@ -509,7 +619,8 @@ internal fun GalleryScreen(
                         Box(
                             Modifier
                                 .aspectRatio(1f)
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(1.dp, WbColors.Line, RoundedCornerShape(14.dp))
                                 .combinedClickable(
                                     onClick = {
                                         if (selecting) {
@@ -546,7 +657,7 @@ internal fun GalleryScreen(
                                     Box(
                                         Modifier
                                             .matchParentSize()
-                                            .border(3.dp, WbColors.Blue, RoundedCornerShape(12.dp))
+                                            .border(3.dp, WbColors.Blue, RoundedCornerShape(14.dp))
                                     )
                                 }
                                 Box(
@@ -612,19 +723,20 @@ internal fun GalleryScreen(
 
         if (selecting) {
             val allSelected = visibleItems.isNotEmpty() && visibleItems.all { favKey(it.image) in selected }
+            CompositionLocalProvider(LocalWbBackdrop provides galleryBackdrop) {
             Row(
                 Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                    .liquidGlass(RoundedCornerShape(22.dp), WbTone.Surface, elevation = 18.dp)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                    .wbLiquidGlass(RoundedCornerShape(34.dp), elevation = 18.dp, strong = true)
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SelectAction(
                     icon = WbIcon.Check,
-                    label = if (allSelected) "取消全选" else "全选",
+                    label = if (allSelected) "全不选" else "全选",
                     modifier = Modifier.weight(1f),
                     enabled = visibleItems.isNotEmpty(),
                     onClick = {
@@ -632,6 +744,7 @@ internal fun GalleryScreen(
                         else visibleItems.map { favKey(it.image) }.toSet()
                     },
                 )
+                GalleryBarDivider()
                 SelectAction(
                     icon = WbIcon.Heart,
                     label = "收藏",
@@ -639,13 +752,15 @@ internal fun GalleryScreen(
                     enabled = selected.isNotEmpty() && !batchBusy,
                     onClick = { batchFavorite() },
                 )
+                GalleryBarDivider()
                 SelectAction(
                     icon = WbIcon.Download,
-                    label = batchProgress?.let { (done, total) -> "保存 $done/$total" } ?: "保存",
+                    label = batchProgress?.let { (done, total) -> "$done/$total" } ?: "保存",
                     modifier = Modifier.weight(1f),
                     enabled = selected.isNotEmpty() && !batchBusy,
                     onClick = { batchDownload() },
                 )
+                GalleryBarDivider()
                 SelectAction(
                     icon = WbIcon.Trash,
                     label = "删除",
@@ -657,6 +772,7 @@ internal fun GalleryScreen(
                         if (images.isNotEmpty()) confirmDelete = images
                     },
                 )
+                GalleryBarDivider()
                 SelectAction(
                     icon = WbIcon.Close,
                     label = "完成",
@@ -666,6 +782,7 @@ internal fun GalleryScreen(
                         selected = emptySet()
                     },
                 )
+            }
             }
         }
     }

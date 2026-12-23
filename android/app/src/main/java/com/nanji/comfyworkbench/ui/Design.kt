@@ -148,6 +148,9 @@ object WbColors {
     val LgEdge: Color get() = pick(WbColorTokens.Light.LgEdge, WbColorTokens.Dark.LgEdge)
     val LgStroke: Color get() = pick(WbColorTokens.Light.LgStroke, WbColorTokens.Dark.LgStroke)
     val LgSpec: Color get() = pick(WbColorTokens.Light.LgSpec, WbColorTokens.Dark.LgSpec)
+    val LgCaustic: Color get() = pick(WbColorTokens.Light.LgCaustic, WbColorTokens.Dark.LgCaustic)
+    val LgChromaL: Color get() = pick(WbColorTokens.Light.LgChromaL, WbColorTokens.Dark.LgChromaL)
+    val LgChromaR: Color get() = pick(WbColorTokens.Light.LgChromaR, WbColorTokens.Dark.LgChromaR)
 }
 
 /** 表面「口味」：只影响染色，结构/高光/描边统一。 */
@@ -259,6 +262,7 @@ internal class InteractiveHighlight(
     private var startPosition = Offset.Zero
 
     val pressProgress: Float get() = pressProgressAnimation.value
+    val offset: Offset get() = positionAnimation.value - startPosition
 
     private val shader = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         RuntimeShader(
@@ -284,13 +288,13 @@ internal class InteractiveHighlight(
         if (progress > 0f) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
                 drawRect(
-                    Color.White.copy(0.06f * progress * intensity),
+                    Color.White.copy(0.08f * progress * intensity),
                     blendMode = BlendMode.Plus,
                 )
                 shader.apply {
                     val highlightPosition = position(size, positionAnimation.value)
                     setFloatUniform("size", size.width, size.height)
-                    setColorUniform("color", Color.White.copy(0.18f * progress * intensity).toArgb())
+                    setColorUniform("color", Color.White.copy(0.15f * progress * intensity).toArgb())
                     setFloatUniform("radius", size.minDimension * radiusMultiplier)
                     setFloatUniform(
                         "position",
@@ -320,13 +324,24 @@ internal class InteractiveHighlight(
             },
             onDragEnd = {
                 animationScope.launch {
-                    launch { pressProgressAnimation.animateTo(0f, spring(0.5f, 300f)) }
-                    launch { positionAnimation.animateTo(startPosition, spring(0.5f, 300f)) }
+                    launch { pressProgressAnimation.animateTo(0f, spring(0.5f, 300f, 0.001f)) }
+                    launch {
+                        positionAnimation.animateTo(
+                            startPosition,
+                            spring(0.5f, 300f, Offset.VisibilityThreshold),
+                        )
+                    }
                 }
             },
             onDragCancel = {
                 animationScope.launch {
-                    pressProgressAnimation.animateTo(0f, spring(0.5f, 300f))
+                    launch { pressProgressAnimation.animateTo(0f, spring(0.5f, 300f, 0.001f)) }
+                    launch {
+                        positionAnimation.animateTo(
+                            startPosition,
+                            spring(0.5f, 300f, Offset.VisibilityThreshold),
+                        )
+                    }
                 }
             },
         ) { change, _ -> animationScope.launch { positionAnimation.snapTo(change.position) } }
@@ -398,8 +413,8 @@ private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(pointerId: Point
 /** App 内所有图标（线性、单色、同一线宽），替代 emoji，保证全局统一。 */
 enum class WbIcon {
     Sparkles, Image, List, Gear, Refresh, ChevronRight, ChevronDown, ArrowLeft,
-    Plus, Check, Close, Heart, Download, Upload, Phone, Ticket, Globe, Folder,
-    Server, Copy, Trash, Link, Power, Play, Clock, Lock, User, Wifi, Book,
+    Plus, Check, Close, Heart, Download, Upload, Share, Phone, Ticket, Globe, Folder,
+    Server, Copy, Trash, Link, Power, Play, Clock, Bell, Moon, Lock, User, Wifi, Book,
     Search, Shield, Users, Info, Switch, Logout, Terminal, More, Edit, Eye, EyeOff,
     Cpu, Drive, Bolt, Dice,
 }
@@ -455,23 +470,35 @@ fun WbIconView(
                         androidx.compose.ui.geometry.CornerRadius(r * side),
                     )
                 )
-                drawPath(path, color = tint, style = stroke)
-                drawCircle(tint, radius = side * 0.075f, center = p(0.34f, 0.36f))
+                val imageStroke = if (filled) Stroke(width = side * 0.13f, cap = StrokeCap.Round) else stroke
+                drawPath(path, color = tint, style = imageStroke)
+                drawCircle(tint, radius = side * if (filled) 0.105f else 0.075f, center = p(0.34f, 0.36f))
                 path.reset()
                 path.moveTo(0.16f * side, 0.74f * side)
                 path.lineTo(0.38f * side, 0.50f * side)
                 path.lineTo(0.55f * side, 0.66f * side)
                 path.lineTo(0.67f * side, 0.54f * side)
                 path.lineTo(0.86f * side, 0.74f * side)
-                drawPath(path, color = tint, style = stroke)
+                drawPath(path, color = tint, style = imageStroke)
             }
 
             WbIcon.List -> {
                 listOf(0.24f, 0.44f, 0.64f, 0.84f).forEach { y ->
-                    drawCircle(tint, radius = side * 0.035f, center = p(0.18f, y))
-                    line(0.34f, y, 0.86f, y)
+                    drawCircle(tint, radius = side * if (filled) 0.058f else 0.035f, center = p(0.18f, y))
+                    if (!filled) line(0.34f, y, 0.86f, y)
                 }
-                drawPath(path, color = tint, style = stroke)
+                if (filled) {
+                    listOf(0.24f, 0.44f, 0.64f, 0.84f).forEach { y ->
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(0.34f * side, (y - 0.045f) * side),
+                            size = Size(0.52f * side, 0.09f * side),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(0.045f * side),
+                        )
+                    }
+                } else {
+                    drawPath(path, color = tint, style = stroke)
+                }
             }
 
             WbIcon.Book -> {
@@ -605,6 +632,20 @@ fun WbIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
+            WbIcon.Share -> {
+                // 分享：方框托盘 + 向上箭头
+                line(0.5f, 0.66f, 0.5f, 0.16f)
+                line(0.5f, 0.16f, 0.33f, 0.33f)
+                line(0.5f, 0.16f, 0.67f, 0.33f)
+                drawPath(path, color = tint, style = stroke)
+                path.reset()
+                path.moveTo(0.18f * side, 0.56f * side)
+                path.lineTo(0.18f * side, 0.78f * side)
+                path.lineTo(0.82f * side, 0.78f * side)
+                path.lineTo(0.82f * side, 0.56f * side)
+                drawPath(path, color = tint, style = stroke)
+            }
+
             WbIcon.Phone -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -725,6 +766,31 @@ fun WbIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
+            WbIcon.Bell -> {
+                path.moveTo(0.20f * side, 0.70f * side)
+                path.cubicTo(0.29f * side, 0.64f * side, 0.31f * side, 0.56f * side, 0.31f * side, 0.46f * side)
+                path.cubicTo(0.31f * side, 0.33f * side, 0.39f * side, 0.22f * side, 0.50f * side, 0.22f * side)
+                path.cubicTo(0.61f * side, 0.22f * side, 0.69f * side, 0.33f * side, 0.69f * side, 0.46f * side)
+                path.cubicTo(0.69f * side, 0.56f * side, 0.71f * side, 0.64f * side, 0.80f * side, 0.70f * side)
+                path.close()
+                drawPath(path, color = tint, style = stroke)
+                path.reset()
+                path.moveTo(0.42f * side, 0.82f * side)
+                path.cubicTo(0.44f * side, 0.90f * side, 0.56f * side, 0.90f * side, 0.58f * side, 0.82f * side)
+                drawPath(path, color = tint, style = stroke)
+            }
+
+            WbIcon.Moon -> {
+                path.moveTo(0.68f * side, 0.16f * side)
+                path.cubicTo(0.42f * side, 0.24f * side, 0.24f * side, 0.44f * side, 0.24f * side, 0.68f * side)
+                path.cubicTo(0.24f * side, 0.84f * side, 0.36f * side, 0.96f * side, 0.54f * side, 0.96f * side)
+                path.cubicTo(0.68f * side, 0.96f * side, 0.80f * side, 0.88f * side, 0.86f * side, 0.76f * side)
+                path.cubicTo(0.72f * side, 0.83f * side, 0.56f * side, 0.78f * side, 0.48f * side, 0.66f * side)
+                path.cubicTo(0.42f * side, 0.56f * side, 0.41f * side, 0.42f * side, 0.46f * side, 0.30f * side)
+                path.close()
+                drawPath(path, color = tint, style = stroke)
+            }
+
             WbIcon.Lock -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -739,10 +805,22 @@ fun WbIconView(
             }
 
             WbIcon.User -> {
-                drawCircle(tint, radius = side * 0.16f, center = p(0.5f, 0.34f), style = stroke)
-                path.reset()
-                arcPath(0.5f, 0.92f, 0.30f, 200f, 140f)
-                drawPath(path, color = tint, style = stroke)
+                if (filled) {
+                    drawCircle(tint, radius = side * 0.18f, center = p(0.5f, 0.34f))
+                    drawArc(
+                        color = tint,
+                        startAngle = 200f,
+                        sweepAngle = 140f,
+                        useCenter = true,
+                        topLeft = Offset(0.16f * side, 0.56f * side),
+                        size = Size(0.68f * side, 0.68f * side),
+                    )
+                } else {
+                    drawCircle(tint, radius = side * 0.16f, center = p(0.5f, 0.34f), style = stroke)
+                    path.reset()
+                    arcPath(0.5f, 0.92f, 0.30f, 200f, 140f)
+                    drawPath(path, color = tint, style = stroke)
+                }
             }
 
             WbIcon.Wifi -> {

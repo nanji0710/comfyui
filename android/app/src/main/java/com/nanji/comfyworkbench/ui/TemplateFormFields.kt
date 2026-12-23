@@ -128,19 +128,30 @@ internal fun ChoiceField(
                 }
             }
             Spacer(Modifier.height(8.dp))
-            @OptIn(ExperimentalLayoutApi::class)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                spec.options.forEach { option ->
-                    ChoicePill(
-                        label = option,
-                        selected = option == current,
-                        onClick = { onChange(option) },
-                        enabled = enabled,
-                        showLock = true,
-                    )
+            if (spec.options.size <= 3 && spec.options.sumOf { it.length } <= 20) {
+                val selectedIndex = spec.options.indexOf(current).coerceAtLeast(0)
+                WbSegmented(
+                    options = spec.options,
+                    selectedIndex = selectedIndex,
+                    onSelect = { onChange(spec.options[it]) },
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = enabled,
+                )
+            } else {
+                @OptIn(ExperimentalLayoutApi::class)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    spec.options.forEach { option ->
+                        ChoicePill(
+                            label = option,
+                            selected = option == current,
+                            onClick = { onChange(option) },
+                            enabled = enabled,
+                            showLock = true,
+                        )
+                    }
                 }
             }
         }
@@ -336,28 +347,36 @@ internal fun ParamField(
                         modifier = Modifier.weight(1f),
                     )
                     if (!isAdmin) {
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            formatNumberValue(value, spec.integer).ifBlank { "—" },
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                            color = WbColors.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 132.dp),
+                        )
                         Spacer(Modifier.width(6.dp))
                         Box(
-                            Modifier.size(24.dp).background(WbColors.Fill, RoundedCornerShape(8.dp)),
+                            Modifier.size(22.dp).background(WbColors.Fill, RoundedCornerShape(7.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
-                            WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkSoft)
+                            WbIconView(WbIcon.Lock, Modifier.size(11.dp), tint = WbColors.InkSoft)
                         }
-                        Spacer(Modifier.width(6.dp))
                     } else {
                         Spacer(Modifier.width(8.dp))
+                        WbTextField(
+                            enabled = true,
+                            value = formatNumberValue(value, spec.integer),
+                            onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
+                            label = "",
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
+                            ),
+                            modifier = Modifier.width(132.dp),
+                        )
                     }
-                    WbTextField(
-                        enabled = isAdmin,
-                        value = formatNumberValue(value, spec.integer),
-                        onValueChange = { text -> onChange(filterNumberInput(text, spec.integer)) },
-                        label = "",
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = if (spec.integer) KeyboardType.Number else KeyboardType.Decimal,
-                        ),
-                        modifier = Modifier.width(132.dp),
-                    )
                 }
             }
         }
@@ -464,8 +483,8 @@ internal fun ReferenceImageField(
                 Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(15.dp))
-                    .background(WbColors.BlueSoft)
-                    .dashedBorder(WbColors.Blue.copy(alpha = 0.38f), 1.dp, 15.dp)
+                    .background(WbColors.Surface)
+                    .dashedBorder(WbColors.Blue.copy(alpha = 0.42f), 1.dp, 15.dp)
                     .padding(8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -540,7 +559,9 @@ internal fun ReferenceImageField(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .background(WbColors.Surface2, RoundedCornerShape(15.dp))
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(WbColors.Surface)
+                    .border(1.dp, WbColors.Line, RoundedCornerShape(15.dp))
                     .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
                         sourceSheet = true
                     }

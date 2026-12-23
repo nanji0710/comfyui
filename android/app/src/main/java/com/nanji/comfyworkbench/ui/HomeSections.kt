@@ -1,5 +1,9 @@
 package com.nanji.comfyworkbench.ui
 
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.foundation.border
+import androidx.compose.foundation.Canvas
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -14,6 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -88,106 +93,196 @@ internal fun greetingText(): String {
     }
 }
 
+/** 连接状态：压缩为一行悬浮玻璃胶囊（状态点 + 服务器 + 角色/剩余张数 + 圆形刷新钮）。 */
 @Composable
 internal fun ServiceCard(
     server: String,
     isAdmin: Boolean,
     accountIsAdmin: Boolean,
     remaining: Int?,
-    count: Int,
     loading: Boolean,
-    updatedAt: Long,
     lanHint: String?,
     onRefresh: () -> Unit,
 ) {
-    Row(
+    val refreshHighlight = rememberInteractiveHighlight(intensity = 0.7f)
+    Column(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .padding(top = 2.dp)
-            .liquidGlass(RoundedCornerShape(17.dp), WbTone.Surface, elevation = 4.dp)
-            .padding(start = 10.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .padding(bottom = 2.dp),
     ) {
-        Box(
-            Modifier
-                .size(36.dp)
-                .background(WbColors.GreenSoft, RoundedCornerShape(12.dp)),
-            contentAlignment = Alignment.Center,
-        ) {
-            WbIconView(WbIcon.Wifi, Modifier.size(20.dp), tint = WbColors.OkInk)
-        }
-        Spacer(Modifier.width(10.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    if (loading) "正在刷新…" else "已连接",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = WbColors.Ink,
-                )
-                IosPill(
-                    if (isAdmin || accountIsAdmin) "管理员" else "普通账号",
-                    if (isAdmin || accountIsAdmin) WbColors.OkInk else WbColors.InkSoft,
-                    if (isAdmin || accountIsAdmin) WbColors.GreenSoft else WbColors.Fill,
-                )
-                IosPill(
-                    remaining?.let { "剩 $it 张" } ?: "不限张数",
-                    WbColors.InkSoft,
-                    WbColors.Fill,
-                )
-            }
-            Spacer(Modifier.height(3.dp))
-            Text(
-                buildString {
-                    append(server)
-                    append(" · ")
-                    append(count)
-                    append(" 个工作流")
-                    if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 刷新")
-                },
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                color = WbColors.InkSoft,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (lanHint != null) {
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    lanHint,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = WbColors.Warn,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
         Row(
             Modifier
-                .height(44.dp)
-                .liquidGlass(RoundedCornerShape(50), WbTone.Surface, elevation = 4.dp)
-                .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onRefresh)
-                .padding(horizontal = 12.dp),
+                .fillMaxWidth()
+                .heightIn(min = 46.dp)
+                .wbLiquidGlass(RoundedCornerShape(50), elevation = 10.dp)
+                .padding(start = 12.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
-            if (loading) {
-                androidx.compose.material3.CircularProgressIndicator(
-                    Modifier.size(16.dp),
-                    strokeWidth = 2.dp,
-                    color = WbColors.Blue,
-                )
-            } else {
-                WbIconView(WbIcon.Refresh, Modifier.size(17.dp), tint = WbColors.BlueDeep)
-            }
+            Box(
+                Modifier
+                    .size(11.dp)
+                    .background(WbColors.Green.copy(alpha = 0.20f), CircleShape)
+                    .padding(2.dp)
+                    .background(WbColors.Green, CircleShape),
+            )
             Text(
-                if (loading) "刷新中…" else "全局刷新",
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                server,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = WbColors.BlueDeep,
+                color = WbColors.Ink,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IosPill(
+                if (isAdmin || accountIsAdmin) "管理员" else "普通账号",
+                if (isAdmin || accountIsAdmin) WbColors.OkInk else WbColors.InkSoft,
+                if (isAdmin || accountIsAdmin) WbColors.GreenSoft else WbColors.Fill,
+            )
+            IosPill(
+                remaining?.let { "剩 $it 张" } ?: "不限张数",
+                WbColors.InkSoft,
+                WbColors.Fill,
+            )
+            Box(
+                Modifier
+                    .size(34.dp)
+                    .wbPressScale(refreshHighlight, grow = true, amount = 0.07f)
+                    .wbLiquidGlass(CircleShape, elevation = 6.dp, strong = true)
+                    .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onRefresh)
+                    .semantics { contentDescription = if (loading) "正在刷新" else "刷新工作流" }
+                    .then(refreshHighlight.modifier)
+                    .then(refreshHighlight.gestureModifier),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (loading) {
+                    androidx.compose.material3.CircularProgressIndicator(
+                        Modifier.size(15.dp),
+                        strokeWidth = 2.dp,
+                        color = WbColors.Blue,
+                    )
+                } else {
+                    WbIconView(WbIcon.Refresh, Modifier.size(16.dp), tint = WbColors.BlueDeep)
+                }
+            }
+        }
+        if (lanHint != null) {
+            Text(
+                lanHint,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = WbColors.Warn,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = 12.dp, top = 4.dp),
             )
         }
+    }
+}
+
+/** 首页「开始创作」推荐卡与实况任务共用同一套主视觉：深蓝渐变、柔和光晕、白色玻璃胶囊。 */
+@Composable
+private fun HeroCardSurface(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        modifier
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    0f to Color(0xFF12265A),
+                    0.55f to Color(0xFF0B5BD3),
+                    1f to WbColors.Blue,
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.06f)),
+                ),
+                shape = shape,
+            )
+            .then(
+                if (onClick != null) {
+                    Modifier.clickable(
+                        interactionSource = null,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                } else {
+                    Modifier
+                }
+            ),
+    ) {
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
+                    center = Offset(w * 0.88f, h * 0.04f),
+                    radius = w * 0.48f,
+                ),
+                radius = w * 0.48f,
+                center = Offset(w * 0.88f, h * 0.04f),
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF7BE1FF).copy(alpha = 0.22f), Color.Transparent),
+                    center = Offset(w * 0.62f, h * 1.08f),
+                    radius = w * 0.50f,
+                ),
+                radius = w * 0.50f,
+                center = Offset(w * 0.62f, h * 1.08f),
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.06f),
+                radius = w * 0.22f,
+                center = Offset(w * 0.80f, h * 0.42f),
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.08f),
+                radius = w * 0.11f,
+                center = Offset(w * 0.95f, h * 0.76f),
+            )
+        }
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 15.dp, vertical = 13.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun HeroChip(
+    text: String,
+    icon: WbIcon? = null,
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(50))
+            .background(Color.White.copy(alpha = 0.16f))
+            .padding(horizontal = 9.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        if (icon != null) {
+            WbIconView(icon, Modifier.size(11.dp), tint = Color.White)
+        }
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+        )
     }
 }
 
@@ -199,147 +294,167 @@ internal fun LiveTaskCard(
     onOpenTasks: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(22.dp)
     // status=running 即使 executing=false 也只是收尾/批次间隙，不能显示成「排队中」。
     val generating = run.status == "running" || run.isActuallyGenerating
     val progressKnown = generating && run.progress in 0..100
-    Column(
-        Modifier
+    val finishing = generating && run.remainingCount == 0
+    val statusLine = when {
+        finishing -> "正在保存生成结果…"
+        generating -> "正在生成…"
+        run.status == "queued" -> "准备提交到队列…"
+        else -> "排队中，等待前序任务完成…"
+    }
+    HeroCardSurface(
+        modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp)
-            .padding(top = 10.dp)
-            .clip(shape)
-            .background(
-                Brush.linearGradient(
-                    listOf(Color(0xFF172450), Color(0xFF0E56C5), WbColors.Blue),
-                )
-            )
-            .padding(13.dp),
+            .padding(top = 10.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(7.dp)
-                    .background(if (generating) Color(0xFF8FF2BA) else Color(0xFFFFD27A), CircleShape),
-            )
-            Spacer(Modifier.width(6.dp))
-            Text(
-                if (generating) "实况 · 正在生成" else "实况 · 排队中",
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                buildString {
-                    if (pageLabel != null) append(pageLabel).append(" · ")
-                    append(if (generating) "已运行" else "已等待")
-                    append(" ${formatElapsed(elapsedSeconds)}")
-                },
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = Color.White.copy(alpha = 0.76f),
-                maxLines = 1,
-            )
-        }
-        Spacer(Modifier.height(13.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(44.dp)
-                    .background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(14.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (generating) {
-                    androidx.compose.material3.CircularProgressIndicator(
-                        Modifier.size(24.dp),
-                        strokeWidth = 2.5.dp,
-                        color = Color.White,
-                        trackColor = Color.White.copy(alpha = 0.27f),
-                    )
-                } else {
-                    WbIconView(WbIcon.Clock, Modifier.size(24.dp), tint = Color.White)
-                }
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                val finishing = generating && run.remainingCount == 0
-                Text(
-                    if (finishing) "${run.templateName.ifBlank { "未命名工作流" }} · 即将完成"
-                    else "${run.templateName.ifBlank { "未命名工作流" }} · 剩余 ${run.remainingCount} 张",
-                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.height(3.dp))
-                val statusLine = when {
-                    finishing -> "正在保存生成结果…"
-                    generating -> "正在生成…"
-                    run.status == "queued" -> "准备提交到队列…"
-                    else -> "排队中，等待前序任务完成…"
-                }
-                Text(
-                    "$statusLine · 共 ${run.totalCount} 张",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    color = Color.White.copy(alpha = 0.76f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-        Spacer(Modifier.height(13.dp))
         Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Box(Modifier.weight(1f)) {
-                LiveProgressBar(if (progressKnown) run.progress else null)
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .background(if (generating) Color(0xFF8FF2BA) else Color(0xFFFFD27A), CircleShape),
+                )
+                Text(
+                    if (generating) "实况 · 正在生成" else "实况 · 排队中",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Text(
+                buildString {
+                    if (pageLabel != null) append(pageLabel).append(" · ")
+                    append(formatElapsed(elapsedSeconds))
+                },
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = Color.White.copy(alpha = 0.82f),
+                maxLines = 1,
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(13.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (generating) {
+                    WbIconView(WbIcon.Sparkles, Modifier.size(20.dp), tint = Color.White, filled = true)
+                } else {
+                    WbIconView(WbIcon.Clock, Modifier.size(20.dp), tint = Color.White)
+                }
+            }
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (finishing) "${run.templateName.ifBlank { "未命名工作流" }} · 即将完成"
+                    else run.templateName.ifBlank { "未命名工作流" },
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontSize = 17.sp,
+                        lineHeight = 21.sp,
+                        letterSpacing = (-0.2).sp,
+                    ),
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "$statusLine · 共 ${run.totalCount} 张",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             if (progressKnown) {
                 Text(
                     "${run.progress}%",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleLarge.copy(fontSize = 22.sp),
+                    fontWeight = FontWeight.ExtraBold,
                     color = Color.White,
+                )
+            } else {
+                androidx.compose.material3.CircularProgressIndicator(
+                    Modifier.size(20.dp),
+                    strokeWidth = 2.2.dp,
+                    color = Color.White,
+                    trackColor = Color.White.copy(alpha = 0.27f),
                 )
             }
         }
+        Spacer(Modifier.height(10.dp))
+        LiveProgressBar(if (progressKnown) run.progress else null)
         Spacer(Modifier.height(9.dp))
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(
-                Modifier
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.White.copy(alpha = 0.12f))
-                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenTasks)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Row(
+                Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    "查看任务",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White,
-                )
+                HeroChip("剩余 ${run.remainingCount} 张")
+                HeroChip("共 ${run.totalCount} 张")
             }
-            Box(
-                Modifier
-                    .height(44.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onCancel)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center,
+            Spacer(Modifier.width(8.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    "取消生成",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                    fontWeight = FontWeight.Medium,
-                    color = Color.White.copy(alpha = 0.78f),
-                )
+                Box(
+                    Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onCancel)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "取消",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                    )
+                }
+                Box(
+                    Modifier
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White)
+                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenTasks)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        "查看进度",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color(0xFF0A5FCC),
+                    )
+                }
             }
         }
     }
@@ -452,95 +567,98 @@ internal fun lookOf(tpl: TemplateInfo): TemplateLook {
     }
 }
 
+private data class TemplatePalette(val start: Color, val end: Color, val glow: Color)
+
+private fun templatePalette(tpl: TemplateInfo): TemplatePalette {
+    val seed = (tpl.id.ifBlank { tpl.name }).hashCode() and 0x7fffffff
+    return when (seed % 4) {
+        0 -> TemplatePalette(Color(0xFF4CA9FF), Color(0xFF0A7CFF), Color(0xFFB8E0FF))
+        1 -> TemplatePalette(Color(0xFF9B93FF), Color(0xFF5B54E8), Color(0xFFDAD6FF))
+        2 -> TemplatePalette(Color(0xFFFFB85C), Color(0xFFEE8620), Color(0xFFFFE4BC))
+        else -> TemplatePalette(Color(0xFF58D994), Color(0xFF1FA657), Color(0xFFC1F2D7))
+    }
+}
+
+/** 卡片副标题只按服务端模板能力生成，不绑定具体工作流名称。 */
+private fun templateMeta(tpl: TemplateInfo): String {
+    val caps = buildList {
+        if (tpl.hasText) add("提示词")
+        if (tpl.hasImage) add("参考图")
+    }
+    return buildString {
+        append("${tpl.paramCount} 个参数")
+        if (caps.isNotEmpty()) append(" · ").append(caps.joinToString(" · "))
+    }
+}
+
 @Composable
 internal fun FeaturedTemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
     val look = lookOf(tpl)
-    val shape = RoundedCornerShape(21.dp)
-    Box(
-        Modifier
+    HeroCardSurface(
+        modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 112.dp)
-            .clip(shape)
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
+            .heightIn(min = 136.dp),
+        onClick = onClick,
     ) {
-        Box(
-            Modifier
-                .matchParentSize()
-                .background(
-                    Brush.linearGradient(
-                        listOf(Color(0xFF12214C), Color(0xFF1655B4), Color(0xFF69C8FF)),
-                    )
-                ),
-        )
-        // 装饰圆环（仍在卡片裁剪范围内）
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .size(136.dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(Color(0xCC82D0FF).copy(alpha = 0.55f), Color.Transparent),
-                        center = Offset(260f, 30f),
-                        radius = 300f,
-                    ),
-                ),
-        )
-        Box(
-            Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
-                .size(34.dp)
-                .background(Color.White.copy(alpha = 0.92f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = Color(0xFF0C3B90))
-        }
         Row(
-            Modifier
-                .align(Alignment.TopStart)
-                .padding(start = 13.dp, top = 11.dp, end = 54.dp)
-                .clip(RoundedCornerShape(50))
-                .background(Color.White.copy(alpha = 0.16f))
-                .padding(horizontal = 8.dp, vertical = 4.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            WbIconView(look.icon, Modifier.size(11.dp), tint = Color.White)
-            Text(
-                "推荐 · ${look.tag}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color.White.copy(alpha = 0.18f))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                WbIconView(WbIcon.Sparkles, Modifier.size(12.dp), tint = Color.White, filled = true)
+                Text(
+                    "推荐工作流",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            Box(
+                Modifier
+                    .size(32.dp)
+                    .background(Color.White.copy(alpha = 0.16f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = Color.White)
+            }
         }
-        Column(
-            Modifier
-                .align(Alignment.BottomStart)
-                .fillMaxWidth()
-                .padding(start = 13.dp, end = 54.dp, bottom = 11.dp),
+        Spacer(Modifier.height(14.dp))
+        Text(
+            tpl.name,
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 20.sp,
+                lineHeight = 25.sp,
+                letterSpacing = (-0.3).sp,
+            ),
+            fontWeight = FontWeight.ExtraBold,
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            look.tag,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+            color = Color.White.copy(alpha = 0.84f),
+            maxLines = 1,
+        )
+        Spacer(Modifier.height(13.dp))
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                look.headline.replace("\n", ""),
-                style = MaterialTheme.typography.titleLarge.copy(
-                    fontSize = 20.sp,
-                    lineHeight = 23.sp,
-                    letterSpacing = (-0.4).sp,
-                ),
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                "${tpl.name} · ${tpl.paramCount} 个参数",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = Color.White.copy(alpha = 0.78f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            HeroChip("${tpl.paramCount} 个参数")
+            if (tpl.hasText) HeroChip("提示词", WbIcon.Edit)
+            if (tpl.hasImage) HeroChip("参考图", WbIcon.Image)
         }
     }
 }
@@ -551,54 +669,64 @@ internal fun TemplateCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val look = lookOf(tpl)
-    Column(
+    val palette = templatePalette(tpl)
+    val shape = RoundedCornerShape(18.dp)
+    Box(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 116.dp)
-            .liquidGlass(RoundedCornerShape(18.dp), WbTone.Surface, elevation = 3.dp)
-            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 10.dp),
+            .heightIn(min = 118.dp)
+            .clip(shape)
+            .background(Brush.linearGradient(listOf(palette.start, palette.end)))
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(28.dp)
-                    .background(look.bg, RoundedCornerShape(9.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                WbIconView(look.icon, Modifier.size(15.dp), tint = look.tint)
-            }
-            Spacer(Modifier.width(7.dp))
-            Text(
-                look.desc,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 12.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = WbColors.InkFaint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
+        Canvas(Modifier.matchParentSize()) {
+            val w = size.width.coerceAtLeast(1f)
+            val h = size.height.coerceAtLeast(1f)
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(palette.glow.copy(alpha = 0.36f), Color.Transparent),
+                    center = Offset(w * 0.88f, h * 0.16f),
+                    radius = w * 0.62f,
+                ),
+                radius = w * 0.62f,
+                center = Offset(w * 0.88f, h * 0.16f),
+            )
+            drawCircle(
+                color = Color.White.copy(alpha = 0.08f),
+                radius = w * 0.30f,
+                center = Offset(w * 0.16f, h * 0.22f),
+            )
+            drawRect(
+                brush = Brush.verticalGradient(
+                    0f to Color.Transparent,
+                    0.55f to Color.Transparent,
+                    1f to Color.Black.copy(alpha = 0.20f),
+                ),
             )
         }
-        Spacer(Modifier.height(7.dp))
-        Text(
-            tpl.name,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, lineHeight = 16.sp),
-            fontWeight = FontWeight.Bold,
-            color = WbColors.Ink,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.weight(1f))
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Column(
+            Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = 13.dp, end = 13.dp, top = 12.dp, bottom = 12.dp),
+        ) {
             Text(
-                "${tpl.paramCount} 个参数",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = WbColors.InkSoft,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
+                tpl.name,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 19.sp),
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
             )
-            WbIconView(WbIcon.ChevronRight, Modifier.size(13.dp), tint = WbColors.Blue)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                templateMeta(tpl),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = Color.White.copy(alpha = 0.86f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -612,31 +740,35 @@ internal fun ToolBarButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Column(
+    val highlight = rememberInteractiveHighlight(intensity = 0.7f)
+    val shape = RoundedCornerShape(50)
+    Row(
         modifier
-            .heightIn(min = 70.dp)
-            .liquidGlass(RoundedCornerShape(17.dp), WbTone.Surface, elevation = 3.dp)
+            .heightIn(min = 46.dp)
+            .wbPressScale(highlight, grow = true, amount = 0.055f)
+            .wbLiquidGlass(shape, elevation = 9.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 4.dp, vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
+            .then(highlight.modifier)
+            .then(highlight.gestureModifier)
+            .padding(start = 6.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Box(
             Modifier
-                .size(30.dp)
-                .background(iconBg, RoundedCornerShape(10.dp)),
+                .size(28.dp)
+                .clip(CircleShape)
+                .background(Brush.linearGradient(listOf(iconBg.copy(alpha = 0.72f), iconBg))),
             contentAlignment = Alignment.Center,
         ) {
-            WbIconView(icon, Modifier.size(16.dp), tint = iconTint)
+            WbIconView(icon, Modifier.size(14.dp), tint = iconTint)
         }
-        Spacer(Modifier.height(5.dp))
         Text(
             title,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
             fontWeight = FontWeight.Bold,
             color = WbColors.Ink,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
     }
@@ -647,21 +779,23 @@ internal fun RecentTile(
     api: WorkbenchApi,
     image: ImageRef,
     run: GalleryRun,
+    isFavorite: Boolean = false,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(17.dp)
+    val shape = RoundedCornerShape(16.dp)
     Box(
         Modifier
-            .width(112.dp)
-            .height(136.dp)
+            .width(92.dp)
+            .height(92.dp)
             .clip(shape)
             .background(WbColors.Surface3)
+            .border(1.dp, WbColors.Line, shape)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
         AuthedImage(
             api = api,
             image = image,
-            width = 300,
+            width = 240,
             contentDescription = run.templateName.ifBlank { image.filename },
             modifier = Modifier.matchParentSize(),
         )
@@ -671,32 +805,34 @@ internal fun RecentTile(
                 .background(
                     Brush.verticalGradient(
                         0f to Color.Transparent,
-                        0.55f to Color.Transparent,
+                        0.58f to Color.Transparent,
                         1f to Color(0xA8070A14),
                     )
                 ),
         )
-        Column(
-            Modifier.align(Alignment.BottomStart).padding(start = 9.dp, end = 9.dp, bottom = 8.dp),
-        ) {
-            Text(
-                run.templateName.ifBlank { "未命名工作流" },
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 10.5.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                formatTime(run.createdAt),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                color = Color.White.copy(alpha = 0.76f),
-                maxLines = 1,
-            )
+        Text(
+            formatTime(run.createdAt),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            modifier = Modifier.align(Alignment.BottomStart).padding(start = 7.dp, bottom = 6.dp),
+        )
+        if (isFavorite) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(22.dp)
+                    .background(Color(0x66101319), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                WbIconView(WbIcon.Heart, Modifier.size(12.dp), tint = Color(0xFFFFCF2E), filled = true)
+            }
         }
     }
 }
+
 
 @Composable
 internal fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {
