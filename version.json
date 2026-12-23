@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.9",
-  "versionCode": 115,
-  "updateDate": "2026-12-22",
-  "updateLog": "v1.1.9 更新\n- 输入框滚动到顶/底不再带动外层页面\n- 抽卡等外部回填后光标回到开头\n- Coil 忽略图片接口 no-store 写入磁盘缓存",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.9/ComfyWorkbench-1.1.9.apk",
-  "apkSha256": "57f6c964c5fabd99f949dc176342dba346f41455a30b88a88b16625ed29535d4"
+  "versionName": "1.1.10",
+  "versionCode": 116,
+  "updateDate": "2026-12-23",
+  "updateLog": "v1.1.10 更新\n- refactor(ui): 完成 iOS 27 风格重构与液态玻璃交互\n- refactor(web): 模块化重构 PC 管理页并对齐手机网页令牌与外观\n- refactor(android): 统一 Wb* 命名\n- 拆分大文件并补充浏览器管理入口\n- feat(design): 新增三端设计令牌\n- 重构方案与液态玻璃原型",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.10/ComfyWorkbench-1.1.10.apk",
+  "apkSha256": "a8071c85ddfe3de1168d4a1674a102afbe89bb46beecbc1f526c618cc07988ae"
 }
