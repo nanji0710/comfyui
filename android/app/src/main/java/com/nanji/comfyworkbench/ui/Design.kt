@@ -66,7 +66,7 @@ import kotlinx.coroutines.launch
  * 旧字段（Mint / MintDeep / PageTop…）保留为语义别名，降低旧调用点迁移成本；
  * 新界面优先用 Blue / Surface / Bg / Label 这套明确命名。
  */
-object GlassColors {
+object WbColors {
     private val darkState = androidx.compose.runtime.mutableStateOf(false)
     val isDark: Boolean get() = darkState.value
 
@@ -76,96 +76,90 @@ object GlassColors {
 
     private fun pick(light: Color, dark: Color): Color = if (isDark) dark else light
 
-    val Ink: Color get() = pick(Color(0xFF111114), Color(0xFFF2F2F7))
-    val InkSoft: Color get() = pick(Color(0xFF62626A), Color(0xFFA1A1AA))
-    val InkFaint: Color get() = pick(Color(0xFF92929A), Color(0xFF7C7C86))
+    val Ink: Color get() = pick(WbColorTokens.Light.Text, WbColorTokens.Dark.Text)
+    val InkSoft: Color get() = pick(WbColorTokens.Light.Text2, WbColorTokens.Dark.Text2)
+    val InkFaint: Color get() = pick(WbColorTokens.Light.Text3, WbColorTokens.Dark.Text3)
+    val TextStrong: Color get() = pick(WbColorTokens.Light.TextStrong, WbColorTokens.Dark.TextStrong)
 
-    val Blue: Color get() = pick(Color(0xFF0A7CFF), Color(0xFF3D9BFF))
-    val BlueDeep: Color get() = pick(Color(0xFF0067E6), Color(0xFF66B6FF))
-    val BlueSoft: Color get() = pick(Color(0xFFE9F3FF), Color(0xFF152A44))
+    val Blue: Color get() = pick(WbColorTokens.Light.Primary, WbColorTokens.Dark.Primary)
+    val BlueDeep: Color get() = pick(WbColorTokens.Light.PrimaryDeep, WbColorTokens.Dark.PrimaryDeep)
+    val BlueSoft: Color get() = pick(WbColorTokens.Light.PrimarySoft, WbColorTokens.Dark.PrimarySoft)
+    val BlueInk: Color get() = pick(WbColorTokens.Light.PrimaryInk, WbColorTokens.Dark.PrimaryInk)
 
-    /** 旧绿色主色字段统一映射到蓝色主色。 */
-    val Mint: Color get() = Blue
-    val MintDeep: Color get() = BlueDeep
-    val MintLight: Color get() = Color(0xFF66B6FF)
-    val Cyan: Color get() = Color(0xFF55B5F2)
-    val Peach: Color get() = Color(0xFFFFB46B)
-
-    val Green: Color get() = pick(Color(0xFF2DB65C), Color(0xFF34C759))
-    val GreenSoft: Color get() = pick(Color(0xFFE9F8EE), Color(0xFF17331F))
-    val Danger: Color get() = pick(Color(0xFFFF453A), Color(0xFFFF5B50))
-    val RedSoft: Color get() = pick(Color(0xFFFFF0EF), Color(0xFF3A1E1C))
+    val Green: Color get() = pick(WbColorTokens.Light.Ok, WbColorTokens.Dark.Ok)
+    val GreenSoft: Color get() = pick(WbColorTokens.Light.OkSoft, WbColorTokens.Dark.OkSoft)
     val Ok: Color get() = Green
-    val Warn: Color get() = pick(Color(0xFFF08B21), Color(0xFFFF9F0A))
-    val OrangeSoft: Color get() = pick(Color(0xFFFFF3E5), Color(0xFF3A2A16))
+    val OkInk: Color get() = pick(WbColorTokens.Light.OkInk, WbColorTokens.Dark.OkInk)
+    val Warn: Color get() = pick(WbColorTokens.Light.Warn, WbColorTokens.Dark.Warn)
+    val OrangeSoft: Color get() = pick(WbColorTokens.Light.WarnSoft, WbColorTokens.Dark.WarnSoft)
+    val WarnInk: Color get() = pick(WbColorTokens.Light.WarnInk, WbColorTokens.Dark.WarnInk)
+    val Danger: Color get() = pick(WbColorTokens.Light.Danger, WbColorTokens.Dark.Danger)
+    val RedSoft: Color get() = pick(WbColorTokens.Light.DangerSoft, WbColorTokens.Dark.DangerSoft)
+    val DangerInk: Color get() = pick(WbColorTokens.Light.DangerInk, WbColorTokens.Dark.DangerInk)
     val Info: Color get() = Blue
-    val Purple: Color get() = pick(Color(0xFF625BF6), Color(0xFF8B85FF))
-    val PurpleSoft: Color get() = pick(Color(0xFFEEEDFF), Color(0xFF24224A))
+    val Purple: Color get() = pick(WbColorTokens.Light.Purple, WbColorTokens.Dark.Purple)
+    val PurpleSoft: Color get() = pick(WbColorTokens.Light.PurpleSoft, WbColorTokens.Dark.PurpleSoft)
+    val PurpleInk: Color get() = pick(WbColorTokens.Light.PurpleInk, WbColorTokens.Dark.PurpleInk)
 
-    val Surface: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF1C1C1E))
-    val Surface2: Color get() = pick(Color(0xFFF7F7FA), Color(0xFF242428))
-    val Surface3: Color get() = pick(Color(0xFFECECF0), Color(0xFF303036))
-    val Bg: Color get() = pick(Color(0xFFF2F2F7), Color(0xFF0F0F12))
-    val Line: Color get() = pick(Color(0x243C3C43), Color(0x2EFFFFFF))
-    val LineStrong: Color get() = pick(Color(0x383C3C43), Color(0x47FFFFFF))
+    val Surface: Color get() = pick(WbColorTokens.Light.Surface, WbColorTokens.Dark.Surface)
+    val Surface2: Color get() = pick(WbColorTokens.Light.Surface2, WbColorTokens.Dark.Surface2)
+    val Surface3: Color get() = pick(WbColorTokens.Light.Surface3, WbColorTokens.Dark.Surface3)
+    val Bg: Color get() = pick(WbColorTokens.Light.Bg, WbColorTokens.Dark.Bg)
+    val Line: Color get() = pick(WbColorTokens.Light.Line, WbColorTokens.Dark.Line)
+    val LineStrong: Color get() = pick(WbColorTokens.Light.LineStrong, WbColorTokens.Dark.LineStrong)
 
     /** 页面底色（和 Background.kt 保持一致）。 */
-    val PageTop: Color get() = pick(Color(0xFFF8F8FC), Color(0xFF17171B))
+    val PageTop: Color get() = pick(WbColorTokens.Light.PageTop, WbColorTokens.Dark.PageTop)
     val PageMid: Color get() = Bg
     val PageBottom: Color get() = Bg
 
-    /* ── 语义补充：替代原先散落在页面里的硬编码色值 ── */
-
-    /** 中性按钮/图标底（原 #EFEFF3）。 */
-    val Fill: Color get() = pick(Color(0xFFEFEFF3), Color(0xFF2E2E33))
-    val FillStrong: Color get() = pick(Color(0xFFE9E9EE), Color(0xFF35353B))
+    /** 中性按钮/图标底。 */
+    val Fill: Color get() = pick(WbColorTokens.Light.Fill, WbColorTokens.Dark.Fill)
+    val FillStrong: Color get() = pick(WbColorTokens.Light.FillStrong, WbColorTokens.Dark.FillStrong)
 
     /** 底部弹层（ModalBottomSheet）底色 / 遮罩 / 拖拽条。 */
-    val Sheet: Color get() = pick(Color(0xFFF8F8FB), Color(0xFF1C1C20))
-    val Scrim: Color get() = pick(Color(0x61101218), Color(0x99000000))
-    val Handle: Color get() = pick(Color(0xFFC7C7CC), Color(0xFF4A4A52))
+    val Sheet: Color get() = pick(WbColorTokens.Light.Sheet, WbColorTokens.Dark.Sheet)
+    val Scrim: Color get() = pick(WbColorTokens.Light.Scrim, WbColorTokens.Dark.Scrim)
+    val Handle: Color get() = pick(WbColorTokens.Light.Handle, WbColorTokens.Dark.Handle)
 
-    /** 深灰正文（原 #383840 / #44444C）。 */
-    val TextStrong: Color get() = pick(Color(0xFF383840), Color(0xFFE5E5EA))
+    /** 进度条轨道。 */
+    val Track: Color get() = pick(WbColorTokens.Light.Track, WbColorTokens.Dark.Track)
 
-    /** 进度条轨道（原 #E8EDF5 / #E4E4E9）。 */
-    val Track: Color get() = pick(Color(0xFFE8EDF5), Color(0xFF2E3038))
+    /** 输入框占位符。 */
+    val Placeholder: Color get() = pick(WbColorTokens.Light.Placeholder, WbColorTokens.Dark.Placeholder)
 
-    /** 输入框占位符（原 #A0A0A8）。 */
-    val Placeholder: Color get() = pick(Color(0xFFA0A0A8), Color(0xFF7E7E88))
+    /** 选中胶囊底/字（深色下反转）。 */
+    val ChipSelectedBg: Color get() = pick(WbColorTokens.Light.ChipSelectedBg, WbColorTokens.Dark.ChipSelectedBg)
+    val ChipSelectedFg: Color get() = pick(WbColorTokens.Light.ChipSelectedFg, WbColorTokens.Dark.ChipSelectedFg)
 
-    /** 选中胶囊底（原黑底白字，深色下反转为浅底深字）。 */
-    val ChipSelectedBg: Color get() = pick(Color(0xFF111114), Color(0xFFE5E5EA))
-    val ChipSelectedFg: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF111114))
+    /** 分段控件滑块。 */
+    val SegmentPill: Color get() = pick(WbColorTokens.Light.SegmentPill, WbColorTokens.Dark.SegmentPill)
 
-    /** 分段控件滑块（原纯白）。 */
-    val SegmentPill: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF3A3A40))
+    /** 开关关闭轨道。 */
+    val SwitchOff: Color get() = pick(WbColorTokens.Light.SwitchOff, WbColorTokens.Dark.SwitchOff)
 
-    /** 开关关闭轨道（原 #D1D1D6）。 */
-    val SwitchOff: Color get() = pick(Color(0xFFD1D1D6), Color(0xFF3A3A40))
+    /** 磨砂表面渐变（浅色近白，深色近表面灰）。 */
+    val FrostTop: Color get() = pick(WbColorTokens.Light.FrostTop, WbColorTokens.Dark.FrostTop)
+    val FrostBottom: Color get() = pick(WbColorTokens.Light.FrostBottom, WbColorTokens.Dark.FrostBottom)
 
-    /** 玻璃磨砂表面渐变（浅色近白，深色近表面灰）。 */
-    val FrostTop: Color get() = pick(Color(0xFFFFFFFF), Color(0xFF232327))
-    val FrostBottom: Color get() = pick(Color(0xFFFDFDFF), Color(0xFF1C1C20))
-
-    /** 彩色语义文字（浅色深字，深色亮字）。 */
-    val WarnInk: Color get() = pick(Color(0xFF91530D), Color(0xFFFFB454))
-    val OkInk: Color get() = pick(Color(0xFF167C3B), Color(0xFF4CD97B))
-    val DangerInk: Color get() = pick(Color(0xFFC62D25), Color(0xFFFF6961))
-    val PurpleInk: Color get() = pick(Color(0xFF5149D2), Color(0xFFA9A4FF))
-    val BlueInk: Color get() = pick(Color(0xFF174B96), Color(0xFF8CC4FF))
+    /** 液态玻璃令牌（浅/深两套，供悬浮玻璃控件使用）。 */
+    val LgTint: Color get() = pick(WbColorTokens.Light.LgTint, WbColorTokens.Dark.LgTint)
+    val LgStrong: Color get() = pick(WbColorTokens.Light.LgStrong, WbColorTokens.Dark.LgStrong)
+    val LgEdge: Color get() = pick(WbColorTokens.Light.LgEdge, WbColorTokens.Dark.LgEdge)
+    val LgStroke: Color get() = pick(WbColorTokens.Light.LgStroke, WbColorTokens.Dark.LgStroke)
+    val LgSpec: Color get() = pick(WbColorTokens.Light.LgSpec, WbColorTokens.Dark.LgSpec)
 }
 
-/** 玻璃的“口味”：只影响表面染色，结构/高光/描边全部统一。 */
-enum class GlassTone {
+/** 表面「口味」：只影响染色，结构/高光/描边统一。 */
+enum class WbTone {
     /** 默认磨砂白（卡片、普通按钮） */
-    Frost,
+    Surface,
 
-    /** 更淡的一层（底栏、大面板） */
-    Clear,
+    /** 更淡的一层（次级表面） */
+    Subtle,
 
-    /** 薄荷实心（主按钮、强调块） */
-    Mint,
+    /** 主色实心（主按钮、强调块） */
+    Primary,
 
     /** 危险动作 */
     Danger,
@@ -189,7 +183,7 @@ enum class GlassTone {
  */
 fun Modifier.liquidGlass(
     shape: Shape,
-    tone: GlassTone = GlassTone.Frost,
+    tone: WbTone = WbTone.Surface,
     elevation: Dp = 6.dp,
     borderAlpha: Float = 1f,
     // 主体（磨砂玻璃底）的不透明度系数。只在“需要把背后的实时模糊透出来”的
@@ -205,32 +199,32 @@ fun Modifier.liquidGlass(
     // 旧 liquidGlass 的镜面高光/极光在黑底之外已经不符合 iOS 分组语言，这里
     // 保留函数签名（很多公共组件仍在调用），只替换表面材质。
     val surfaceBrush = when (tone) {
-        GlassTone.Frost -> Brush.verticalGradient(
-            0f to GlassColors.FrostTop.copy(alpha = 0.99f * bodyAlpha),
-            1f to GlassColors.FrostBottom.copy(alpha = 0.99f * bodyAlpha),
+        WbTone.Surface -> Brush.verticalGradient(
+            0f to WbColors.FrostTop.copy(alpha = 0.99f * bodyAlpha),
+            1f to WbColors.FrostBottom.copy(alpha = 0.99f * bodyAlpha),
         )
-        GlassTone.Clear -> Brush.verticalGradient(
-            0f to GlassColors.Surface2.copy(alpha = bodyAlpha),
-            1f to GlassColors.Surface2.copy(alpha = bodyAlpha),
+        WbTone.Subtle -> Brush.verticalGradient(
+            0f to WbColors.Surface2.copy(alpha = bodyAlpha),
+            1f to WbColors.Surface2.copy(alpha = bodyAlpha),
         )
-        GlassTone.Mint -> Brush.linearGradient(
+        WbTone.Primary -> Brush.linearGradient(
             0f to Color(0xFF3D9BFF),
-            0.55f to GlassColors.Blue,
+            0.55f to WbColors.Blue,
             1f to Color(0xFF0060DE),
         )
-        GlassTone.Danger -> Brush.linearGradient(
+        WbTone.Danger -> Brush.linearGradient(
             0f to Color(0xFFFF5B50),
-            1f to GlassColors.Danger,
+            1f to WbColors.Danger,
         )
     }
     val borderColor = when (tone) {
-        GlassTone.Frost -> GlassColors.Line.copy(alpha = 0.55f * borderAlpha)
-        GlassTone.Clear -> GlassColors.Line.copy(alpha = 0.45f * borderAlpha)
-        GlassTone.Mint, GlassTone.Danger -> Color.Transparent
+        WbTone.Surface -> WbColors.Line.copy(alpha = 0.55f * borderAlpha)
+        WbTone.Subtle -> WbColors.Line.copy(alpha = 0.45f * borderAlpha)
+        WbTone.Primary, WbTone.Danger -> Color.Transparent
     }
     val shadowElevation = when {
         elevation <= 0.dp -> 0.dp
-        tone == GlassTone.Mint || tone == GlassTone.Danger -> (elevation * 0.45f).coerceAtMost(10.dp)
+        tone == WbTone.Primary || tone == WbTone.Danger -> (elevation * 0.45f).coerceAtMost(10.dp)
         else -> (elevation * 0.34f).coerceAtMost(6.dp)
     }
     return this
@@ -244,53 +238,6 @@ fun Modifier.liquidGlass(
         .clip(shape)
         .background(surfaceBrush, shape)
         .border(width = 1.dp, color = borderColor, shape = shape)
-}
-
-private fun DrawScope.bodyBrush(tone: GlassTone, size: Size, bodyAlpha: Float = 1f): Brush {
-    val a = bodyAlpha.coerceIn(0f, 1f)
-    return when (tone) {
-        GlassTone.Frost -> Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.92f * a),
-            0.55f to Color.White.copy(alpha = 0.80f * a),
-            1f to Color.White.copy(alpha = 0.68f * a),
-        )
-
-        GlassTone.Clear -> Brush.verticalGradient(
-            0f to Color.White.copy(alpha = 0.80f * a),
-            1f to Color.White.copy(alpha = 0.58f * a),
-        )
-
-        GlassTone.Mint -> Brush.verticalGradient(
-            0f to Color(0xFF57C3A3).copy(alpha = a),
-            0.5f to Color(0xFF3FA98A).copy(alpha = a),
-            1f to Color(0xFF2E8E74).copy(alpha = a),
-        )
-
-        GlassTone.Danger -> Brush.verticalGradient(
-            0f to Color(0xFFE07A6C).copy(alpha = a),
-            1f to Color(0xFFC4554A).copy(alpha = a),
-        )
-    }
-}
-
-private fun specularTop(tone: GlassTone): Float = when (tone) {
-    GlassTone.Mint, GlassTone.Danger -> 0.34f
-    else -> 0.55f
-}
-
-/** 左上角一团柔和白光，模拟光源。 */
-private fun DrawScope.drawRadialLight(size: Size, tone: GlassTone) {
-    val strength = if (tone == GlassTone.Mint || tone == GlassTone.Danger) 0.22f else 0.34f
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color.White.copy(alpha = strength),
-            1f to Color.Transparent,
-            center = Offset(size.width * 0.16f, -size.height * 0.10f),
-            radius = size.width * 0.85f,
-        ),
-        radius = size.width * 0.85f,
-        center = Offset(size.width * 0.16f, -size.height * 0.10f),
-    )
 }
 
 /* ───────────────────────── 按压反馈 ───────────────────────── */
@@ -449,7 +396,7 @@ private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(pointerId: Point
 /* ───────────────────────── 图标 ───────────────────────── */
 
 /** App 内所有图标（线性、单色、同一线宽），替代 emoji，保证全局统一。 */
-enum class GlassIcon {
+enum class WbIcon {
     Sparkles, Image, List, Gear, Refresh, ChevronRight, ChevronDown, ArrowLeft,
     Plus, Check, Close, Heart, Download, Upload, Phone, Ticket, Globe, Folder,
     Server, Copy, Trash, Link, Power, Play, Clock, Lock, User, Wifi, Book,
@@ -458,10 +405,10 @@ enum class GlassIcon {
 }
 
 @Composable
-fun GlassIconView(
-    icon: GlassIcon,
+fun WbIconView(
+    icon: WbIcon,
     modifier: Modifier = Modifier,
-    tint: Color = GlassColors.InkSoft,
+    tint: Color = WbColors.InkSoft,
     filled: Boolean = false,
 ) {
     androidx.compose.foundation.Canvas(modifier.size(22.dp)) {
@@ -488,7 +435,7 @@ fun GlassIconView(
         }
 
         when (icon) {
-            GlassIcon.Sparkles -> {
+            WbIcon.Sparkles -> {
                 // 四角星
                 path.moveTo(0.50f * side, 0.10f * side)
                 path.cubicTo(0.56f * side, 0.38f * side, 0.62f * side, 0.44f * side, 0.90f * side, 0.50f * side)
@@ -500,7 +447,7 @@ fun GlassIconView(
                 if (filled) drawPath(path, color = tint)
             }
 
-            GlassIcon.Image -> {
+            WbIcon.Image -> {
                 val r = 0.16f
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -519,7 +466,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.List -> {
+            WbIcon.List -> {
                 listOf(0.24f, 0.44f, 0.64f, 0.84f).forEach { y ->
                     drawCircle(tint, radius = side * 0.035f, center = p(0.18f, y))
                     line(0.34f, y, 0.86f, y)
@@ -527,7 +474,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Book -> {
+            WbIcon.Book -> {
                 // 合上的书：圆角封面 + 左侧书脊 + 两道标题线
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -543,7 +490,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Gear -> {
+            WbIcon.Gear -> {
                 // 齿轮：厚圆环（中间镂空）+ 8 个“短粗”圆角齿，齿与环之间留缝。
                 // 旧画法是“细长尖齿 + 大圆环”，看起来像太阳；这里齿长只有 0.10、
                 // 宽 0.13，圆环半径收到 0.13，整体像齿轮而不是星芒。
@@ -569,7 +516,7 @@ fun GlassIconView(
                 }
             }
 
-            GlassIcon.Refresh -> {
+            WbIcon.Refresh -> {
                 // 顺时针圆弧 + 右上角实心箭头（24 栅格素材坐标）；弧线与箭头面连成一体，避免旧箭头两条线分叉。
                 val k = side / 24f
                 drawArc(
@@ -591,44 +538,44 @@ fun GlassIconView(
                 drawPath(path, color = tint)
             }
 
-            GlassIcon.ChevronRight -> {
+            WbIcon.ChevronRight -> {
                 line(0.40f, 0.26f, 0.64f, 0.5f)
                 line(0.64f, 0.5f, 0.40f, 0.74f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.ChevronDown -> {
+            WbIcon.ChevronDown -> {
                 line(0.26f, 0.42f, 0.5f, 0.64f)
                 line(0.5f, 0.64f, 0.74f, 0.42f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.ArrowLeft -> {
+            WbIcon.ArrowLeft -> {
                 line(0.20f, 0.5f, 0.82f, 0.5f)
                 line(0.20f, 0.5f, 0.42f, 0.28f)
                 line(0.20f, 0.5f, 0.42f, 0.72f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Plus -> {
+            WbIcon.Plus -> {
                 line(0.5f, 0.22f, 0.5f, 0.78f)
                 line(0.22f, 0.5f, 0.78f, 0.5f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Check -> {
+            WbIcon.Check -> {
                 line(0.22f, 0.52f, 0.42f, 0.72f)
                 line(0.42f, 0.72f, 0.78f, 0.30f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Close -> {
+            WbIcon.Close -> {
                 line(0.28f, 0.28f, 0.72f, 0.72f)
                 line(0.72f, 0.28f, 0.28f, 0.72f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Heart -> {
+            WbIcon.Heart -> {
                 path.moveTo(0.5f * side, 0.82f * side)
                 path.cubicTo(0.16f * side, 0.58f * side, 0.10f * side, 0.34f * side, 0.30f * side, 0.24f * side)
                 path.cubicTo(0.42f * side, 0.18f * side, 0.48f * side, 0.28f * side, 0.5f * side, 0.34f * side)
@@ -638,7 +585,7 @@ fun GlassIconView(
                 if (filled) drawPath(path, color = tint) else drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Download -> {
+            WbIcon.Download -> {
                 line(0.5f, 0.18f, 0.5f, 0.62f)
                 line(0.5f, 0.62f, 0.30f, 0.42f)
                 line(0.5f, 0.62f, 0.70f, 0.42f)
@@ -648,7 +595,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Upload -> {
+            WbIcon.Upload -> {
                 line(0.5f, 0.62f, 0.5f, 0.18f)
                 line(0.5f, 0.18f, 0.30f, 0.38f)
                 line(0.5f, 0.18f, 0.70f, 0.38f)
@@ -658,7 +605,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Phone -> {
+            WbIcon.Phone -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.28f, 0.10f), p(0.72f, 0.90f)),
@@ -669,7 +616,7 @@ fun GlassIconView(
                 drawCircle(tint, radius = side * 0.045f, center = p(0.5f, 0.78f))
             }
 
-            GlassIcon.Ticket -> {
+            WbIcon.Ticket -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.12f, 0.24f), p(0.88f, 0.76f)),
@@ -681,7 +628,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Globe -> {
+            WbIcon.Globe -> {
                 drawCircle(tint, radius = side * 0.36f, center = p(0.5f, 0.5f), style = stroke)
                 path.addOval(Rect(p(0.32f, 0.14f), p(0.68f, 0.86f)))
                 drawPath(path, color = tint, style = stroke)
@@ -689,7 +636,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Folder -> {
+            WbIcon.Folder -> {
                 path.moveTo(0.12f * side, 0.30f * side)
                 path.lineTo(0.42f * side, 0.30f * side)
                 path.lineTo(0.50f * side, 0.38f * side)
@@ -700,7 +647,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Server -> {
+            WbIcon.Server -> {
                 repeat(2) { index ->
                     val top = 0.18f + index * 0.36f
                     path.addRoundRect(
@@ -715,7 +662,7 @@ fun GlassIconView(
                 }
             }
 
-            GlassIcon.Copy -> {
+            WbIcon.Copy -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.16f, 0.16f), p(0.62f, 0.66f)),
@@ -733,7 +680,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Trash -> {
+            WbIcon.Trash -> {
                 line(0.16f, 0.26f, 0.84f, 0.26f)
                 line(0.40f, 0.26f, 0.44f, 0.16f)
                 line(0.60f, 0.26f, 0.56f, 0.16f)
@@ -746,7 +693,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Link -> {
+            WbIcon.Link -> {
                 arcPath(0.38f, 0.5f, 0.20f, 130f, 100f)
                 drawPath(path, color = tint, style = stroke)
                 path.reset()
@@ -756,14 +703,14 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Power -> {
+            WbIcon.Power -> {
                 arcPath(0.5f, 0.54f, 0.31f, 110f, 320f)
                 drawPath(path, color = tint, style = stroke)
                 line(0.5f, 0.12f, 0.5f, 0.46f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Play -> {
+            WbIcon.Play -> {
                 path.moveTo(0.32f * side, 0.20f * side)
                 path.lineTo(0.82f * side, 0.50f * side)
                 path.lineTo(0.32f * side, 0.80f * side)
@@ -771,14 +718,14 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = if (filled) Stroke(0f) else stroke)
             }
 
-            GlassIcon.Clock -> {
+            WbIcon.Clock -> {
                 drawCircle(tint, radius = side * 0.34f, center = p(0.5f, 0.5f), style = stroke)
                 line(0.5f, 0.5f, 0.5f, 0.28f)
                 line(0.5f, 0.5f, 0.66f, 0.58f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Lock -> {
+            WbIcon.Lock -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.22f, 0.44f), p(0.78f, 0.86f)),
@@ -791,14 +738,14 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.User -> {
+            WbIcon.User -> {
                 drawCircle(tint, radius = side * 0.16f, center = p(0.5f, 0.34f), style = stroke)
                 path.reset()
                 arcPath(0.5f, 0.92f, 0.30f, 200f, 140f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Wifi -> {
+            WbIcon.Wifi -> {
                 arcPath(0.5f, 0.72f, 0.34f, 210f, 120f)
                 drawPath(path, color = tint, style = stroke)
                 path.reset()
@@ -807,13 +754,13 @@ fun GlassIconView(
                 drawCircle(tint, radius = side * 0.05f, center = p(0.5f, 0.72f))
             }
 
-            GlassIcon.Search -> {
+            WbIcon.Search -> {
                 drawCircle(tint, radius = side * 0.25f, center = p(0.43f, 0.43f), style = stroke)
                 line(0.62f, 0.62f, 0.85f, 0.85f)
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Shield -> {
+            WbIcon.Shield -> {
                 path.moveTo(0.50f * side, 0.10f * side)
                 path.lineTo(0.82f * side, 0.22f * side)
                 path.lineTo(0.82f * side, 0.50f * side)
@@ -828,7 +775,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Users -> {
+            WbIcon.Users -> {
                 drawCircle(tint, radius = side * 0.14f, center = p(0.36f, 0.34f), style = stroke)
                 path.reset()
                 arcPath(0.36f, 0.84f, 0.27f, 200f, 140f)
@@ -839,14 +786,14 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Info -> {
+            WbIcon.Info -> {
                 drawCircle(tint, radius = side * 0.36f, center = p(0.5f, 0.5f), style = stroke)
                 line(0.50f, 0.44f, 0.50f, 0.70f)
                 drawPath(path, color = tint, style = stroke)
                 drawCircle(tint, radius = side * 0.04f, center = p(0.50f, 0.31f))
             }
 
-            GlassIcon.Switch -> {
+            WbIcon.Switch -> {
                 line(0.16f, 0.36f, 0.80f, 0.36f)
                 line(0.80f, 0.36f, 0.66f, 0.22f)
                 line(0.80f, 0.36f, 0.66f, 0.50f)
@@ -856,7 +803,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Logout -> {
+            WbIcon.Logout -> {
                 line(0.34f, 0.16f, 0.20f, 0.16f)
                 line(0.20f, 0.16f, 0.20f, 0.84f)
                 line(0.20f, 0.84f, 0.34f, 0.84f)
@@ -866,7 +813,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Terminal -> {
+            WbIcon.Terminal -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.12f, 0.16f), p(0.88f, 0.84f)),
@@ -881,13 +828,13 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.More -> {
+            WbIcon.More -> {
                 drawCircle(tint, radius = side * 0.055f, center = p(0.22f, 0.5f))
                 drawCircle(tint, radius = side * 0.055f, center = p(0.5f, 0.5f))
                 drawCircle(tint, radius = side * 0.055f, center = p(0.78f, 0.5f))
             }
 
-            GlassIcon.Edit -> {
+            WbIcon.Edit -> {
                 line(0.22f, 0.78f, 0.30f, 0.58f)
                 line(0.30f, 0.58f, 0.68f, 0.20f)
                 line(0.68f, 0.20f, 0.80f, 0.32f)
@@ -896,7 +843,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Eye -> {
+            WbIcon.Eye -> {
                 path.moveTo(0.12f * side, 0.50f * side)
                 path.cubicTo(0.28f * side, 0.24f * side, 0.72f * side, 0.24f * side, 0.88f * side, 0.50f * side)
                 path.cubicTo(0.72f * side, 0.76f * side, 0.28f * side, 0.76f * side, 0.12f * side, 0.50f * side)
@@ -904,7 +851,7 @@ fun GlassIconView(
                 drawCircle(tint, radius = side * 0.11f, center = p(0.5f, 0.5f), style = stroke)
             }
 
-            GlassIcon.EyeOff -> {
+            WbIcon.EyeOff -> {
                 line(0.16f, 0.16f, 0.84f, 0.84f)
                 path.moveTo(0.12f * side, 0.50f * side)
                 path.cubicTo(0.24f * side, 0.30f * side, 0.46f * side, 0.24f * side, 0.64f * side, 0.30f * side)
@@ -913,7 +860,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Cpu -> {
+            WbIcon.Cpu -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.28f, 0.28f), p(0.72f, 0.72f)),
@@ -928,7 +875,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Drive -> {
+            WbIcon.Drive -> {
                 line(0.18f, 0.28f, 0.82f, 0.28f)
                 line(0.18f, 0.28f, 0.10f, 0.62f)
                 line(0.82f, 0.28f, 0.90f, 0.62f)
@@ -941,7 +888,7 @@ fun GlassIconView(
                 drawCircle(tint, radius = side * 0.035f, center = p(0.42f, 0.70f))
             }
 
-            GlassIcon.Bolt -> {
+            WbIcon.Bolt -> {
                 path.moveTo(0.56f * side, 0.10f * side)
                 path.lineTo(0.24f * side, 0.54f * side)
                 path.lineTo(0.47f * side, 0.54f * side)
@@ -952,7 +899,7 @@ fun GlassIconView(
                 drawPath(path, color = tint, style = stroke)
             }
 
-            GlassIcon.Dice -> {
+            WbIcon.Dice -> {
                 path.addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
                         Rect(p(0.16f, 0.16f), p(0.84f, 0.84f)),
@@ -970,12 +917,12 @@ fun GlassIconView(
 
 /** 带底色圆角方块的小图标（设置行、卡片头图等）。 */
 @Composable
-fun GlassIconTile(
-    icon: GlassIcon,
+fun WbIconTile(
+    icon: WbIcon,
     modifier: Modifier = Modifier,
     size: Dp = 38.dp,
-    tint: Color = GlassColors.Blue,
-    background: Color = GlassColors.BlueSoft,
+    tint: Color = WbColors.Blue,
+    background: Color = WbColors.BlueSoft,
 ) {
     Box(
         modifier
@@ -983,15 +930,15 @@ fun GlassIconTile(
             .background(background, androidx.compose.foundation.shape.RoundedCornerShape(size / 3)),
         contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
-        GlassIconView(icon, Modifier.size(size * 0.52f), tint = tint)
+        WbIconView(icon, Modifier.size(size * 0.52f), tint = tint)
     }
 }
 
 /** 统一的小箭头（列表右侧）。 */
 @Composable
-fun GlassChevron(modifier: Modifier = Modifier, tint: Color = GlassColors.InkFaint, down: Boolean = false) {
-    GlassIconView(
-        if (down) GlassIcon.ChevronDown else GlassIcon.ChevronRight,
+fun WbChevron(modifier: Modifier = Modifier, tint: Color = WbColors.InkFaint, down: Boolean = false) {
+    WbIconView(
+        if (down) WbIcon.ChevronDown else WbIcon.ChevronRight,
         modifier.size(16.dp),
         tint = tint,
     )

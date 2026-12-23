@@ -58,7 +58,7 @@ fun IosNavBar(
     Column(
         modifier
             .fillMaxWidth()
-            .background(GlassColors.Surface2)
+            .background(WbColors.Surface2)
             .statusBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
@@ -72,11 +72,11 @@ fun IosNavBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(1.dp),
             ) {
-                GlassIconView(GlassIcon.ArrowLeft, Modifier.size(19.dp), tint = GlassColors.Blue)
+                WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = WbColors.Blue)
                 Text(
                     backLabel,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                    color = GlassColors.Blue,
+                    color = WbColors.Blue,
                     fontWeight = FontWeight.Medium,
                 )
             }
@@ -87,7 +87,7 @@ fun IosNavBar(
                     .padding(horizontal = 92.dp),
                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
@@ -99,7 +99,7 @@ fun IosNavBar(
                 content = trailing,
             )
         }
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
     }
 }
 
@@ -123,7 +123,7 @@ fun NavTextButton(
             text,
             style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
             fontWeight = FontWeight.Medium,
-            color = if (enabled) GlassColors.Blue else GlassColors.InkFaint,
+            color = if (enabled) WbColors.Blue else WbColors.InkFaint,
             maxLines = 1,
         )
     }
@@ -152,7 +152,7 @@ fun LargeHead(
                     letterSpacing = (-1.1).sp,
                 ),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 maxLines = 1,
             )
             if (subtitle != null) {
@@ -160,7 +160,7 @@ fun LargeHead(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -184,11 +184,11 @@ fun RoutePill(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val dotColor = if (fallback) GlassColors.Warn else GlassColors.Green
+    val dotColor = if (fallback) WbColors.Warn else WbColors.Green
     Row(
         modifier
             .heightIn(min = 44.dp)
-            .liquidGlass(RoundedCornerShape(50), GlassTone.Frost, elevation = 3.dp)
+            .liquidGlass(RoundedCornerShape(50), WbTone.Surface, elevation = 3.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -205,13 +205,13 @@ fun RoutePill(
             label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
             fontWeight = FontWeight.Bold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             maxLines = 1,
         )
         Text(
             if (latencyMs >= 0) "${latencyMs}ms" else "--",
             style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-            color = if (latencyMs >= 800) GlassColors.Warn else GlassColors.InkSoft,
+            color = if (latencyMs >= 800) WbColors.Warn else WbColors.InkSoft,
             maxLines = 1,
         )
     }
@@ -235,7 +235,7 @@ fun GradientAvatar(
             .background(
                 Brush.linearGradient(
                     if (guest) listOf(Color(0xFF9ED6C8), Color(0xFF32A68C), Color(0xFF1D7C67))
-                    else listOf(Color(0xFF78C7FF), GlassColors.Blue, Color(0xFF5359E8)),
+                    else listOf(Color(0xFF78C7FF), WbColors.Blue, Color(0xFF5359E8)),
                 ),
                 shape,
             )
@@ -281,7 +281,7 @@ fun SettingsGroup(
     Column(
         modifier
             .fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(20.dp), GlassTone.Frost, elevation = 4.dp),
+            .liquidGlass(RoundedCornerShape(20.dp), WbTone.Surface, elevation = 4.dp),
         content = content,
     )
 }
@@ -293,19 +293,19 @@ fun SettingsDivider(startIndent: Dp = 58.dp) {
             .fillMaxWidth()
             .padding(start = startIndent, end = 0.dp)
             .height(0.6.dp)
-            .background(GlassColors.Line)
+            .background(WbColors.Line)
     )
 }
 
 /** 设置/资源分组行：彩色图标块 + 标题/副标题 + 右侧摘要/箭头。 */
 @Composable
 fun SettingsRow(
-    icon: GlassIcon,
+    icon: WbIcon,
     title: String,
     onClick: (() -> Unit)? = null,
     subtitle: String? = null,
-    iconTint: Color = GlassColors.Blue,
-    iconBg: Color = GlassColors.BlueSoft,
+    iconTint: Color = WbColors.Blue,
+    iconBg: Color = WbColors.BlueSoft,
     showChevron: Boolean = true,
     danger: Boolean = false,
     enabled: Boolean = true,
@@ -332,7 +332,7 @@ fun SettingsRow(
                 .background(iconBg, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(icon, Modifier.size(18.dp), tint = iconTint)
+            WbIconView(icon, Modifier.size(18.dp), tint = iconTint)
         }
         Spacer(Modifier.width(11.dp))
         Column(Modifier.weight(1f)) {
@@ -340,7 +340,7 @@ fun SettingsRow(
                 title,
                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = if (danger) GlassColors.Danger else GlassColors.Ink,
+                color = if (danger) WbColors.Danger else WbColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -349,7 +349,7 @@ fun SettingsRow(
                 Text(
                     subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -362,7 +362,7 @@ fun SettingsRow(
         )
         if (showChevron) {
             Spacer(Modifier.width(4.dp))
-            GlassChevron(Modifier.size(17.dp), tint = GlassColors.InkFaint)
+            WbChevron(Modifier.size(17.dp), tint = WbColors.InkFaint)
         }
     }
 }
@@ -373,7 +373,7 @@ fun SectionHead(
     title: String,
     modifier: Modifier = Modifier,
     actionLabel: String? = null,
-    actionIcon: GlassIcon? = null,
+    actionIcon: WbIcon? = null,
     onAction: (() -> Unit)? = null,
 ) {
     Row(
@@ -386,7 +386,7 @@ fun SectionHead(
             title,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp, letterSpacing = 0.3.sp),
             fontWeight = FontWeight.Bold,
-            color = GlassColors.InkSoft,
+            color = WbColors.InkSoft,
             modifier = Modifier.weight(1f),
         )
         if (actionLabel != null && onAction != null) {
@@ -403,10 +403,10 @@ fun SectionHead(
                     actionLabel,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = FontWeight.Medium,
-                    color = GlassColors.Blue,
+                    color = WbColors.Blue,
                 )
                 if (actionIcon != null) {
-                    GlassIconView(actionIcon, Modifier.size(14.dp), tint = GlassColors.Blue)
+                    WbIconView(actionIcon, Modifier.size(14.dp), tint = WbColors.Blue)
                 }
             }
         }
@@ -430,12 +430,12 @@ fun ChoicePill(
             .then(
                 if (selected) {
                     Modifier
-                        .background(GlassColors.BlueSoft, shape)
-                        .border(1.dp, GlassColors.Blue.copy(alpha = 0.42f), shape)
+                        .background(WbColors.BlueSoft, shape)
+                        .border(1.dp, WbColors.Blue.copy(alpha = 0.42f), shape)
                 } else {
                     Modifier
-                        .background(GlassColors.Surface2, shape)
-                        .border(1.dp, GlassColors.Line, shape)
+                        .background(WbColors.Surface2, shape)
+                        .border(1.dp, WbColors.Line, shape)
                 }
             )
             .clickable(
@@ -454,15 +454,15 @@ fun ChoicePill(
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             color = when {
-                !enabled && !selected -> GlassColors.InkSoft.copy(alpha = 0.75f)
-                selected -> GlassColors.BlueDeep
-                else -> GlassColors.InkSoft
+                !enabled && !selected -> WbColors.InkSoft.copy(alpha = 0.75f)
+                selected -> WbColors.BlueDeep
+                else -> WbColors.InkSoft
             },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         if (showLock && !enabled) {
-            GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = GlassColors.InkFaint)
+            WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkFaint)
         }
     }
 }
@@ -473,10 +473,10 @@ fun MiniButton(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    color: Color = GlassColors.TextStrong,
-    background: Color = GlassColors.Fill,
+    color: Color = WbColors.TextStrong,
+    background: Color = WbColors.Fill,
     enabled: Boolean = true,
-    leadingIcon: GlassIcon? = null,
+    leadingIcon: WbIcon? = null,
 ) {
     Row(
         modifier
@@ -496,7 +496,7 @@ fun MiniButton(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (leadingIcon != null) {
-            GlassIconView(leadingIcon, Modifier.size(13.dp), tint = color)
+            WbIconView(leadingIcon, Modifier.size(13.dp), tint = color)
         }
         Text(
             label,
@@ -530,10 +530,10 @@ fun Modifier.dashedBorder(
 /** 空态通用的浅色圆角图标底。 */
 @Composable
 fun EmptyOrb(
-    icon: GlassIcon,
+    icon: WbIcon,
     modifier: Modifier = Modifier,
-    tint: Color = GlassColors.Blue,
-    background: Color = GlassColors.BlueSoft,
+    tint: Color = WbColors.Blue,
+    background: Color = WbColors.BlueSoft,
     size: Dp = 66.dp,
 ) {
     Box(
@@ -542,19 +542,19 @@ fun EmptyOrb(
             .background(background, RoundedCornerShape(size / 3)),
         contentAlignment = Alignment.Center,
     ) {
-        GlassIconView(icon, Modifier.size(size * 0.42f), tint = tint)
+        WbIconView(icon, Modifier.size(size * 0.42f), tint = tint)
     }
 }
 
 /** 简单的居中空态块。 */
 @Composable
 fun EmptyState(
-    icon: GlassIcon,
+    icon: WbIcon,
     title: String,
     message: String = "",
     modifier: Modifier = Modifier,
-    tint: Color = GlassColors.Blue,
-    background: Color = GlassColors.BlueSoft,
+    tint: Color = WbColors.Blue,
+    background: Color = WbColors.BlueSoft,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
@@ -568,7 +568,7 @@ fun EmptyState(
             title,
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
             fontWeight = FontWeight.Bold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             textAlign = TextAlign.Center,
         )
         if (message.isNotBlank()) {
@@ -576,13 +576,13 @@ fun EmptyState(
             Text(
                 message,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
                 textAlign = TextAlign.Center,
             )
         }
         if (actionLabel != null && onAction != null) {
             Spacer(Modifier.height(16.dp))
-            GlassButton(onClick = onAction, filled = true, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
+            WbButton(onClick = onAction, filled = true, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp)) {
                 Text(actionLabel, color = Color.White, fontWeight = FontWeight.SemiBold)
             }
         }

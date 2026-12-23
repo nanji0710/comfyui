@@ -104,7 +104,7 @@ fun PromptInputRow(
                 label,
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.TextStrong,
+                color = WbColors.TextStrong,
                 modifier = Modifier.weight(1f),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -114,18 +114,18 @@ fun PromptInputRow(
                 Modifier
                     .heightIn(min = 40.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(GlassColors.PurpleSoft)
+                    .background(WbColors.PurpleSoft)
                     .clickable(interactionSource = null, indication = null, onClick = onOpenPicker)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                GlassIconView(GlassIcon.Book, Modifier.size(13.dp), tint = GlassColors.PurpleInk)
+                WbIconView(WbIcon.Book, Modifier.size(13.dp), tint = WbColors.PurpleInk)
                 Text(
                     "从词库选择",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     fontWeight = FontWeight.Bold,
-                    color = GlassColors.PurpleInk,
+                    color = WbColors.PurpleInk,
                     maxLines = 1,
                 )
             }
@@ -135,7 +135,7 @@ fun PromptInputRow(
                     Modifier
                         .heightIn(min = 40.dp)
                         .clip(RoundedCornerShape(11.dp))
-                        .background(GlassColors.BlueSoft)
+                        .background(WbColors.BlueSoft)
                         .clickable(enabled = !drawing, interactionSource = null, indication = null, onClick = onDraw)
                         .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -145,23 +145,23 @@ fun PromptInputRow(
                         CircularProgressIndicator(
                             Modifier.size(12.dp),
                             strokeWidth = 1.8.dp,
-                            color = GlassColors.BlueDeep,
+                            color = WbColors.BlueDeep,
                         )
                     } else {
-                        GlassIconView(GlassIcon.Dice, Modifier.size(13.dp), tint = GlassColors.BlueDeep)
+                        WbIconView(WbIcon.Dice, Modifier.size(13.dp), tint = WbColors.BlueDeep)
                     }
                     Text(
                         if (drawing) "抽卡中" else "抽卡",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                         fontWeight = FontWeight.Bold,
-                        color = GlassColors.BlueDeep,
+                        color = WbColors.BlueDeep,
                         maxLines = 1,
                     )
                 }
             }
         }
         Spacer(Modifier.height(6.dp))
-        GlassTextField(
+        WbTextField(
             value = value,
             onValueChange = onValueChange,
             label = "",
@@ -187,7 +187,7 @@ fun PromptInputRow(
                                 .weight(1f, fill = false)
                                 .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(9.dp))
-                                .background(GlassColors.BlueSoft)
+                                .background(WbColors.BlueSoft)
                                 .clickable(interactionSource = null, indication = null, onClick = onThemeClick)
                                 .padding(horizontal = 8.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -197,12 +197,12 @@ fun PromptInputRow(
                                 "主题：${themeLabel?.takeIf { it.isNotBlank() } ?: "随机主题"}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = GlassColors.BlueDeep,
+                                color = WbColors.BlueDeep,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f, fill = false),
                             )
-                            GlassIconView(GlassIcon.ChevronDown, Modifier.size(11.dp), tint = GlassColors.BlueDeep)
+                            WbIconView(WbIcon.ChevronDown, Modifier.size(11.dp), tint = WbColors.BlueDeep)
                         }
                     }
                     if (onSavePack != null) {
@@ -215,12 +215,12 @@ fun PromptInputRow(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(2.dp),
                         ) {
-                            GlassIconView(GlassIcon.Plus, Modifier.size(11.dp), tint = GlassColors.PurpleInk)
+                            WbIconView(WbIcon.Plus, Modifier.size(11.dp), tint = WbColors.PurpleInk)
                             Text(
                                 "存为搭配",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                                 fontWeight = FontWeight.Bold,
-                                color = GlassColors.PurpleInk,
+                                color = WbColors.PurpleInk,
                                 maxLines = 1,
                             )
                         }
@@ -233,7 +233,7 @@ fun PromptInputRow(
             Text(
                 "${value.length} / 2000",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = GlassColors.InkFaint,
+                color = WbColors.InkFaint,
                 modifier = Modifier.padding(end = 2.dp),
             )
         }
@@ -248,16 +248,16 @@ private fun PromptThemePills(themes: List<String>, themed: Boolean, max: Int = 3
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (themes.isEmpty()) {
-            IosPill("分类中", GlassColors.InkSoft, GlassColors.Fill)
+            IosPill("分类中", WbColors.InkSoft, WbColors.Fill)
         } else {
             themes.take(max).forEach { theme ->
-                IosPill(theme, GlassColors.BlueDeep, GlassColors.BlueSoft)
+                IosPill(theme, WbColors.BlueDeep, WbColors.BlueSoft)
             }
             if (themes.size > max) {
                 Text(
                     "+${themes.size - max}",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = GlassColors.InkFaint,
+                    color = WbColors.InkFaint,
                 )
             }
         }
@@ -357,12 +357,12 @@ fun PromptPickerSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -376,21 +376,21 @@ fun PromptPickerSheet(
                         "从提示词库选择",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.Ink,
+                        color = WbColors.Ink,
                     )
                     Text(
                         "填入：$fieldLabel",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = GlassColors.InkFaint,
+                        color = WbColors.InkFaint,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text("${visible.size} 条", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
+                Text("${visible.size} 条", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
             }
             Spacer(Modifier.height(10.dp))
             Box(Modifier.padding(horizontal = 16.dp)) {
-                GlassSegmented(
+                WbSegmented(
                     options = listOf("正向", "反向"),
                     selectedIndex = if (filter == "negative") 1 else 0,
                     onSelect = {
@@ -454,7 +454,7 @@ fun PromptPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 16.dp),
             ) {
-                GlassButton(
+                WbButton(
                     onClick = { saveCurrent() },
                     enabled = currentText.isNotBlank() && !saving,
                     filled = true,
@@ -463,7 +463,7 @@ fun PromptPickerSheet(
                     if (saving) {
                         CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
                     } else {
-                        GlassIconView(GlassIcon.Plus, Modifier.size(14.dp), tint = Color.White)
+                        WbIconView(WbIcon.Plus, Modifier.size(14.dp), tint = Color.White)
                     }
                     Spacer(Modifier.width(6.dp))
                     Text(
@@ -476,7 +476,7 @@ fun PromptPickerSheet(
                 }
                 Spacer(Modifier.weight(1f))
                 savedHint?.let {
-                    Text(it, style = MaterialTheme.typography.labelSmall, color = GlassColors.Green, fontWeight = FontWeight.SemiBold)
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = WbColors.Green, fontWeight = FontWeight.SemiBold)
                 }
             }
             error?.let {
@@ -484,7 +484,7 @@ fun PromptPickerSheet(
                 Text(
                     it,
                     style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.Danger,
+                    color = WbColors.Danger,
                     modifier = Modifier.padding(horizontal = 20.dp),
                 )
             }
@@ -494,21 +494,21 @@ fun PromptPickerSheet(
                     Modifier
                         .padding(horizontal = 16.dp)
                         .fillMaxWidth()
-                        .background(GlassColors.BlueSoft, RoundedCornerShape(14.dp))
+                        .background(WbColors.BlueSoft, RoundedCornerShape(14.dp))
                         .padding(10.dp),
                 ) {
                     Text(
                         "已选：${chosen.title}",
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = GlassColors.BlueDeep,
+                        color = WbColors.BlueDeep,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Spacer(Modifier.height(8.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                         if (currentText.isBlank()) {
-                            GlassButton(
+                            WbButton(
                                 onClick = { onPick(chosen.text) },
                                 filled = true,
                                 modifier = Modifier.weight(1f),
@@ -517,14 +517,14 @@ fun PromptPickerSheet(
                                 Text("填入", color = Color.White, fontWeight = FontWeight.SemiBold)
                             }
                         } else {
-                            GlassButton(
+                            WbButton(
                                 onClick = { onPick(chosen.text) },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(vertical = 10.dp),
                             ) {
-                                Text("替换", color = GlassColors.Ink, fontWeight = FontWeight.SemiBold)
+                                Text("替换", color = WbColors.Ink, fontWeight = FontWeight.SemiBold)
                             }
-                            GlassButton(
+                            WbButton(
                                 onClick = {
                                     val merged = currentText.trimEnd() + "\n" + chosen.text
                                     onPick(merged)
@@ -546,9 +546,9 @@ fun PromptPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                 ) {
-                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                    CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                     Spacer(Modifier.width(8.dp))
-                    Text("正在读取词库…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                    Text("正在读取词库…", style = MaterialTheme.typography.bodySmall, color = WbColors.InkSoft)
                 }
             }
             LazyColumn(
@@ -566,7 +566,7 @@ fun PromptPickerSheet(
                         Text(
                             if (library.isEmpty()) "词库还是空的" else "没有匹配的提示词",
                             style = MaterialTheme.typography.bodySmall,
-                            color = GlassColors.InkFaint,
+                            color = WbColors.InkFaint,
                             modifier = Modifier.padding(vertical = 18.dp),
                         )
                     }
@@ -589,9 +589,9 @@ private fun PromptPickRow(
             .fillMaxWidth()
             .then(
                 if (selected) {
-                    Modifier.background(GlassColors.BlueSoft, shape).border(1.dp, GlassColors.Blue.copy(alpha = 0.4f), shape)
+                    Modifier.background(WbColors.BlueSoft, shape).border(1.dp, WbColors.Blue.copy(alpha = 0.4f), shape)
                 } else {
-                    Modifier.liquidGlass(shape, GlassTone.Frost, elevation = 2.dp)
+                    Modifier.liquidGlass(shape, WbTone.Surface, elevation = 2.dp)
                 }
             )
             .clickable(interactionSource = null, indication = null, onClick = onClick)
@@ -602,23 +602,23 @@ private fun PromptPickRow(
                 item.title,
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (!item.isNegative) {
-                IosPill(item.categoryTitle.ifBlank { "正向片段" }, GlassColors.PurpleInk, GlassColors.PurpleSoft)
+                IosPill(item.categoryTitle.ifBlank { "正向片段" }, WbColors.PurpleInk, WbColors.PurpleSoft)
             }
             if (item.shared) {
-                IosPill("共享", GlassColors.WarnInk, GlassColors.OrangeSoft)
+                IosPill("共享", WbColors.WarnInk, WbColors.OrangeSoft)
             }
         }
         Spacer(Modifier.height(4.dp))
         Text(
             item.text,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
-            color = GlassColors.InkSoft,
+            color = WbColors.InkSoft,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -630,7 +630,7 @@ private fun PromptPickRow(
         Text(
             "来源：${item.template.ifBlank { "通用" }}",
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = GlassColors.InkFaint,
+            color = WbColors.InkFaint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -812,7 +812,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
             }
             item(key = "prompt-controls") {
                 Column {
-                    GlassSegmented(
+                    WbSegmented(
                         options = listOf("全部", "正向", "反向"),
                         selectedIndex = when (filter) {
                             "positive" -> 1
@@ -875,27 +875,27 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
                     ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Spacer(Modifier.width(10.dp))
-                        Text("正在读取词库…", style = MaterialTheme.typography.bodySmall, color = GlassColors.InkSoft)
+                        Text("正在读取词库…", style = MaterialTheme.typography.bodySmall, color = WbColors.InkSoft)
                     }
                 }
             }
             error?.let { message ->
                 item(key = "prompt-error") {
-                    GlassCard(Modifier.fillMaxWidth(), onClick = { reload += 1 }) {
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = GlassColors.Danger)
-                        Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
+                    WbCard(Modifier.fillMaxWidth(), onClick = { reload += 1 }) {
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = WbColors.Danger)
+                        Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
                     }
                 }
             }
             if (!loading && filtered.isEmpty() && error == null) {
                 item(key = "prompt-empty") {
                     EmptyState(
-                        icon = GlassIcon.Book,
+                        icon = WbIcon.Book,
                         title = if (library.isEmpty()) "词库还是空的" else "没有匹配的提示词",
-                        tint = GlassColors.Purple,
-                        background = GlassColors.PurpleSoft,
+                        tint = WbColors.Purple,
+                        background = WbColors.PurpleSoft,
                     )
                 }
             }
@@ -971,12 +971,12 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
-                    .liquidGlass(RoundedCornerShape(22.dp), GlassTone.Frost, elevation = 18.dp)
+                    .liquidGlass(RoundedCornerShape(22.dp), WbTone.Surface, elevation = 18.dp)
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SelectAction(
-                    icon = GlassIcon.Check,
+                    icon = WbIcon.Check,
                     label = if (allSelected) "取消全选" else "全选",
                     modifier = Modifier.weight(1f),
                     enabled = selectable.isNotEmpty() && !bulkBusy,
@@ -985,7 +985,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     },
                 )
                 SelectAction(
-                    icon = if (allDisabled) GlassIcon.Check else GlassIcon.Lock,
+                    icon = if (allDisabled) WbIcon.Check else WbIcon.Lock,
                     label = if (allDisabled) "启用" else "禁用",
                     modifier = Modifier.weight(1f),
                     enabled = chosen.isNotEmpty() && !bulkBusy,
@@ -993,7 +993,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                 )
                 if (isAdmin) {
                     SelectAction(
-                        icon = if (allShared) GlassIcon.Close else GlassIcon.Globe,
+                        icon = if (allShared) WbIcon.Close else WbIcon.Globe,
                         label = if (allShared) "取消共享" else "共享",
                         modifier = Modifier.weight(1f),
                         enabled = chosen.isNotEmpty() && !bulkBusy,
@@ -1001,7 +1001,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     )
                 }
                 SelectAction(
-                    icon = GlassIcon.Trash,
+                    icon = WbIcon.Trash,
                     label = "删除",
                     modifier = Modifier.weight(1f),
                     danger = true,
@@ -1009,7 +1009,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
                     onClick = { bulkDeleting = true },
                 )
                 SelectAction(
-                    icon = GlassIcon.Close,
+                    icon = WbIcon.Close,
                     label = "完成",
                     modifier = Modifier.weight(1f),
                     onClick = { exitSelecting() },
@@ -1057,7 +1057,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
     }
 
     deleting?.let { item ->
-        GlassDialog(
+        WbDialog(
             title = "删除这条提示词？",
             message = "删除后不可恢复。",
             confirmLabel = "删除",
@@ -1072,7 +1072,7 @@ fun PromptLibraryScreen(api: WorkbenchApi, isAdmin: Boolean, onBack: () -> Unit 
 
     if (bulkDeleting) {
         val chosenCount = filtered.count { it.id in selectedIds && canManage(it) }
-        GlassDialog(
+        WbDialog(
             title = "删除选中的 $chosenCount 条提示词？",
             message = "删除后不可恢复。",
             confirmLabel = "删除",
@@ -1130,7 +1130,7 @@ private fun PromptHero(
                 .background(Color.White.copy(alpha = 0.16f), RoundedCornerShape(15.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            GlassIconView(GlassIcon.Book, Modifier.size(24.dp), tint = Color.White)
+            WbIconView(WbIcon.Book, Modifier.size(24.dp), tint = Color.White)
         }
         Spacer(Modifier.width(13.dp))
         Column(Modifier.weight(1f)) {
@@ -1161,7 +1161,7 @@ private fun PromptHero(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                GlassIconView(GlassIcon.Check, Modifier.size(13.dp), tint = Color.White)
+                WbIconView(WbIcon.Check, Modifier.size(13.dp), tint = Color.White)
                 Text(
                     "批量",
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
@@ -1175,18 +1175,18 @@ private fun PromptHero(
             Modifier
                 .heightIn(min = 44.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(GlassColors.Surface)
+                .background(WbColors.Surface)
                 .clickable(interactionSource = null, indication = null, onClick = onNew)
                 .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            GlassIconView(GlassIcon.Plus, Modifier.size(13.dp), tint = GlassColors.PurpleInk)
+            WbIconView(WbIcon.Plus, Modifier.size(13.dp), tint = WbColors.PurpleInk)
             Text(
                 "新建",
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
                 fontWeight = FontWeight.Bold,
-                color = GlassColors.PurpleInk,
+                color = WbColors.PurpleInk,
             )
         }
     }
@@ -1204,19 +1204,19 @@ private fun PromptSearchBox(
         modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
-            .background(GlassColors.FillStrong, shape)
-            .border(1.dp, GlassColors.Line.copy(alpha = 0.45f), shape)
+            .background(WbColors.FillStrong, shape)
+            .border(1.dp, WbColors.Line.copy(alpha = 0.45f), shape)
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        GlassIconView(GlassIcon.Search, Modifier.size(17.dp), tint = GlassColors.InkFaint)
+        WbIconView(WbIcon.Search, Modifier.size(17.dp), tint = WbColors.InkFaint)
         Box(Modifier.weight(1f).containVerticalScroll()) {
             if (value.isEmpty()) {
                 Text(
                     placeholder,
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
-                    color = GlassColors.InkFaint,
+                    color = WbColors.InkFaint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1225,8 +1225,8 @@ private fun PromptSearchBox(
                 value = value,
                 onValueChange = onValueChange,
                 singleLine = true,
-                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, color = GlassColors.Ink),
-                cursorBrush = SolidColor(GlassColors.Blue),
+                textStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, color = WbColors.Ink),
+                cursorBrush = SolidColor(WbColors.Blue),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -1239,7 +1239,7 @@ private fun PromptSearchBox(
                     .clickable { onValueChange("") },
                 contentAlignment = Alignment.Center,
             ) {
-                GlassIconView(GlassIcon.Close, Modifier.size(14.dp), tint = GlassColors.InkSoft)
+                WbIconView(WbIcon.Close, Modifier.size(14.dp), tint = WbColors.InkSoft)
             }
         }
     }
@@ -1251,7 +1251,7 @@ private fun PromptGroupTitle(text: String) {
         text,
         style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp, letterSpacing = 0.3.sp),
         fontWeight = FontWeight.Bold,
-        color = GlassColors.InkSoft,
+        color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 3.dp, top = 8.dp, bottom = 1.dp),
     )
 }
@@ -1267,14 +1267,14 @@ private fun PromptCard(
     onEdit: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    GlassCard(
+    WbCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = if (selectable && canManage) onToggleSelect else null,
         contentPadding = PaddingValues(14.dp),
     ) {
         Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (selectable) {
-                GlassCheckbox(
+                WbCheckbox(
                     checked = selected,
                     onCheckedChange = { if (canManage) onToggleSelect() },
                     enabled = canManage,
@@ -1285,26 +1285,26 @@ private fun PromptCard(
                 item.title,
                 style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp, lineHeight = 18.sp),
                 fontWeight = FontWeight.Bold,
-                color = if (item.disabled) GlassColors.InkFaint else GlassColors.Ink,
+                color = if (item.disabled) WbColors.InkFaint else WbColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (item.isNegative) {
-                    IosPill("反向", GlassColors.BlueDeep, GlassColors.BlueSoft)
+                    IosPill("反向", WbColors.BlueDeep, WbColors.BlueSoft)
                 } else {
                     IosPill(
                         item.categoryTitle.ifBlank { "正向片段" },
-                        GlassColors.PurpleInk,
-                        GlassColors.PurpleSoft,
+                        WbColors.PurpleInk,
+                        WbColors.PurpleSoft,
                     )
                 }
                 if (item.shared) {
-                    IosPill("共享", GlassColors.WarnInk, GlassColors.OrangeSoft)
+                    IosPill("共享", WbColors.WarnInk, WbColors.OrangeSoft)
                 }
                 if (item.disabled) {
-                    IosPill("已禁用", GlassColors.InkFaint, GlassColors.FillStrong)
+                    IosPill("已禁用", WbColors.InkFaint, WbColors.FillStrong)
                 }
             }
         }
@@ -1312,7 +1312,7 @@ private fun PromptCard(
         Text(
             item.text,
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
-            color = GlassColors.InkSoft,
+            color = WbColors.InkSoft,
             maxLines = 3,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1327,27 +1327,27 @@ private fun PromptCard(
                 if (item.updatedAt > 0) append(" · 更新于 ").append(formatTime(item.updatedAt))
             },
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-            color = GlassColors.InkFaint,
+            color = WbColors.InkFaint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
         Spacer(Modifier.height(10.dp))
-        Box(Modifier.fillMaxWidth().height(0.6.dp).background(GlassColors.Line))
+        Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
             if (canManage) {
                 IosPill(
                     if (item.shared) "可共享" else "仅自己可见",
-                    if (item.shared) GlassColors.WarnInk else GlassColors.InkSoft,
-                    if (item.shared) GlassColors.OrangeSoft else GlassColors.Fill,
+                    if (item.shared) WbColors.WarnInk else WbColors.InkSoft,
+                    if (item.shared) WbColors.OrangeSoft else WbColors.Fill,
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    GlassIconView(GlassIcon.Lock, Modifier.size(12.dp), tint = GlassColors.InkFaint)
+                    WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkFaint)
                     Text(
                         "共享只读",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = GlassColors.InkFaint,
+                        color = WbColors.InkFaint,
                     )
                 }
             }
@@ -1355,9 +1355,9 @@ private fun PromptCard(
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (canManage) {
                     MiniButton("编辑", onClick = onEdit)
-                    MiniButton("删除", onClick = onDelete, color = GlassColors.DangerInk, background = GlassColors.RedSoft)
+                    MiniButton("删除", onClick = onDelete, color = WbColors.DangerInk, background = WbColors.RedSoft)
                 }
-                MiniButton("复制", onClick = onCopy, color = GlassColors.BlueDeep, background = GlassColors.BlueSoft)
+                MiniButton("复制", onClick = onCopy, color = WbColors.BlueDeep, background = WbColors.BlueSoft)
             }
         }
     }
@@ -1391,16 +1391,16 @@ private fun PromptEditDialog(
     var localError by remember { mutableStateOf<String?>(null) }
     val isPositivePrompt = initial != null && !initial.isNegative
 
-    GlassDialogSurface(onDismiss = onDismiss) {
+    WbDialogSurface(onDismiss = onDismiss) {
         Text(
             if (initial == null) "新建提示词" else "编辑提示词",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.SemiBold,
-            color = GlassColors.Ink,
+            color = WbColors.Ink,
             modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Spacer(Modifier.height(12.dp))
-        GlassTextField(
+        WbTextField(
             value = text,
             onValueChange = { text = it; localError = null },
             label = "正文",
@@ -1410,7 +1410,7 @@ private fun PromptEditDialog(
             modifier = Modifier.padding(horizontal = 4.dp),
         )
         Spacer(Modifier.height(10.dp))
-        GlassTextField(
+        WbTextField(
             value = label,
             onValueChange = { label = it },
             label = "名称（可选）",
@@ -1423,7 +1423,7 @@ private fun PromptEditDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
-                Text("类型", style = MaterialTheme.typography.labelMedium, color = GlassColors.InkSoft)
+                Text("类型", style = MaterialTheme.typography.labelMedium, color = WbColors.InkSoft)
                 Spacer(Modifier.width(12.dp))
                 ChoicePill(
                     label = "正向",
@@ -1443,7 +1443,7 @@ private fun PromptEditDialog(
             Text(
                 "分类（可手动纠正）",
                 style = MaterialTheme.typography.labelMedium,
-                color = GlassColors.InkSoft,
+                color = WbColors.InkSoft,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
             Spacer(Modifier.height(6.dp))
@@ -1463,7 +1463,7 @@ private fun PromptEditDialog(
             Text(
                 "正向提示词按分类片段保存，修改正文后会重新自动分类（手动选择的分类仅对不改正文时生效）。",
                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                color = GlassColors.InkFaint,
+                color = WbColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -1474,14 +1474,14 @@ private fun PromptEditDialog(
                 modifier = Modifier.padding(horizontal = 4.dp),
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("共享给所有账号", style = MaterialTheme.typography.bodyMedium, color = GlassColors.Ink)
+                    Text("共享给所有账号", style = MaterialTheme.typography.bodyMedium, color = WbColors.Ink)
                     Text(
                         "所有账号可见，不可修改",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = GlassColors.InkFaint,
+                        color = WbColors.InkFaint,
                     )
                 }
-                GlassSwitch(checked = shared, onCheckedChange = { shared = it })
+                WbSwitch(checked = shared, onCheckedChange = { shared = it })
             }
         }
         localError?.let {
@@ -1489,7 +1489,7 @@ private fun PromptEditDialog(
             Text(
                 it,
                 style = MaterialTheme.typography.bodySmall,
-                color = GlassColors.Danger,
+                color = WbColors.Danger,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         }
@@ -1500,12 +1500,12 @@ private fun PromptEditDialog(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
         ) {
             Spacer(Modifier.weight(1f))
-            GlassButton(onClick = onDismiss, enabled = !saving, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                Text("取消", color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+            WbButton(onClick = onDismiss, enabled = !saving, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                Text("取消", color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
             }
-            GlassButton(
+            WbButton(
                 onClick = {
-                    if (saving) return@GlassButton
+                    if (saving) return@WbButton
                     val body = text.trim()
                     if (body.isBlank()) {
                         localError = "正文不能为空"

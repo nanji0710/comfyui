@@ -98,7 +98,7 @@ internal fun rememberNetworkAvailable(): androidx.compose.runtime.State<Boolean>
 @Composable
 internal fun Loading() {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(color = GlassColors.Blue, strokeWidth = 2.5.dp)
+        CircularProgressIndicator(color = WbColors.Blue, strokeWidth = 2.5.dp)
     }
 }
 
@@ -130,8 +130,8 @@ internal fun AuthedImage(
         model = request,
         contentDescription = contentDescription ?: image.filename,
         contentScale = contentScale,
-        placeholder = ColorPainter(GlassColors.Surface3),
-        error = ColorPainter(GlassColors.Surface3),
+        placeholder = ColorPainter(WbColors.Surface3),
+        error = ColorPainter(WbColors.Surface3),
         modifier = modifier,
     )
 }
@@ -187,12 +187,12 @@ internal fun ViewerImage(
                         textAlign = TextAlign.Center,
                     )
                     Spacer(Modifier.height(8.dp))
-                    GlassButton(onClick = {
+                    WbButton(onClick = {
                         attempt += 1
                     }) {
                         Text(
                             if (attempt == 0) "重试" else "再试一次",
-                            color = GlassColors.Ink,
+                            color = WbColors.Ink,
                             style = MaterialTheme.typography.labelLarge,
                         )
                     }

@@ -78,7 +78,7 @@ import androidx.compose.ui.window.DialogProperties
  * 方案 B 的统一按钮：圆角矩形 + 蓝色主按钮 / 浅灰次按钮 / 红色危险按钮。
  */
 @Composable
-fun GlassButton(
+fun WbButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
@@ -90,9 +90,9 @@ fun GlassButton(
     val highlight = rememberInteractiveHighlight()
     val shape = RoundedCornerShape(14.dp)
     val tone = when {
-        danger -> GlassTone.Danger
-        filled -> GlassTone.Mint
-        else -> GlassTone.Clear
+        danger -> WbTone.Danger
+        filled -> WbTone.Primary
+        else -> WbTone.Subtle
     }
     Row(
         modifier = modifier
@@ -122,11 +122,11 @@ fun GlassButton(
 
 /** 纯图标按钮（44dp 圆形白底）：返回、刷新、关闭等。 */
 @Composable
-fun GlassIconButton(
-    icon: GlassIcon,
+fun WbIconButton(
+    icon: WbIcon,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = GlassColors.Ink,
+    tint: Color = WbColors.Ink,
     size: Dp = 44.dp,
     contentDescription: String? = null,
 ) {
@@ -134,7 +134,7 @@ fun GlassIconButton(
     Box(
         modifier
             .size(size)
-            .liquidGlass(CircleShape, GlassTone.Frost, elevation = 4.dp)
+            .liquidGlass(CircleShape, WbTone.Surface, elevation = 4.dp)
             .graphicsLayer {
                 val scale = lerp(1f, 0.93f, highlight.pressProgress)
                 scaleX = scale
@@ -146,7 +146,7 @@ fun GlassIconButton(
             .then(highlight.gestureModifier),
         contentAlignment = Alignment.Center,
     ) {
-        GlassIconView(icon, Modifier.size(size * 0.44f), tint = tint)
+        WbIconView(icon, Modifier.size(size * 0.44f), tint = tint)
     }
 }
 
@@ -161,15 +161,15 @@ fun CircleRefreshButton(
     Box(
         modifier
             .size(44.dp)
-            .liquidGlass(CircleShape, GlassTone.Frost, elevation = 4.dp)
+            .liquidGlass(CircleShape, WbTone.Surface, elevation = 4.dp)
             .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
             .semantics { this.contentDescription = contentDescription },
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
-            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = GlassColors.Blue)
+            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = WbColors.Blue)
         } else {
-            GlassIconView(GlassIcon.Refresh, Modifier.size(20.dp), tint = GlassColors.InkSoft)
+            WbIconView(WbIcon.Refresh, Modifier.size(20.dp), tint = WbColors.InkSoft)
         }
     }
 }
@@ -177,11 +177,11 @@ fun CircleRefreshButton(
 /* ───────────────────────── 胶囊（标签/筛选） ───────────────────────── */
 
 @Composable
-fun GlassChip(
+fun WbChip(
     label: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    leadingIcon: GlassIcon? = null,
+    leadingIcon: WbIcon? = null,
     enabled: Boolean = true,
     role: Role? = null,
     onClick: () -> Unit,
@@ -191,12 +191,12 @@ fun GlassChip(
     val base = if (selected) {
         modifier
             .heightIn(min = 40.dp)
-            .background(GlassColors.BlueSoft, shape)
-            .border(1.dp, GlassColors.Blue.copy(alpha = 0.42f), shape)
+            .background(WbColors.BlueSoft, shape)
+            .border(1.dp, WbColors.Blue.copy(alpha = 0.42f), shape)
     } else {
         modifier
             .heightIn(min = 40.dp)
-            .liquidGlass(shape = shape, tone = GlassTone.Frost, elevation = 2.dp)
+            .liquidGlass(shape = shape, tone = WbTone.Surface, elevation = 2.dp)
     }
     Row(
         base
@@ -233,17 +233,17 @@ fun GlassChip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (leadingIcon != null) {
-            GlassIconView(
+            WbIconView(
                 leadingIcon,
                 Modifier.size(14.dp),
-                tint = if (selected) GlassColors.BlueDeep else GlassColors.InkSoft,
+                tint = if (selected) WbColors.BlueDeep else WbColors.InkSoft,
             )
         }
         Text(
             label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            color = if (selected) GlassColors.BlueDeep else GlassColors.InkSoft,
+            color = if (selected) WbColors.BlueDeep else WbColors.InkSoft,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -257,7 +257,7 @@ fun IosFilterChip(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    leadingIcon: GlassIcon? = null,
+    leadingIcon: WbIcon? = null,
 ) {
     val shape = RoundedCornerShape(50)
     Row(
@@ -265,11 +265,11 @@ fun IosFilterChip(
             .heightIn(min = 40.dp)
             .then(
                 if (selected) {
-                    Modifier.background(GlassColors.ChipSelectedBg, shape)
+                    Modifier.background(WbColors.ChipSelectedBg, shape)
                 } else {
                     Modifier
-                        .background(GlassColors.Surface.copy(alpha = 0.9f), shape)
-                        .border(1.dp, GlassColors.Line, shape)
+                        .background(WbColors.Surface.copy(alpha = 0.9f), shape)
+                        .border(1.dp, WbColors.Line, shape)
                 }
             )
             .selectable(
@@ -284,18 +284,18 @@ fun IosFilterChip(
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (leadingIcon != null) {
-            GlassIconView(
+            WbIconView(
                 leadingIcon,
                 Modifier.size(14.dp),
-                tint = if (selected) GlassColors.ChipSelectedFg else GlassColors.InkSoft,
-                filled = selected && leadingIcon == GlassIcon.Heart,
+                tint = if (selected) WbColors.ChipSelectedFg else WbColors.InkSoft,
+                filled = selected && leadingIcon == WbIcon.Heart,
             )
         }
         Text(
             label,
             style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
             fontWeight = FontWeight.SemiBold,
-            color = if (selected) GlassColors.ChipSelectedFg else GlassColors.InkSoft,
+            color = if (selected) WbColors.ChipSelectedFg else WbColors.InkSoft,
             maxLines = 1,
         )
     }
@@ -304,7 +304,7 @@ fun IosFilterChip(
 /* ───────────────────────── 分段控件 ───────────────────────── */
 
 @Composable
-fun GlassSegmented(
+fun WbSegmented(
     options: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
@@ -322,7 +322,7 @@ fun GlassSegmented(
     androidx.compose.foundation.layout.BoxWithConstraints(
         modifier
             .height(44.dp)
-            .background(GlassColors.Surface3, containerShape)
+            .background(WbColors.Surface3, containerShape)
             .padding(3.dp),
     ) {
         val cell = (maxWidth) / options.size
@@ -332,7 +332,7 @@ fun GlassSegmented(
                 .height(38.dp)
                 .graphicsLayer { translationX = cell.toPx() * pillProgress }
                 .shadow(1.dp, pillShape, clip = false, ambientColor = Color(0x29181E2A), spotColor = Color(0x33181E2A))
-                .background(GlassColors.SegmentPill, pillShape),
+                .background(WbColors.SegmentPill, pillShape),
         )
         Row(Modifier.fillMaxWidth().height(38.dp)) {
             options.forEachIndexed { index, label ->
@@ -354,7 +354,7 @@ fun GlassSegmented(
                         label,
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (selected) GlassColors.Ink else GlassColors.InkSoft,
+                        color = if (selected) WbColors.Ink else WbColors.InkSoft,
                         maxLines = 1,
                     )
                 }
@@ -373,13 +373,13 @@ fun RefreshChip(
     onDark: Boolean = false,
 ) {
     val shape = RoundedCornerShape(50)
-    val ink = if (onDark) Color.White else GlassColors.InkSoft
+    val ink = if (onDark) Color.White else WbColors.InkSoft
     Row(
         modifier
             .heightIn(min = 38.dp)
             .then(
                 if (onDark) Modifier.background(Color.White.copy(alpha = 0.15f), shape)
-                else Modifier.liquidGlass(shape = shape, tone = GlassTone.Frost, elevation = 2.dp)
+                else Modifier.liquidGlass(shape = shape, tone = WbTone.Surface, elevation = 2.dp)
             )
             .clickable(enabled = !loading, interactionSource = null, indication = null, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
@@ -390,10 +390,10 @@ fun RefreshChip(
             CircularProgressIndicator(
                 Modifier.size(14.dp),
                 strokeWidth = 2.dp,
-                color = if (onDark) Color.White else GlassColors.Blue,
+                color = if (onDark) Color.White else WbColors.Blue,
             )
         } else {
-            GlassIconView(GlassIcon.Refresh, Modifier.size(14.dp), tint = ink)
+            WbIconView(WbIcon.Refresh, Modifier.size(14.dp), tint = ink)
         }
         Text(
             if (loading) "刷新中" else "刷新",
@@ -407,11 +407,11 @@ fun RefreshChip(
 /* ───────────────────────── 卡片 ───────────────────────── */
 
 @Composable
-fun GlassCard(
+fun WbCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
-    tone: GlassTone = GlassTone.Frost,
+    tone: WbTone = WbTone.Surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val shape = RoundedCornerShape(22.dp)
@@ -440,7 +440,7 @@ internal fun Modifier.containVerticalScroll(): Modifier = nestedScroll(object : 
 
 /** 方案 B 输入框：浅灰底 + 细描边，聚焦变蓝；label 为空时不占位。 */
 @Composable
-fun GlassTextField(
+fun WbTextField(
     value: String,
     onValueChange: (String) -> Unit,
     label: String,
@@ -478,13 +478,13 @@ fun GlassTextField(
     }
     val shape = RoundedCornerShape(13.dp)
     val borderColor = when {
-        focused -> GlassColors.Blue.copy(alpha = 0.55f)
-        else -> GlassColors.Line
+        focused -> WbColors.Blue.copy(alpha = 0.55f)
+        else -> WbColors.Line
     }
     val fieldBg = when {
-        !enabled -> GlassColors.Surface2
-        focused -> GlassColors.Surface
-        else -> GlassColors.Surface2
+        !enabled -> WbColors.Surface2
+        focused -> WbColors.Surface
+        else -> WbColors.Surface2
     }
     Column(modifier.fillMaxWidth()) {
         if (label.isNotBlank()) {
@@ -492,7 +492,7 @@ fun GlassTextField(
                 label,
                 style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.SemiBold,
-                color = if (focused) GlassColors.BlueDeep else GlassColors.InkSoft,
+                color = if (focused) WbColors.BlueDeep else WbColors.InkSoft,
             )
             Spacer(Modifier.height(6.dp))
         }
@@ -518,11 +518,11 @@ fun GlassTextField(
                 enabled = enabled,
                 interactionSource = interaction,
                 textStyle = MaterialTheme.typography.bodyMedium.copy(
-                    color = if (enabled) GlassColors.Ink else GlassColors.InkSoft,
+                    color = if (enabled) WbColors.Ink else WbColors.InkSoft,
                     fontSize = 14.sp,
                     lineHeight = 20.sp,
                 ),
-                cursorBrush = SolidColor(GlassColors.Blue),
+                cursorBrush = SolidColor(WbColors.Blue),
                 keyboardOptions = keyboardOptions,
                 visualTransformation = visualTransformation,
                 singleLine = singleLine,
@@ -535,7 +535,7 @@ fun GlassTextField(
                             Text(
                                 placeholder,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                color = GlassColors.Placeholder,
+                                color = WbColors.Placeholder,
                             )
                         }
                         inner()
@@ -549,7 +549,7 @@ fun GlassTextField(
 /* ───────────────────────── 开关 / 勾选 ───────────────────────── */
 
 @Composable
-fun GlassSwitch(
+fun WbSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -565,7 +565,7 @@ fun GlassSwitch(
             .width(50.dp)
             .height(31.dp)
             .clip(CircleShape)
-            .background(if (checked) GlassColors.Green else GlassColors.SwitchOff)
+            .background(if (checked) WbColors.Green else WbColors.SwitchOff)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -587,7 +587,7 @@ fun GlassSwitch(
 }
 
 @Composable
-fun GlassCheckbox(
+fun WbCheckbox(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
@@ -597,8 +597,8 @@ fun GlassCheckbox(
     Box(
         modifier
             .size(24.dp)
-            .background(if (checked) GlassColors.Blue else GlassColors.Surface, shape)
-            .border(1.5.dp, if (checked) GlassColors.Blue else GlassColors.LineStrong, shape)
+            .background(if (checked) WbColors.Blue else WbColors.Surface, shape)
+            .border(1.5.dp, if (checked) WbColors.Blue else WbColors.LineStrong, shape)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -608,14 +608,14 @@ fun GlassCheckbox(
             .alpha(if (enabled) 1f else 0.45f),
         contentAlignment = Alignment.Center,
     ) {
-        if (checked) GlassIconView(GlassIcon.Check, Modifier.size(14.dp), tint = Color.White)
+        if (checked) WbIconView(WbIcon.Check, Modifier.size(14.dp), tint = Color.White)
     }
 }
 
 /* ───────────────────────── 选择行 / 底部面板 ───────────────────────── */
 
 @Composable
-fun GlassSelectRow(
+fun WbSelectRow(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -629,11 +629,11 @@ fun GlassSelectRow(
             .then(
                 if (selected) {
                     Modifier
-                        .background(GlassColors.BlueSoft, shape)
-                        .border(1.dp, GlassColors.Blue.copy(alpha = 0.4f), shape)
+                        .background(WbColors.BlueSoft, shape)
+                        .border(1.dp, WbColors.Blue.copy(alpha = 0.4f), shape)
                 } else {
                     Modifier
-                        .liquidGlass(shape, GlassTone.Frost, elevation = 1.dp)
+                        .liquidGlass(shape, WbTone.Surface, elevation = 1.dp)
                 }
             )
             .selectable(
@@ -651,7 +651,7 @@ fun GlassSelectRow(
                 label,
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                color = if (selected) GlassColors.BlueDeep else GlassColors.Ink,
+                color = if (selected) WbColors.BlueDeep else WbColors.Ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -659,14 +659,14 @@ fun GlassSelectRow(
                 Text(
                     supporting,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (selected) GlassColors.BlueDeep.copy(alpha = 0.75f) else GlassColors.InkSoft,
+                    color = if (selected) WbColors.BlueDeep.copy(alpha = 0.75f) else WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
         }
         if (selected) {
-            GlassIconView(GlassIcon.Check, Modifier.size(16.dp), tint = GlassColors.Blue)
+            WbIconView(WbIcon.Check, Modifier.size(16.dp), tint = WbColors.Blue)
         }
     }
 }
@@ -688,12 +688,12 @@ fun OptionSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = GlassColors.Sheet,
-        scrimColor = GlassColors.Scrim,
+        containerColor = WbColors.Sheet,
+        scrimColor = WbColors.Scrim,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = {
             Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(GlassColors.Handle))
+                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
             }
         },
     ) {
@@ -706,14 +706,14 @@ fun OptionSheet(
                     title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = GlassColors.Ink,
+                    color = WbColors.Ink,
                     modifier = Modifier.weight(1f),
                 )
-                Text("${options.size} 项", style = MaterialTheme.typography.labelSmall, color = GlassColors.InkFaint)
+                Text("${options.size} 项", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
             }
             if (options.size > 10) {
                 Spacer(Modifier.height(10.dp))
-                GlassTextField(
+                WbTextField(
                     value = query,
                     onValueChange = { query = it },
                     label = "",
@@ -731,7 +731,7 @@ fun OptionSheet(
             ) {
                 items(visible.size) { index ->
                     val option = visible[index]
-                    GlassSelectRow(
+                    WbSelectRow(
                         label = option,
                         selected = option == selected,
                         onClick = { onSelect(option); onDismiss() },
@@ -742,7 +742,7 @@ fun OptionSheet(
                         Text(
                             "没有匹配的选项",
                             style = MaterialTheme.typography.bodySmall,
-                            color = GlassColors.InkFaint,
+                            color = WbColors.InkFaint,
                             modifier = Modifier.padding(vertical = 18.dp),
                         )
                     }
@@ -770,7 +770,7 @@ fun ChipRow(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             options.forEach { option ->
-                GlassChip(
+                WbChip(
                     label = option,
                     selected = option == selected,
                     role = Role.RadioButton,
@@ -780,16 +780,16 @@ fun ChipRow(
         }
     } else {
         Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            GlassButton(onClick = { onMore() }, modifier = Modifier.fillMaxWidth()) {
+            WbButton(onClick = { onMore() }, modifier = Modifier.fillMaxWidth()) {
                 Text(
                     selected ?: "选择…",
                     style = MaterialTheme.typography.bodySmall,
-                    color = GlassColors.InkSoft,
+                    color = WbColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.width(6.dp))
-                GlassChevron(Modifier.size(14.dp))
+                WbChevron(Modifier.size(14.dp))
             }
         }
     }
@@ -798,7 +798,7 @@ fun ChipRow(
 /* ───────────────────────── 弹窗 ───────────────────────── */
 
 @Composable
-fun GlassDialog(
+fun WbDialog(
     title: String,
     message: String,
     confirmLabel: String,
@@ -814,24 +814,24 @@ fun GlassDialog(
         Column(
             Modifier
                 .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(24.dp), GlassTone.Frost, elevation = 18.dp)
+                .liquidGlass(RoundedCornerShape(24.dp), WbTone.Surface, elevation = 18.dp)
                 .padding(22.dp),
         ) {
             Text(
                 title,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
-                color = GlassColors.Ink,
+                color = WbColors.Ink,
             )
             Spacer(Modifier.height(8.dp))
-            Text(message, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = GlassColors.InkSoft)
+            Text(message, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = WbColors.InkSoft)
             Spacer(Modifier.height(18.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Spacer(Modifier.weight(1f))
-                GlassButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text(dismissLabel, color = GlassColors.InkSoft, style = MaterialTheme.typography.labelLarge)
+                WbButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+                    Text(dismissLabel, color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
                 }
-                GlassButton(
+                WbButton(
                     onClick = onConfirm,
                     filled = true,
                     danger = danger,
@@ -850,7 +850,7 @@ fun GlassDialog(
 }
 
 @Composable
-fun GlassDialogSurface(
+fun WbDialogSurface(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
@@ -859,7 +859,7 @@ fun GlassDialogSurface(
         Column(
             modifier
                 .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(24.dp), GlassTone.Frost, elevation = 18.dp)
+                .liquidGlass(RoundedCornerShape(24.dp), WbTone.Surface, elevation = 18.dp)
                 .padding(16.dp),
             content = content,
         )
@@ -871,7 +871,7 @@ fun GlassDialogSurface(
 /** 底部批量操作栏按钮（图库 / 提示词库共用同一套样式）。 */
 @Composable
 fun SelectAction(
-    icon: GlassIcon,
+    icon: WbIcon,
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -893,16 +893,16 @@ fun SelectAction(
         verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        GlassIconView(
+        WbIconView(
             icon,
             Modifier.size(19.dp),
-            tint = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            tint = (if (danger) WbColors.Danger else WbColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
         )
         Text(
             label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
             fontWeight = FontWeight.Medium,
-            color = (if (danger) GlassColors.Danger else GlassColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
+            color = (if (danger) WbColors.Danger else WbColors.Ink).copy(alpha = if (enabled) 1f else 0.35f),
             maxLines = 1,
         )
     }
@@ -911,22 +911,22 @@ fun SelectAction(
 /* ───────────────────────── 小文字 ───────────────────────── */
 
 @Composable
-fun GlassSectionLabel(text: String) {
+fun WbSectionLabel(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
         fontWeight = FontWeight.SemiBold,
-        color = GlassColors.InkSoft,
+        color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 6.dp, top = 14.dp, bottom = 6.dp),
     )
 }
 
 @Composable
-fun GlassHint(text: String) {
+fun WbHint(text: String) {
     Text(
         text,
         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-        color = GlassColors.InkSoft,
+        color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 8.dp, top = 2.dp, bottom = 4.dp),
     )
 }
