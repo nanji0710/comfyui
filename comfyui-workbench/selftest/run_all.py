@@ -31,6 +31,12 @@ def wait_health(timeout=30.0):
 def main():
     env = dict(os.environ)
     env.setdefault("PYTHONUTF8", "1")
+    # 三端设计令牌一致性：design/tokens.json 与生成物（tokens.css / Tokens.kt）必须同步。
+    token_checker = os.path.join(os.path.dirname(os.path.dirname(HERE)), "tools", "gen_tokens.py")
+    if os.path.isfile(token_checker):
+        if subprocess.call([PYTHON, token_checker, "--check"], env=env) != 0:
+            print("selftest: 设计令牌过期，先运行 python tools/gen_tokens.py")
+            return 1
     # 默认沙箱每次重跑都从空库开始：管理员初始密码是一次性凭据，旧沙箱无法复用。
     if "WB_TEST_HOME" not in env:
         shutil.rmtree(os.path.join(HERE, ".sandbox"), ignore_errors=True)
