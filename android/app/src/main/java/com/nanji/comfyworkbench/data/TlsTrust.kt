@@ -20,8 +20,10 @@ import javax.net.ssl.X509TrustManager
 /**
  * HTTPS 证书校验：
  * 1. 先走 Android 系统 CA 校验（公网证书正常通过）；
- * 2. 局域网 / Tailscale 私网地址使用服务端自签证书时，按 host 做 TOFU 指纹固定：
- *    首次连接记住证书 SHA-256（连同证书到期时间），后续指纹变化直接拒绝；
+ * 2. 局域网 / Tailscale 私网地址使用服务端自签证书时，按 host 做 TOFU 公钥固定：
+ *    首次连接记住叶子证书公钥 SPKI SHA-256（连同证书到期时间），同私钥重签证书（如
+ *    LAN IP/Tailscale IP 变化更新 SAN）不影响信任；证书身份/私钥变化直接拒绝；
+ *    旧版整张证书指纹 pin 在首次验证通过后自动迁移为 SPKI pin；
  * 3. 即使是系统 CA 验证成功的私网连接，也会记录叶子证书指纹——绝不允许第一次走系统信任、
  *    第二次被自签证书当成“首次 TOFU”接管；
  * 4. 所有固定证书路径都会校验有效期与 SAN/主机名，过期或被替换的旧证书不再被接受。
@@ -38,6 +40,34 @@ object TlsTrust {
     private fun fingerprint(cert: X509Certificate): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(cert.encoded)
         return digest.joinToString("") { String.format("%02x", it) }
+    }
+
+    /** 公钥 SubjectPublicKeyInfo 的 SHA-256；证书因 SAN/有效期用同一私钥重签后保持不变。 */
+    private fun spkiFingerprint(cert: X509Certificate): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(cert.publicKey.encoded)
+        return digest.joinToString("") { String.format("%02x", it) }
+    }
+
+    private fun expiryOf(cert: X509Certificate): Long = cert.notAfter.time / 1000
+
+    /** 校验已保存 pin 并兼容迁移：旧版整张证书指纹匹配后升级为公钥 SPKI pin。 */
+    private fun acceptPin(
+        settings: Settings,
+        host: String,
+        record: Pair<String, Long>,
+        cert: X509Certificate,
+        certFp: String,
+        spkiFp: String,
+    ): Boolean {
+        if (!certPinMatchesValue(record.first, certFp, spkiFp)) return false
+        val expiry = expiryOf(cert)
+        if (!isSpkiPin(record.first)) {
+            settings.rememberCertPin(host, spkiPinValue(spkiFp), expiry)
+        } else if (expiry > 0 && expiry != record.second) {
+            // 同私钥重签延长有效期后同步刷新 pin 到期时间，避免续签后误判过期。
+            settings.rememberCertPin(host, spkiPinValue(spkiFp), expiry)
+        }
+        return true
     }
 
     private fun normalizeHost(raw: String): String =
@@ -113,13 +143,14 @@ object TlsTrust {
         if (chain.isNullOrEmpty()) throw CertificateException("服务器没有提供证书")
         val leaf = chain[0]
         val fp = fingerprint(leaf)
+        val spkiFp = spkiFingerprint(leaf)
         val host = normalizeHost(hostRaw)
         if (host.isBlank()) {
             // 拿不到 host 的调用路径（平台二参回调）：系统信任可用于公网证书；
-            // 自签证书只接受已经固定且未过期的叶子指纹，并先校验证书有效期。
+            // 自签证书只接受已经固定且未过期的公钥/证书指纹，并先校验证书有效期。
             leaf.checkValidity()
             if (systemTrusted(delegate, chain, authType)) return
-            if (!settings.certPinMatches(fp)) {
+            if (!settings.certPinMatchesAny(listOf(spkiPinValue(spkiFp), fp))) {
                 throw CertificateException("服务器证书不受系统信任或未固定")
             }
             return
@@ -133,11 +164,11 @@ object TlsTrust {
                 // 私网主机第一次就走系统 CA 时也要落 pin；已有未过期 pin 则必须继续一致，
                 // 否则先前固定过系统证书的 host 之后可被自签证书替换接管。
                 if (activePin) {
-                    if (!record!!.first.equals(fp, ignoreCase = true)) {
+                    if (!acceptPin(settings, host, record!!, leaf, fp, spkiFp)) {
                         throw CertificateException("服务器证书指纹已变化，已拒绝连接")
                     }
                 } else {
-                    settings.rememberCertPin(host, fp, leaf.notAfter.time / 1000)
+                    settings.rememberCertPin(host, spkiPinValue(spkiFp), expiryOf(leaf))
                 }
             }
             return
@@ -155,13 +186,13 @@ object TlsTrust {
                 // 旧 pin 已过期也不能自动重新 TOFU：必须由用户在“重置证书信任”里显式清除 pin 后重登。
                 throw CertificateException("服务器证书固定已过期，请重置证书信任后重新连接")
             }
-            if (!record.first.equals(fp, ignoreCase = true)) {
+            if (!acceptPin(settings, host, record, leaf, fp, spkiFp)) {
                 throw CertificateException("服务器证书指纹已变化，已拒绝连接")
             }
             return
         }
         // 仅首次连接（该 host 从未固定过证书）允许 TOFU。
-        settings.rememberCertPin(host, fp, leaf.notAfter.time / 1000)
+        settings.rememberCertPin(host, spkiPinValue(spkiFp), expiryOf(leaf))
     }
 
     private class PinnedTrustManager(private val settings: Settings) : X509ExtendedTrustManager() {
@@ -257,14 +288,20 @@ object TlsTrust {
                 val leaf = session.peerCertificates.firstOrNull() as? X509Certificate
                 val record = settings.certPinRecord(host)
                 val fp = leaf?.let { fingerprint(it) }
+                val spkiFp = leaf?.let { spkiFingerprint(it) }
                 val valid = if (leaf != null) runCatching { leaf.checkValidity() }.isSuccess else false
-                leaf != null &&
+                val matched = leaf != null &&
                     record != null &&
                     fp != null &&
+                    spkiFp != null &&
                     valid &&
                     pinActive(record) &&
-                    record.first.equals(fp, ignoreCase = true) &&
+                    certPinMatchesValue(record.first, fp, spkiFp) &&
                     certMatchesHost(leaf, host)
+                if (matched) {
+                    acceptPin(settings, host, record!!, leaf!!, fp!!, spkiFp!!)
+                }
+                matched
             }
         }
     }

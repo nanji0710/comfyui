@@ -441,7 +441,7 @@ internal fun LoginScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            "服务器轮换自签证书后，需要重置证书信任再登录",
+                            "服务器更换证书私钥/身份后，需要重置证书信任再登录",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                             color = WbColors.InkFaint,
                             modifier = Modifier.weight(1f),

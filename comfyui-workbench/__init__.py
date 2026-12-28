@@ -54,6 +54,11 @@ except ImportError:  # 兼容直接作为普通模块加载
     from xhh import XhhError, XhhService, install_owner_key, session_owner_key
 
 try:
+    from .tls_cert import generate_self_signed_certificate
+except ImportError:  # 兼容直接作为普通模块加载
+    from tls_cert import generate_self_signed_certificate
+
+try:
     from .prompt_classifier import (
         PROMPT_CATEGORIES,
         CATEGORY_KEYS as PROMPT_CATEGORY_KEYS,
@@ -10030,81 +10035,9 @@ def _lan_tls_names() -> tuple[list[str], list[str]]:
 
 
 def _generate_lan_certificate(cert_path: str, key_path: str) -> None:
-    """生成自签证书（优先 cryptography，其次 openssl 命令行）。"""
+    """生成自签证书；LAN/Tailscale 地址变化重签时复用已有私钥，保持服务器身份稳定。"""
     dns, ips = _lan_tls_names()
-    os.makedirs(os.path.dirname(cert_path) or ".", exist_ok=True)
-    os.makedirs(os.path.dirname(key_path) or ".", exist_ok=True)
-    cert_tmp = cert_path + ".tmp"
-    key_tmp = key_path + ".tmp"
-    try:
-        try:
-            import datetime
-
-            from cryptography import x509
-            from cryptography.hazmat.primitives import hashes, serialization
-            from cryptography.hazmat.primitives.asymmetric import rsa
-            from cryptography.x509.oid import NameOID
-
-            key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-            subject = issuer = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ComfyUI Workbench")])
-            now = datetime.datetime.now(datetime.timezone.utc)
-            san: list[Any] = [x509.DNSName(item) for item in dns]
-            for item in ips:
-                try:
-                    san.append(x509.IPAddress(ipaddress.ip_address(item)))
-                except ValueError:
-                    san.append(x509.DNSName(item))
-            cert = (
-                x509.CertificateBuilder()
-                .subject_name(subject)
-                .issuer_name(issuer)
-                .public_key(key.public_key())
-                .serial_number(x509.random_serial_number())
-                .not_valid_before(now - datetime.timedelta(days=1))
-                .not_valid_after(now + datetime.timedelta(days=3650))
-                .add_extension(x509.SubjectAlternativeName(san), critical=False)
-                .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
-                .sign(key, hashes.SHA256())
-            )
-            with open(key_tmp, "wb") as handle:
-                handle.write(
-                    key.private_bytes(
-                        encoding=serialization.Encoding.PEM,
-                        format=serialization.PrivateFormat.TraditionalOpenSSL,
-                        encryption_algorithm=serialization.NoEncryption(),
-                    )
-                )
-            with open(cert_tmp, "wb") as handle:
-                handle.write(cert.public_bytes(serialization.Encoding.PEM))
-        except ImportError:
-            openssl = shutil.which("openssl") or r"C:\Program Files\Git\mingw64\bin\openssl.exe"
-            names = [f"IP:{item}" for item in ips] + [f"DNS:{item}" for item in dns]
-            subprocess.run(
-                [
-                    openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes",
-                    "-keyout", key_tmp, "-out", cert_tmp, "-days", "3650",
-                    "-subj", "/CN=ComfyUI Workbench",
-                    "-addext", "subjectAltName=" + ",".join(names),
-                ],
-                check=True,
-                timeout=30,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            )
-        try:
-            os.chmod(key_tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(key_tmp, key_path)
-        os.replace(cert_tmp, cert_path)
-    finally:
-        for leftover in (cert_tmp, key_tmp):
-            try:
-                if os.path.exists(leftover):
-                    os.remove(leftover)
-            except OSError:
-                pass
+    generate_self_signed_certificate(cert_path, key_path, dns, ips)
 
 
 def _canonical_ip_text(value: str) -> str:

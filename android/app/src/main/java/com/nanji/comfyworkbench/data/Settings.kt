@@ -105,20 +105,15 @@ class Settings(context: Context) {
     /**
      * 局域网地址（HTTPS，只允许私网 IP 或用户手动填入的 https 地址）。
      * 留空 = 自动探测：App 会通过主地址读一次 `/api/info` 的 `lan_ip`，存到这里。
+     * 它只是同一台服务器的一条备选线路，变化不影响主地址会话与已固定证书。
      */
     var lanUrl: String
         get() = UrlPolicy.normalize(prefs.getString("lan_url", "").orEmpty())
         set(value) {
             val normalized = UrlPolicy.normalize(value)
-            val previous = lanUrl
             val edits = prefs.edit()
             if (normalized.isBlank()) edits.remove("lan_url") else edits.putString("lan_url", normalized)
             edits.apply()
-            if (normalized != previous) {
-                // 用户把局域网地址换到另一台主机：旧会话/固定证书不再属于新主机。
-                clearCredentials()
-                clearCertPins()
-            }
         }
 
     /** 自动发现（/api/info 校验 server_id 后）更新 LAN 地址，不触发用户换服登出。 */
@@ -226,7 +221,7 @@ class Settings(context: Context) {
             prefs.edit().putString("server_id", value.trim()).apply()
         }
 
-    /** 自签证书固定（TOFU）：按 host 保存 SHA-256 指纹，附带该证书的到期时间。 */
+    /** 证书固定（TOFU）：按 host 保存公钥 SPKI SHA-256（兼容旧版整张证书指纹），附带到期时间。 */
     fun certPinFor(host: String): String? = synchronized(pinLock) {
         val key = host.trim().lowercase()
         if (key.isBlank()) return@synchronized null
@@ -244,7 +239,7 @@ class Settings(context: Context) {
         return fingerprint to notAfter
     }
 
-    /** 返回 (SHA-256 指纹, 证书到期 epoch 秒)。旧版只存了指纹时 notAfter=0。 */
+    /** 返回 (pin 值，新格式带 spki: 前缀，旧格式为整张证书指纹；证书到期 epoch 秒)。 */
     fun certPinRecord(host: String): Pair<String, Long>? = synchronized(pinLock) {
         val key = host.trim().lowercase()
         if (key.isBlank()) return@synchronized null
@@ -255,8 +250,12 @@ class Settings(context: Context) {
         parsePin(value).takeIf { it.first.isNotBlank() }
     }
 
-    fun certPinMatches(fingerprint: String): Boolean = synchronized(pinLock) {
-        if (fingerprint.isBlank()) return@synchronized false
+    fun certPinMatches(fingerprint: String): Boolean = certPinMatchesAny(listOf(fingerprint))
+
+    /** 无 host 回调只能按候选值比对任意一条未过期 pin（SPKI 或旧版整张证书指纹）。 */
+    fun certPinMatchesAny(candidates: Collection<String>): Boolean = synchronized(pinLock) {
+        val wanted = candidates.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
+        if (wanted.isEmpty()) return@synchronized false
         val raw = prefs.getString("cert_pins", "").orEmpty()
         if (raw.isBlank()) return@synchronized false
         val now = System.currentTimeMillis() / 1000
@@ -265,18 +264,20 @@ class Settings(context: Context) {
             obj.keys().asSequence().any { key ->
                 val value = obj.optString(key)
                 val (pinned, notAfter) = parsePin(value)
-                pinned.equals(fingerprint, ignoreCase = true) && (notAfter <= 0L || notAfter > now)
+                pinned.lowercase() in wanted && (notAfter <= 0L || notAfter > now)
             }
         }.getOrDefault(false)
     }
 
-    fun rememberCertPin(host: String, fingerprint: String, notAfter: Long = 0L) {
+    fun rememberCertPin(host: String, pinValue: String, notAfter: Long = 0L) {
         synchronized(pinLock) {
             val key = host.trim().lowercase()
-            if (key.isBlank() || fingerprint.isBlank()) return
+            if (key.isBlank() || pinValue.isBlank()) return
             val raw = prefs.getString("cert_pins", "").orEmpty()
             val obj = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
-            obj.put(key, "$fingerprint|$notAfter")
+            val value = "$pinValue|$notAfter"
+            if (obj.optString(key) == value) return
+            obj.put(key, value)
             prefs.edit().putString("cert_pins", obj.toString()).apply()
         }
     }
@@ -363,40 +364,26 @@ class Settings(context: Context) {
 
     /**
      * 统一保存主/备用/局域网地址：
-     * - 主地址变化：清所有凭据、证书 pin、旧的 lan/fallback 绑定；
-     * - 仅备用或局域网变化：清旧服务器凭据与 pin（新地址必须重新登录/验证）；
-     * - 返回是否发生了任一地址变化，调用方据此回到登录页并重新选路。
+     * - 主地址变化：切换服务器，清所有凭据、证书 pin、旧的 lan/fallback 绑定；
+     * - 仅备用或局域网变化：只是同一台服务器的其它线路，保留登录会话与已固定证书；
+     * - 返回是否清除了旧服务器绑定，调用方据此决定是否回登录页。
      */
     fun updateServerAddresses(base: String, fallback: String, lan: String): Boolean {
         val nb = UrlPolicy.normalize(base)
         if (nb.isBlank()) return false
         val nf = UrlPolicy.normalize(fallback)
         val nl = UrlPolicy.normalize(lan)
-        val oldBase = baseUrl
-        val oldFallback = fallbackUrl
-        val oldLan = lanUrl
-        val baseChanged = nb != oldBase
-        val fallbackChanged = nf != oldFallback
-        val lanChanged = nl != oldLan
+        val baseChanged = nb != baseUrl
         if (baseChanged) {
             clearCredentials()
             clearCertPins()
-            prefs.edit()
-                .putString("base_url", nb)
-                .putString("fallback_url", nf)
-                .putString("lan_url", nl)
-                .apply()
-        } else {
-            if (fallbackChanged || lanChanged) {
-                clearCredentials()
-                clearCertPins()
-            }
-            prefs.edit()
-                .putString("fallback_url", nf)
-                .putString("lan_url", nl)
-                .apply()
         }
-        return baseChanged || fallbackChanged || lanChanged
+        prefs.edit()
+            .putString("base_url", nb)
+            .putString("fallback_url", nf)
+            .putString("lan_url", nl)
+            .apply()
+        return baseChanged
     }
 
     /** 缓存隔离键：服务器地址 + 账号名。 */

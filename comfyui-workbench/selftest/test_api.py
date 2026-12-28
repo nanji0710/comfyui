@@ -1866,6 +1866,61 @@ def main():
     except Exception as _exc:  # noqa: BLE001
         check("tls: SAN IPv6 规范化后覆盖 ::1", False, str(_exc))
 
+    # LAN IP / Tailscale IP 变化只重签证书，必须沿用同一私钥（公钥 SPKI 身份不变），
+    # 否则 App 固定证书指纹会被 LAN 地址变化意外带崩。
+    try:
+        import tempfile
+        from cryptography import x509
+        from cryptography.hazmat.primitives import serialization
+
+        _tls_spec = importlib.util.spec_from_file_location("wb_tls_cert", os.path.join(HERE, "..", "tls_cert.py"))
+        _tls = importlib.util.module_from_spec(_tls_spec)
+        _tls_spec.loader.exec_module(_tls)
+        _tls_dir = tempfile.mkdtemp(prefix="wb-tls-")
+        try:
+            _cert_path = os.path.join(_tls_dir, "lan-cert.pem")
+            _key_path = os.path.join(_tls_dir, "lan-key.pem")
+            _base_dns = ["localhost", "box.local", "node.tailnet.ts.net"]
+            _base_ips = ["127.0.0.1", "::1", "192.0.2.10", "198.51.100.10"]
+            _tls.generate_self_signed_certificate(_cert_path, _key_path, _base_dns, _base_ips)
+            _key_first = open(_key_path, "rb").read()
+            _cert_first = open(_cert_path, "rb").read()
+            _parsed_first = x509.load_pem_x509_certificate(_cert_first)
+            _spki_first = _parsed_first.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            _tls.generate_self_signed_certificate(
+                _cert_path,
+                _key_path,
+                _base_dns,
+                ["127.0.0.1", "::1", "192.0.2.77", "198.51.100.10"],
+            )
+            _key_second = open(_key_path, "rb").read()
+            _cert_second = open(_cert_path, "rb").read()
+            _parsed_second = x509.load_pem_x509_certificate(_cert_second)
+            _spki_second = _parsed_second.public_key().public_bytes(
+                serialization.Encoding.DER,
+                serialization.PublicFormat.SubjectPublicKeyInfo,
+            )
+            _san_second = _parsed_second.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+            _ips_second = {str(v) for v in _san_second.get_values_for_type(x509.IPAddress)}
+            _dns_second = set(_san_second.get_values_for_type(x509.DNSName))
+            check(
+                "tls: LAN IP 变化重签证书复用同一私钥（SPKI 身份不变且更新 SAN）",
+                _key_first == _key_second
+                and _cert_first != _cert_second
+                and _spki_first == _spki_second
+                and "192.0.2.77" in _ips_second
+                and "198.51.100.10" in _ips_second
+                and "node.tailnet.ts.net" in _dns_second,
+                f"key_same={_key_first == _key_second} spki_same={_spki_first == _spki_second} ips={sorted(_ips_second)}",
+            )
+        finally:
+            shutil.rmtree(_tls_dir, ignore_errors=True)
+    except Exception as _exc:  # noqa: BLE001
+        check("tls: LAN IP 变化重签证书复用同一私钥（SPKI 身份不变且更新 SAN）", False, str(_exc))
+
     check(
         "xhh: 放行小黑盒及静态 CDN 资源",
         _xhh._allowed_xhh_url("https://www.xiaoheihe.cn/app/bbs/link/abc")

@@ -879,7 +879,7 @@ internal fun ConnectionScreen(
                         onSave(settings.baseUrl, bindingCleared)
                         if (bindingCleared) {
                             busy = false
-                            // 地址变化已按安全策略清掉旧服务器凭据与证书 pin：回登录页重新验证身份
+                            // 主地址变化已清掉旧服务器凭据与证书 pin：回登录页重新验证身份
                             onBindingCleared()
                             return@WbButton
                         }
@@ -923,7 +923,7 @@ internal fun ConnectionScreen(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        "服务器轮换证书后需重新固定",
+                        "服务器更换证书身份后需重新固定",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
                         color = WbColors.InkFaint,
                         modifier = Modifier.weight(1f),

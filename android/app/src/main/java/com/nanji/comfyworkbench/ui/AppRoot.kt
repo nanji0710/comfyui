@@ -843,7 +843,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                             baseUrl = url
                         },
                         onBindingCleared = {
-                            // 主/备用/局域网地址变化时 Settings 已清空旧凭据与证书 pin：
+                            // 主地址变化时 Settings 已清空旧凭据与证书 pin：
                             // 丢掉旧账号缓存，回到登录页重新验证服务器身份。
                             GenerationIslandService.stop(context)
                             RunMonitor.reset()
