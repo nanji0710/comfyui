@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.10",
-  "versionCode": 116,
-  "updateDate": "2026-12-23",
-  "updateLog": "v1.1.10 更新\n- refactor(ui): 完成 iOS 27 风格重构与液态玻璃交互\n- refactor(web): 模块化重构 PC 管理页并对齐手机网页令牌与外观\n- refactor(android): 统一 Wb* 命名\n- 拆分大文件并补充浏览器管理入口\n- feat(design): 新增三端设计令牌\n- 重构方案与液态玻璃原型",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.10/ComfyWorkbench-1.1.10.apk",
-  "apkSha256": "a8071c85ddfe3de1168d4a1674a102afbe89bb46beecbc1f526c618cc07988ae"
+  "versionName": "1.1.11",
+  "versionCode": 117,
+  "updateDate": "2026-12-28",
+  "updateLog": "v1.1.11 更新\n- fix(xhh): 修复推荐流排序分页与识别弹层下滑隐藏",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.11/ComfyWorkbench-1.1.11.apk",
+  "apkSha256": "8e0fc49606d703831d8f785a06ed38e11e45cd5ccf3d6eda626ede048a3d644d"
 }
