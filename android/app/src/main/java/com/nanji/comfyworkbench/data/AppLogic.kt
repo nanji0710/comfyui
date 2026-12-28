@@ -18,6 +18,6 @@ fun randomSeedKeysForSubmit(
 fun Map<String, Any?>.withoutSeeds(): Map<String, Any?> =
     filterKeys { key -> !key.substringAfterLast('.').lowercase().contains("seed") }
 
-/** 小黑盒帖子排序：按发布时间倒序，时间相同按 id 倒序（和后端 feed_post_sort_key 一致）。 */
+/** 小黑盒帖子排序：按发布时间倒序，时间相同按 id 升序（和后端 feed_post_sort_key 一致）。 */
 val xhhFeedOrder: Comparator<XhhPost> =
-    compareByDescending<XhhPost> { it.createdAt }.thenByDescending { it.id }
+    compareByDescending<XhhPost> { it.createdAt }.thenBy { it.id }

@@ -32,11 +32,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -77,7 +74,6 @@ private enum class XhhStep { Input, Loading, Login, Preview, Save }
  *
  * onFill 为 null 时表示从提示词库进入，只提供「存入词库」。
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XhhImportSheet(
     api: WorkbenchApi,
@@ -86,7 +82,6 @@ fun XhhImportSheet(
     onFill: ((positive: String, negative: String, mode: String) -> Unit)? = null,
     onSaved: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
 
@@ -310,18 +305,7 @@ fun XhhImportSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
-    ) {
+    WbBottomSheet(onDismiss = onDismiss) {
         when (step) {
             XhhStep.Input -> {
                 Column(
@@ -765,7 +749,6 @@ fun XhhImportSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XhhLoginSheet(
     api: WorkbenchApi,
@@ -773,19 +756,7 @@ fun XhhLoginSheet(
     onLoggedIn: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
-    ) {
+    WbBottomSheet(onDismiss = onDismiss) {
         XhhLoginPanel(
             api = api,
             force = force,
@@ -796,7 +767,6 @@ fun XhhLoginSheet(
 }
 
 /** 小黑盒推荐流帖子详情：打开后自动识别正向/反向提示词，可编辑并存入词库。 */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XhhPostExtractSheet(
     api: WorkbenchApi,
@@ -806,7 +776,6 @@ fun XhhPostExtractSheet(
     onSaved: () -> Unit = {},
     onNeedLogin: () -> Unit = {},
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     var loading by remember(post.id) { mutableStateOf(true) }
@@ -925,18 +894,7 @@ fun XhhPostExtractSheet(
         }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
-    ) {
+    WbBottomSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding()) {
             Column(
                 Modifier

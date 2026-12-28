@@ -24,7 +24,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any
-from urllib.parse import parse_qs, quote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, quote, urlencode, urlsplit, urlunsplit
 
 LOGGER = logging.getLogger("comfyui-workbench.xhh")
 
@@ -130,10 +130,14 @@ def _install_xhh_request_guard(ctx: Any) -> None:
         try:
             request = getattr(route, "request", None)
             url = getattr(request, "url", "") if request is not None else ""
-            if _allowed_xhh_url(url):
-                route.continue_()
-            else:
+            if not _allowed_xhh_url(url):
                 route.abort()
+                return
+            target = _xhh_feed_sort_url(url)
+            if target != url:
+                route.continue_(url=target)
+            else:
+                route.continue_()
         except Exception:
             try:
                 route.abort()
@@ -144,6 +148,27 @@ def _install_xhh_request_guard(ctx: Any) -> None:
         ctx.route("**/*", guard)
     except Exception:
         raise XhhError("无法安装浏览器请求拦截规则", "browser", 503)
+
+
+def _xhh_feed_sort_url(url: str) -> str:
+    """小黑盒搜索接口强制按发布时间倒序，保证推荐流能拿到最新帖子且分页单调。
+
+    页面默认搜索排序不是时间倒序（还会混入热度/相关度），只改这一个接口的查询参数，
+    保留其它参数和值（包括重复键）不动。
+    """
+    try:
+        parts = urlsplit(str(url or ""))
+    except ValueError:
+        return url
+    if _SEARCH_API_MARK not in parts.path:
+        return url
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parts.query, keep_blank_values=True)
+        if key != "sort_filter"
+    ]
+    query.append(("sort_filter", "create_date"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
 def _short_err(exc: BaseException | str, limit: int = 180) -> str:
@@ -1795,6 +1820,9 @@ class XhhService:
         added = 0
         raw_seen: set[str] = session["raw_seen"]
         buffer: list[dict[str, Any]] = session["buffer"]
+        # 已经发给客户端的最后一篇是分页水位：后续页只接受比它更旧的帖子，
+        # 关键词轮换后即使搜到更晚发布的新帖也不能插回后面页，避免客户端重排/重复。
+        watermark = session.get("watermark")
         for data in captured[start:]:
             for post in parse_search_items(data):
                 post_id = str(post.get("id") or "")
@@ -1802,6 +1830,8 @@ class XhhService:
                     continue
                 raw_seen.add(post_id)
                 if is_ai_prompt_post(post):
+                    if watermark is not None and feed_post_sort_key(post) <= watermark:
+                        continue
                     buffer.append(post)
                     added += 1
         if added:
@@ -1852,6 +1882,7 @@ class XhhService:
                 "page": None,
                 "query_index": 0,
                 "no_progress": 0,
+                "watermark": None,
             }
             self._feed_sessions[owner_key] = session
             try:
@@ -1866,7 +1897,13 @@ class XhhService:
         deadline = time.time() + max(8.0, min(18.0, 5.0 + wanted * 0.4))
         while len(out) < wanted and time.time() < deadline:
             while session["buffer"] and len(out) < wanted:
-                out.append(session["buffer"].pop(0))
+                post = session["buffer"].pop(0)
+                key = feed_post_sort_key(post)
+                watermark = session.get("watermark")
+                if watermark is not None and key <= watermark:
+                    continue
+                out.append(post)
+                session["watermark"] = key
             if len(out) >= wanted:
                 break
             added, got_response = self._feed_scroll(session)
@@ -1877,12 +1914,8 @@ class XhhService:
             threshold = 2 if not got_response else 3
             if int(session["no_progress"]) >= threshold:
                 next_index = (int(session.get("query_index") or 0) + 1) % len(FEED_QUERIES)
-                if next_index == 0:
-                    # 所有关键词都轮完一遍后清空去重集合，继续下一轮推荐流。
-                    session["raw_seen"].clear()
                 self._feed_open_query(owner_key, ctx, session, next_index)
                 session["no_progress"] = 0
-        out.sort(key=feed_post_sort_key)
         # 一轮轮询没拿到任何帖子时返回 has_more=False，让客户端停下并允许用户手动刷新，
         # 避免客户端在空页上反复自动请求形成忙循环。
         return {"posts": out, "cursor": session["token"], "has_more": bool(out)}

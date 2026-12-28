@@ -1963,6 +1963,77 @@ def main():
         [p["id"] for p in _sorted_feed] == ["new", "mid", "old"],
         str(_sorted_feed),
     )
+    _same_time = sorted(
+        [{"id": "b", "created_at": 100}, {"id": "a", "created_at": 100}],
+        key=_xhh.feed_post_sort_key,
+    )
+    check(
+        "xhh feed: 同时间按 id 升序（与 App 比较器一致）",
+        [p["id"] for p in _same_time] == ["a", "b"],
+        str(_same_time),
+    )
+    _search_orig = (
+        "https://api.xiaoheihe.cn/bbs/app/api/general/search/v1"
+        "?offset=30&limit=30&q=AI&sort_filter=default&time_range=7"
+    )
+    _search_fixed = _xhh._xhh_feed_sort_url(_search_orig)
+    _search_qs = urllib.parse.parse_qs(urllib.parse.urlsplit(_search_fixed).query)
+    check(
+        "xhh feed: 搜索接口强制按发布时间倒序且保留其它参数",
+        _search_qs.get("sort_filter") == ["create_date"]
+        and _search_qs.get("offset") == ["30"]
+        and _search_qs.get("q") == ["AI"]
+        and _search_qs.get("time_range") == ["7"]
+        and _xhh._xhh_feed_sort_url("https://www.xiaoheihe.cn/app/bbs/link/abc") == "https://www.xiaoheihe.cn/app/bbs/link/abc",
+        _search_fixed,
+    )
+
+    def _feed_item(link_id, created):
+        return {
+            "type": "link",
+            "info": {
+                "linkid": link_id,
+                "title": "正向提示词：AI绘画 人像 光影",
+                "description": "正向提示词：一位少女，人像写真，阳光，光影，8k，细节丰富，真实皮肤质感。" * 2,
+                "topics": [{"name": "AI"}],
+                "user": {"username": "测试作者"},
+                "create_at": created,
+                "imgs": ["a.png"],
+            },
+        }
+
+    _feed_session = {
+        "captured": [{"result": {"items": [
+            _feed_item("a300", 300),
+            _feed_item("b200", 200),
+            _feed_item("c100", 100),
+        ]}}],
+        "harvest_index": 0,
+        "raw_seen": set(),
+        "buffer": [],
+        "watermark": None,
+    }
+    _added_first = _xhh.XhhService._feed_harvest(None, _feed_session)
+    _first_ids = [p["id"] for p in _feed_session["buffer"]]
+    _feed_session["watermark"] = _xhh.feed_post_sort_key(_feed_session["buffer"].pop(0))
+    _feed_session["captured"] = [{"result": {"items": [
+        _feed_item("d400", 400),
+        _feed_item("e250", 250),
+        _feed_item("f150", 150),
+    ]}}]
+    _feed_session["harvest_index"] = 0
+    _added_second = _xhh.XhhService._feed_harvest(None, _feed_session)
+    _merged = sorted(_feed_session["buffer"], key=_xhh.feed_post_sort_key)
+    _merged_ids = ["a300"] + [p["id"] for p in _merged]
+    check(
+        "xhh feed: 跨关键词分页水位过滤更新帖，输出严格时间递减不重排",
+        _added_first == 3
+        and _first_ids == ["a300", "b200", "c100"]
+        and _added_second == 2
+        and "d400" not in [p["id"] for p in _feed_session["buffer"]]
+        and _merged_ids == ["a300", "e250", "b200", "f150", "c100"],
+        f"first={_first_ids} second={_added_second} merged={_merged_ids}",
+    )
     _parsed = _xhh.extract_prompt_fields(_huge_text)
     check(
         "xhh: 超长正文/HTML 限量解析",

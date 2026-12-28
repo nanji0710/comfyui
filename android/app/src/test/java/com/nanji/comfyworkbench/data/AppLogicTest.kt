@@ -112,7 +112,7 @@ class AppLogicTest {
     }
 
     @Test
-    fun xhhFeedOrder_sortsByTimeDescThenIdDesc() {
+    fun xhhFeedOrder_sortsByTimeDescThenIdAsc() {
         fun post(id: String, at: Long) = XhhPost(
             id = id,
             title = "t",
@@ -123,7 +123,7 @@ class AppLogicTest {
         )
         val sorted = listOf(post("b", 100), post("c", 300), post("a", 100), post("d", 200))
             .sortedWith(xhhFeedOrder)
-        assertEquals(listOf("c", "d", "b", "a"), sorted.map { it.id })
+        assertEquals(listOf("c", "d", "a", "b"), sorted.map { it.id })
     }
 
     @Test

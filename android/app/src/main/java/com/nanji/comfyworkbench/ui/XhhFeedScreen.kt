@@ -100,7 +100,9 @@ internal fun XhhFeedScreen(
                         // 空页或全是重复旧帖：立即停止自动加载，等待用户刷新
                         hasMore = false
                     } else {
-                        posts = (posts + fresh).sortedWith(xhhFeedOrder)
+                        // 服务端按「时间倒序 + id 升序」做跨页单调分页；追加即可，
+                        // 不能再对整表重排，否则后续页回来的旧帖会改变前面已展示顺序。
+                        posts = posts + fresh
                         cursor = page.cursor
                         hasMore = page.hasMore && page.cursor.isNotBlank()
                     }
