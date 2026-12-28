@@ -198,7 +198,10 @@ def _write_with_openssl(
 ) -> bool:
     """无 cryptography 时的 openssl 命令行回退；返回是否新生成并写入了私钥。"""
     openssl = shutil.which("openssl") or r"C:\Program Files\Git\mingw64\bin\openssl.exe"
-    reuse_key = _openssl_key_valid(openssl, key_path)
+    key_exists = os.path.exists(key_path)
+    if key_exists and not _openssl_key_valid(openssl, key_path):
+        raise RuntimeError(f"TLS 私钥文件存在但无法使用，拒绝静默更换：{key_path}")
+    reuse_key = key_exists
     names = [f"IP:{item}" for item in ips] + [f"DNS:{item}" for item in dns]
     command = [openssl, "req", "-x509"]
     if reuse_key:

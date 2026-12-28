@@ -350,6 +350,12 @@ internal fun inferParamRandom(obj: JSONObject, key: String, input: String): Bool
     return name.contains("seed")
 }
 
+private data class RequestAuthSnapshot(
+    val base: String,
+    val cookie: String?,
+    val epoch: Long,
+)
+
 class WorkbenchApi(private val settings: Settings) {
 
     /** 用指定会话试探 /api/me：200=有效、401=会话已失效、null=网络问题（不要因此踢账号）。 */
@@ -499,6 +505,8 @@ class WorkbenchApi(private val settings: Settings) {
         body: String? = null,
         connectTimeoutMs: Int = 8000,
         readTimeoutMs: Int = 20000,
+        cookieOverride: String? = null,
+        consumeCookies: Boolean = true,
     ): JSONObject {
         val epoch = WorkbenchStore.epoch
         fun ensureEpoch() {
@@ -509,7 +517,11 @@ class WorkbenchApi(private val settings: Settings) {
         // 等线路选完再发第一次请求，避免先打到慢线路上（最多等 1.5s）
         Endpoints.awaitReady()
         return try {
-            val result = readJson(open(path, method, body, connectTimeoutMs, readTimeoutMs), epoch)
+            val result = readJson(
+                open(path, method, body, connectTimeoutMs, readTimeoutMs, cookieOverride),
+                epoch,
+                consumeCookies,
+            )
             ensureEpoch()
             result
         } catch (e: ApiException) {
@@ -521,8 +533,9 @@ class WorkbenchApi(private val settings: Settings) {
             for (target in Endpoints.retryBases(settings)) {
                 try {
                     val result = readJson(
-                        openAt(target, path, method, body, connectTimeoutMs, readTimeoutMs),
+                        openAt(target, path, method, body, connectTimeoutMs, readTimeoutMs, cookieOverride),
                         epoch,
+                        consumeCookies,
                     )
                     ensureEpoch()
                     return result
@@ -573,11 +586,17 @@ class WorkbenchApi(private val settings: Settings) {
      * 退出登录：让服务端把这个会话删掉（这样它不会在服务端挂 30 天）。
      * session 显式传入并在请求体发送前写入 Cookie 头，不能依赖可能已被清空的 settings。
      */
-    suspend fun logout(session: String = settings.sessionToken) = withContext(Dispatchers.IO) {
+    suspend fun logout(
+        session: String = settings.sessionToken,
+        targetBase: String? = null,
+    ) = withContext(Dispatchers.IO) {
         if (session.isBlank()) return@withContext
         val epoch = WorkbenchStore.epoch
+        val target = targetBase?.trim()?.trimEnd('/').orEmpty()
+        if (target.isBlank() || !Endpoints.isVerifiedTarget(target, settings)) return@withContext
         runCatching {
-            val conn = open(
+            val conn = openAt(
+                target,
                 "/workbench/api/logout",
                 "POST",
                 "{}",
@@ -1151,11 +1170,10 @@ class WorkbenchApi(private val settings: Settings) {
         )
     }
 
-    suspend fun me(): Me = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/me")
+    private fun parseMe(json: JSONObject): Me {
         val limit = json.optJSONObject("limit")
         val account = json.optJSONObject("account")
-        Me(
+        return Me(
             admin = json.optBoolean("admin"),
             remaining = limit?.optInt("remaining", -1)?.takeIf { it >= 0 },
             expired = limit?.optBoolean("expired") ?: false,
@@ -1163,6 +1181,21 @@ class WorkbenchApi(private val settings: Settings) {
             accountUsername = account?.optString("username")?.takeIf { it.isNotBlank() },
             passwordChangeRequired = json.optBoolean("password_change_required", false),
         )
+    }
+
+    suspend fun me(): Me = withContext(Dispatchers.IO) {
+        parseMe(call("/workbench/api/me"))
+    }
+
+    /** 用待切换账号的会话令牌先校验身份，不改动当前 Settings/Session。 */
+    suspend fun meWithToken(token: String): Me = withContext(Dispatchers.IO) {
+        if (token.isBlank()) throw ApiException("会话为空", 401, "need_login")
+        val json = call(
+            "/workbench/api/me",
+            cookieOverride = "wb_session=$token",
+            consumeCookies = false,
+        )
+        parseMe(json)
     }
 
     /** 修改自己的密码：首次强制改密时无需旧密码，当前会话即可。 */
@@ -1390,10 +1423,10 @@ class WorkbenchApi(private val settings: Settings) {
         val safeMime = mime.trim().lowercase().takeIf {
             Regex("^image/[a-z0-9.+-]{1,64}$").matches(it)
         } ?: "image/jpeg"
-        val epoch = WorkbenchStore.epoch
-        val conn = newConnection("${base()}/workbench/api/upload", "POST", 8000, 60000)
+        val auth = captureAuth()
+        val conn = newConnection("${auth.base}/workbench/api/upload", "POST", 8000, 60000)
         conn.doOutput = true
-        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
+        auth.cookie?.let { conn.setRequestProperty("Cookie", it) }
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
         val output = conn.outputStream
         output.write(("--$boundary\r\n" +
@@ -1404,23 +1437,42 @@ class WorkbenchApi(private val settings: Settings) {
         output.write("Content-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n".toByteArray(StandardCharsets.UTF_8))
         output.write("--$boundary--\r\n".toByteArray(StandardCharsets.UTF_8))
         output.close()
-        val json = readJson(conn, epoch)
+        val json = readJson(conn, auth.epoch)
         json.optString("name").ifBlank { throw ApiException("上传失败：服务器没有返回文件名") }
     }
 
     suspend fun download(image: ImageRef): ByteArray = withContext(Dispatchers.IO) {
-        val conn = newConnection(downloadUrl(image), "GET", 8000, 60000)
-        cookieHeader()?.let { conn.setRequestProperty("Cookie", it) }
+        val auth = captureAuth()
+        val conn = newConnection("${auth.base}${downloadPath(image)}", "GET", 8000, 60000)
+        auth.cookie?.let { conn.setRequestProperty("Cookie", it) }
         if (conn.responseCode !in 200..299) throw ApiException("下载失败（HTTP ${conn.responseCode}）")
-        conn.inputStream.use {
+        val bytes = conn.inputStream.use {
             HttpLimits.readLimited(it, HttpLimits.IMAGE_MAX_BYTES, "图片")
         }
+        if (WorkbenchStore.epoch != auth.epoch) {
+            throw ApiException("账号已切换，已忽略旧请求结果", 0, "stale_epoch")
+        }
+        bytes
     }
 
     /** 加载图片时也要带的身份头：图片接口和 JSON 接口一样要鉴权。 */
     /** 账户会话 Cookie；所有鉴权只认账号会话。 */
     private fun cookieHeader(): String? =
         if (settings.sessionToken.isNotBlank()) "wb_session=${settings.sessionToken}" else null
+
+    /** 同一请求的目标线路、凭据和世代号必须来自同一个快照，避免切服/切号途中串用。 */
+    private fun captureAuth(): RequestAuthSnapshot {
+        val epoch = WorkbenchStore.epoch
+        val target = base()
+        val cookie = cookieHeader()
+        if (WorkbenchStore.epoch != epoch) {
+            throw ApiException("账号已切换，已忽略旧请求结果", 0, "stale_epoch")
+        }
+        if (!Endpoints.isVerifiedTarget(target, settings)) {
+            throw ApiException("目标线路尚未通过服务器身份校验，拒绝发送请求", 0, "unverified_route")
+        }
+        return RequestAuthSnapshot(target, cookie, epoch)
+    }
 
     fun authHeaders(): Map<String, String> = buildMap {
         // 只有调用方即将访问的线路已经通过 server_id 验证时才附带凭据
@@ -1453,14 +1505,16 @@ class WorkbenchApi(private val settings: Settings) {
         return "$target/workbench/api/image?$query"
     }
 
-    fun downloadUrl(image: ImageRef): String {
+    private fun downloadPath(image: ImageRef): String {
         val query = buildString {
             append("filename=").append(enc(image.filename))
             append("&subfolder=").append(enc(image.subfolder))
             append("&type=").append(enc(image.type.ifBlank { "output" }))
         }
-        return "${base()}/workbench/api/download?$query"
+        return "/workbench/api/download?$query"
     }
+
+    fun downloadUrl(image: ImageRef): String = "${base()}${downloadPath(image)}"
 
     private fun parseImage(obj: JSONObject) = ImageRef(
         filename = obj.optString("filename"),

@@ -526,9 +526,27 @@ def main():
             status == 500 and _config_after == _broken,
             f"{status} {_config_before[:40]!r} -> {_config_after[:80]!r}",
         )
+        status_remote, data_remote = jcall(
+            f"{BASE}/workbench/api/remote/start", "POST", {"provider": "tailscale"}
+        )
+        check(
+            "config: 文件损坏时拒绝切换远程线路",
+            status_remote == 500 and data_remote.get("ok") is False,
+            f"{status_remote} {str(data_remote)[:100]}",
+        )
     finally:
         with open(_config_path, "wb") as _handle:
             _handle.write(_config_before)
+    status_spoof, data_spoof = jcall(
+        f"{BASE}/workbench/api/login", "POST",
+        {"username": "spoof-probe", "password": "not-a-password"},
+        headers={"X-Workbench-Https": "1"}, local_auth=False,
+    )
+    check(
+        "security: 直连核心伪造 X-Workbench-Https 不能绕过 HTTPS 登录限制",
+        status_spoof == 403,
+        f"{status_spoof} {str(data_spoof)[:100]}",
+    )
 
     status, data = jcall(f"{BASE}/workbench/api/disk")
     groups = {group["path"]: group for group in (data.get("groups") or [])}
@@ -1974,6 +1992,37 @@ def main():
             shutil.rmtree(_tls_dir, ignore_errors=True)
     except Exception as _exc:  # noqa: BLE001
         check("tls: LAN IP 变化重签证书复用同一私钥（公钥身份不变且更新 SAN）", False, str(_exc))
+    try:
+        import tempfile
+
+        _tls_spec2 = importlib.util.spec_from_file_location("wb_tls_cert_badkey", os.path.join(HERE, "..", "tls_cert.py"))
+        _tls2 = importlib.util.module_from_spec(_tls_spec2)
+        _tls_spec2.loader.exec_module(_tls2)
+        _bad_dir = tempfile.mkdtemp(prefix="wb-tls-bad-")
+        try:
+            _bad_key = os.path.join(_bad_dir, "lan-key.pem")
+            _bad_cert_tmp = os.path.join(_bad_dir, "lan-cert.pem.tmp")
+            _bad_key_tmp = os.path.join(_bad_dir, "lan-key.pem.tmp")
+            with open(_bad_key, "wb") as _handle:
+                _handle.write(b"not a pem private key")
+            _refused = False
+            try:
+                _tls2._write_with_openssl(
+                    _bad_key, _bad_cert_tmp, _bad_key_tmp, ["localhost"], ["127.0.0.1"]
+                )
+            except RuntimeError:
+                _refused = True
+            with open(_bad_key, "rb") as _handle:
+                _bad_after = _handle.read()
+            check(
+                "tls: OpenSSL 回退遇到损坏私钥拒绝静默换钥",
+                _refused and _bad_after == b"not a pem private key" and not os.path.exists(_bad_cert_tmp),
+                f"refused={_refused} after={_bad_after[:32]!r}",
+            )
+        finally:
+            shutil.rmtree(_bad_dir, ignore_errors=True)
+    except Exception as _exc:  # noqa: BLE001
+        check("tls: OpenSSL 回退遇到损坏私钥拒绝静默换钥", False, str(_exc))
 
     check(
         "xhh: 放行小黑盒及静态 CDN 资源",
@@ -1992,11 +2041,13 @@ def main():
         and _xhh.local_owner_key("acct1").startswith("local:"),
     )
     _capped_resp = type("R", (), {"headers": {"content-length": "99999999"}, "body": lambda self: b"x"})()
+    _capped_upper = type("R", (), {"headers": {"Content-Length": "99999999"}, "body": lambda self: b"x"})()
     _chunked_resp = type("R", (), {"headers": {"transfer-encoding": "chunked"}, "body": lambda self: b"ok"})()
     _huge_resp = type("R", (), {"headers": {}, "body": lambda self: b"x" * (_xhh.MAX_RESPONSE_BYTES + 1)})()
     check(
         "xhh: 响应体上限：声明超限/实际超限拒绝，chunked 正常读取",
         _xhh._response_text_capped(_capped_resp) is None
+        and _xhh._response_text_capped(_capped_upper) is None
         and _xhh._response_text_capped(_huge_resp) is None
         and _xhh._response_text_capped(_chunked_resp) == "ok",
     )
@@ -2092,6 +2143,8 @@ def main():
         (False, {"title": "欢迎使用我的豆包生图插件", "description": "使用豆包账号免费额度生成，内置 AI 自动识别是否生图意图开关，AI 优化生图提示词开关，自己的豆包账号，内置浏览器 vnc 可视化调试面板，开箱即用，已上架插件市场", "topics": ["AI"]}),
         (False, {"title": "好兄弟们都用的什么模型来生图的", "description": "这两天看ai生图提示词跑出来一堆好康的，我就自己也让豆包给我装了个comfyui，但不知道是模型还是底模装错了，用好兄弟的整合包跑出来的", "topics": ["AI"]}),
         (False, {"title": "快过年了，让你的AI/ChatGPT给你写封信吧（附提示词）", "description": "提示词如下：2026年快要结束了，请给我写一封信吧。我们已经认识了很久，这一年里，你也见过许多不同状态下的我。我想知道，在今年即将结束的时候，你有什么想对我说的话。", "topics": ["AI"]}),
+        (True, {"title": "AI画风校核｜游戏开发部", "description": "仅有正向提示词：粉色长发的女孩坐在游戏开发部活动室的沙发上，蓝色眼睛，身穿白色高领外套，桌面放着银色笔记本电脑，柔和自然光，写实插画，2:3竖版构图。", "topics": ["AI"]}),
+        (False, {"title": "用 ChatGPT 写论文的提示词", "description": "masterpiece, best quality, photorealistic, 8k, portrait, long hair, pale skin, dress, standing, looking at viewer, 3:4, 构图, 光影, 细节", "topics": ["AI"]}),
     ]
     _feed_relevance_bad = []
     for _idx, (_want, _sample) in enumerate(_feed_relevance_cases):
@@ -2103,6 +2156,60 @@ def main():
         not _feed_relevance_bad,
         str(_feed_relevance_bad),
     )
+    _captcha_err = _xhh._xhh_payload_error({"status": "show_captcha", "msg": "", "result": {}})
+    _login_err = _xhh._xhh_payload_error({"status": "ok", "msg": "请登录后查看", "result": {}})
+    _harvest_captcha = None
+    try:
+        _xhh.XhhService._feed_harvest(None, {
+            "captured": [{"status": "show_captcha", "msg": "", "result": {}}],
+            "harvest_index": 0,
+            "raw_seen": set(),
+            "buffer": [],
+            "watermark": None,
+        })
+    except _xhh.XhhError as _exc:
+        _harvest_captcha = _exc
+    check(
+        "xhh feed: 搜索接口返回 show_captcha / 请登录 时抛出 need_login 而不是当成空列表",
+        _captcha_err is not None and _captcha_err.code == "need_login"
+        and _captcha_err.status == 401
+        and _login_err is not None and _login_err.code == "need_login"
+        and _harvest_captcha is not None and _harvest_captcha.code == "need_login",
+        f"captcha={_captcha_err and _captcha_err.code} login={_login_err and _login_err.code} harvest={_harvest_captcha and _harvest_captcha.code}",
+    )
+    try:
+        import tempfile as _tempfile
+        class _FakeCtx:
+            closed = False
+            def close(self):
+                self.closed = True
+        _svc_dir = _tempfile.mkdtemp(prefix="wb-xhh-invalid-")
+        try:
+            _svc = _xhh.XhhService(_svc_dir)
+            try:
+                _owner = "acct:test:inst:abc"
+                _profile = _svc._profile_dir(_owner)
+                os.makedirs(_profile, exist_ok=True)
+                with open(os.path.join(_profile, "Cookies"), "wb") as _fh:
+                    _fh.write(b"stale")
+                _fake = _FakeCtx()
+                _svc._contexts[_owner] = _fake
+                _svc._invalidate_login_owner(_owner)
+                check(
+                    "xhh: 服务端确认登录/人机验证失效时清理旧档案与上下文",
+                    _fake.closed and _owner not in _svc._contexts and not os.path.exists(_profile)
+                    and bool(getattr(_captcha_err, "invalidate", False)),
+                    f"closed={_fake.closed} contexts={list(_svc._contexts)} profile={os.path.exists(_profile)}",
+                )
+            finally:
+                try:
+                    _svc.close()
+                except Exception:
+                    pass
+        finally:
+            shutil.rmtree(_svc_dir, ignore_errors=True)
+    except Exception as _exc:  # noqa: BLE001
+        check("xhh: 服务端确认登录/人机验证失效时清理旧档案与上下文", False, repr(_exc))
     _huge_text = "a," * 100000 + "low quality, blurry, watermark"
     _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"
     _sorted_feed = sorted(
@@ -3520,8 +3627,10 @@ def main():
         _scope = "owner:acct:dupe-test"
         _now = time.time()
         _owner = "acct:dupe-test"
+        _disabled_owner = "acct:disabled-mig"
         with sqlite3.connect(DB) as _conn:
             _conn.execute("DELETE FROM prompts WHERE owner=?", (_owner,))
+            _conn.execute("DELETE FROM prompts WHERE owner=?", (_disabled_owner,))
             _conn.execute(
                 "INSERT INTO prompts(id,text,label,kind,template,owner,shared,disabled,created_at,updated_at,"
                 "category,parent_id,dedupe_key,dedupe_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -3533,6 +3642,12 @@ def main():
                 "category,parent_id,dedupe_key,dedupe_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 ("dupfull01", class_text, "重复完整", "positive", None, _owner, 0, 0,
                  _now + 0.001, _now + 0.001, _first_cat, None, _dedupe_key(class_text), _scope),
+            )
+            _conn.execute(
+                "INSERT INTO prompts(id,text,label,kind,template,owner,shared,disabled,created_at,updated_at,"
+                "category,parent_id,dedupe_key,dedupe_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("legacy-disabled01", class_text, "禁用旧提示词", "positive", None, _disabled_owner, 0, 1,
+                 _now, _now, "", None, None, ""),
             )
             _conn.execute("UPDATE meta SET value='0' WHERE key='prompt_classifier_version'")
             _conn.commit()
@@ -3546,7 +3661,11 @@ def main():
         with sqlite3.connect(DB) as _conn:
             _remaining = {r[0] for r in _conn.execute("SELECT id FROM prompts WHERE owner=?", (_owner,))}
             _version = _conn.execute("SELECT value FROM meta WHERE key='prompt_classifier_version'").fetchone()
+            _disabled_rows = _conn.execute(
+                "SELECT disabled FROM prompts WHERE owner=?", (_disabled_owner,)
+            ).fetchall()
             _conn.execute("DELETE FROM prompts WHERE owner=?", (_owner,))
+            _conn.execute("DELETE FROM prompts WHERE owner=?", (_disabled_owner,))
             _conn.commit()
         check(
             "prompts: 重分类迁移同文唯一键冲突自动清理重复行且恢复成功",
@@ -3554,6 +3673,11 @@ def main():
             and "dupfirst01" in _remaining and "dupfull01" not in _remaining
             and _version is not None and str(_version[0]) == str(_pc.CLASSIFIER_VERSION),
             f"login={status} restore={status_restore} remaining={sorted(_remaining)} version={_version}",
+        )
+        check(
+            "prompts: 旧正向提示词拆分迁移保留 disabled 标记",
+            len(_disabled_rows) >= 1 and all(int(r[0] or 0) == 1 for r in _disabled_rows),
+            f"rows={_disabled_rows}",
         )
     except Exception as _exc:  # noqa: BLE001
         check("prompts: 重分类迁移同文唯一键冲突自动清理重复行且恢复成功", False, repr(_exc))

@@ -179,19 +179,20 @@ class Settings(context: Context) {
     var sessionToken: String
         get() = readSessionToken()
         set(value) {
-            val previous = readSessionToken()
             synchronized(tokenLock) {
+                val previous = readSessionToken()
+                val edit = prefs.edit()
+                if (value.isBlank()) {
+                    edit.remove("session_token").remove("session_saved_at")
+                } else {
+                    val encrypted = LocalSecretBox.encrypt(value)
+                    edit.putString("session_token", encrypted)
+                    if (value != previous) edit.putLong("session_saved_at", System.currentTimeMillis())
+                }
+                edit.apply()
                 cachedToken = value
                 cachedTokenReady = true
             }
-            val edit = prefs.edit()
-            if (value.isBlank()) {
-                edit.remove("session_token").remove("session_saved_at")
-            } else {
-                edit.putString("session_token", LocalSecretBox.encrypt(value))
-                if (value != previous) edit.putLong("session_saved_at", System.currentTimeMillis())
-            }
-            edit.apply()
         }
 
 
@@ -365,11 +366,10 @@ class Settings(context: Context) {
     }
 
     /** 本机登录过的账号（用户名 + 会话令牌 + 角色），用来在设置页里快捷切换 */
-    @Synchronized
-    fun knownAccounts(): List<Triple<String, String, String>> {
+    fun knownAccounts(): List<Triple<String, String, String>> = synchronized(accountsLock) {
         val raw = prefs.getString("known_accounts", "").orEmpty()
-        if (raw.isBlank()) return emptyList()
-        return runCatching {
+        if (raw.isBlank()) return@synchronized emptyList()
+        runCatching {
             val arr = JSONArray(raw)
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -380,26 +380,28 @@ class Settings(context: Context) {
         }.getOrDefault(emptyList())
     }
 
-    @Synchronized
     fun rememberAccount(username: String, token: String, role: String) {
         if (username.isBlank() || token.isBlank()) return
-        val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) } +
-            Triple(username, token, role)
-        val arr = JSONArray()
-        list.forEach { (u, t, r) ->
-            arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
+        synchronized(accountsLock) {
+            val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) } +
+                Triple(username, token, role)
+            val arr = JSONArray()
+            list.forEach { (u, t, r) ->
+                arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
+            }
+            prefs.edit().putString("known_accounts", arr.toString()).apply()
         }
-        prefs.edit().putString("known_accounts", arr.toString()).apply()
     }
 
-    @Synchronized
     fun forgetAccount(username: String) {
-        val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) }
-        val arr = JSONArray()
-        list.forEach { (u, t, r) ->
-            arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
+        synchronized(accountsLock) {
+            val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) }
+            val arr = JSONArray()
+            list.forEach { (u, t, r) ->
+                arr.put(JSONObject().put("u", u).put("t", LocalSecretBox.encrypt(t)).put("r", r))
+            }
+            prefs.edit().putString("known_accounts", arr.toString()).apply()
         }
-        prefs.edit().putString("known_accounts", arr.toString()).apply()
     }
 
     fun tokenFor(username: String): String? =
@@ -472,6 +474,7 @@ class Settings(context: Context) {
         /** 进程级证书 pin 读写锁：OkHttp/Coil 与页面各自创建的 Settings 实例共用同一份 prefs。 */
         private val pinLock = Any()
         private val tokenLock = Any()
+        private val accountsLock = Any()
         @Volatile
         private var cachedToken: String? = null
         @Volatile

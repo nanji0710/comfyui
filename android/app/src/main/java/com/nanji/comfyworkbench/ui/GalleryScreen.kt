@@ -197,6 +197,7 @@ internal fun GalleryScreen(
     var nextBefore by remember { mutableStateOf<Double?>(null) }
     var nextBeforeId by remember { mutableStateOf("") }
     var loadingMore by remember { mutableStateOf(false) }
+    var loadGeneration by remember { mutableStateOf(0) }
     var selecting by remember { mutableStateOf(false) }
     val galleryBackdrop = rememberWbBackdrop()
     // 顶部三个玻璃圆钮的背景采样层（整页底色渐变）；按钮在列表捕获层内部，
@@ -236,14 +237,33 @@ internal fun GalleryScreen(
     // 不再因为「缓存还没过期」而跳过刷新导致新图一直不出现。
     LaunchedEffect(reload, liveRefresh) {
         loading = true
+        loadingMore = false
+        val generation = loadGeneration + 1
+        loadGeneration = generation
         val ticket = WorkbenchStore.beginLoad("gallery", "gallery")
         try {
             coroutineScope {
-                val galleryDeferred = async { runCatching { api.galleryPage(GALLERY_FETCH_LIMIT) } }
-                val favDeferred = async { runCatching { api.favorites() } }
+                val galleryDeferred = async {
+                    try {
+                        Result.success(api.galleryPage(GALLERY_FETCH_LIMIT))
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
+                val favDeferred = async {
+                    try {
+                        Result.success(api.favorites())
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        Result.failure(e)
+                    }
+                }
                 val gallery = galleryDeferred.await()
                 val favs = favDeferred.await().getOrNull()
-                if (WorkbenchStore.acceptLoad(ticket)) {
+                if (generation == loadGeneration && WorkbenchStore.acceptLoad(ticket)) {
                     favs?.let { favorites = it }
                     gallery.onSuccess { page ->
                         WorkbenchStore.saveGallery(page.runs, favs)
@@ -256,7 +276,7 @@ internal fun GalleryScreen(
                 }
             }
         } finally {
-            loading = false
+            if (generation == loadGeneration) loading = false
         }
     }
 
@@ -413,26 +433,31 @@ internal fun GalleryScreen(
 
     fun loadMoreFromServer() {
         val before = nextBefore ?: return
-        if (loadingMore) return
+        if (loadingMore || loading) return
         loadingMore = true
+        val generation = loadGeneration
+        val beforeId = nextBeforeId
         scope.launch {
             val epoch = WorkbenchStore.epoch
-            val result = runCatching { api.galleryPage(GALLERY_FETCH_LIMIT, before, nextBeforeId) }
-            if (epoch != WorkbenchStore.epoch) {
-                loadingMore = false
+            val page = try {
+                api.galleryPage(GALLERY_FETCH_LIMIT, before, beforeId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (generation == loadGeneration && epoch == WorkbenchStore.epoch) {
+                    loadingMore = false
+                    Toast.makeText(context, "加载更多失败：" + (e.message ?: "网络错误"), Toast.LENGTH_SHORT).show()
+                }
                 return@launch
             }
-            result.onSuccess { page ->
-                val existingIds = runs.orEmpty().map { it.id }.toSet()
-                val merged = runs.orEmpty() + page.runs.filter { it.id !in existingIds }
-                runs = merged
-                nextBefore = page.nextBefore
-                nextBeforeId = page.nextBeforeId
-                visibleCount += GALLERY_PAGE
-                WorkbenchStore.saveGallery(merged, favorites)
-            }.onFailure {
-                Toast.makeText(context, "加载更多失败：" + (it.message ?: "网络错误"), Toast.LENGTH_SHORT).show()
-            }
+            if (generation != loadGeneration || epoch != WorkbenchStore.epoch) return@launch
+            val existingIds = runs.orEmpty().map { it.id }.toSet()
+            val merged = runs.orEmpty() + page.runs.filter { it.id !in existingIds }
+            runs = merged
+            nextBefore = page.nextBefore
+            nextBeforeId = page.nextBeforeId
+            visibleCount += GALLERY_PAGE
+            WorkbenchStore.saveGallery(merged, favorites)
             loadingMore = false
         }
     }

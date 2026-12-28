@@ -99,7 +99,8 @@ _FEED_NON_IMAGE_RE = re.compile(
     r"写(?:一)?(?:篇|段|封|个)?(?:文章|文案|小说|论文|信|周报|作文|报告)|写信|润色|改写|翻译|"
     r"去\s*AI\s*味|AI味太重|太有AI味|AI率|文风|写作|文案|学术|科研|文献|论文|课题|"
     r"代码|编程|程序员|python|javascript|typescript|前端|后端|算法|数据库|正则|sql|"
-    r"codex|agent|智能体|skill|游戏开发(?!部)|做游戏|独立游戏|unity|unreal|godot|开发|"
+    r"codex|agent|智能体|skill|游戏开发(?!部)|做游戏|独立游戏|unity|unreal|godot|"
+    r"(?:程序|软件|应用|插件|脚本|网站|前端|后端|工具)开发|开发(?:相关|教程|文档|工具)|"
     r"音效|语音|配乐|音乐|歌曲|工资条|薪资|简历|面试|表格|excel|ppt|学习计划|助教|考试|复习",
     re.I,
 )
@@ -317,7 +318,11 @@ def _count_data_original_images(raw: str) -> int:
 def _response_text_capped(resp: Any, limit_bytes: int = MAX_RESPONSE_BYTES) -> str | None:
     """读取响应体并限制大小：Content-Length 明确超限时先拒绝，chunked 响应读完后再校验。"""
     headers = resp.headers if isinstance(resp.headers, dict) else {}
-    raw_length = headers.get("content-length")
+    raw_length = None
+    for key, value in headers.items():
+        if str(key).lower() == "content-length":
+            raw_length = value
+            break
     if raw_length is not None:
         try:
             declared = int(raw_length)
@@ -331,7 +336,7 @@ def _response_text_capped(resp: Any, limit_bytes: int = MAX_RESPONSE_BYTES) -> s
         return None
     if not isinstance(body, (bytes, bytearray)) or len(body) > limit_bytes:
         return None
-    return bytes(body).decode("utf-8", errors="replace")
+    return bytes(body).decode("utf-8-sig", errors="replace")
 
 
 def _short_err(exc: BaseException | str, limit: int = 180) -> str:
@@ -342,11 +347,27 @@ def _short_err(exc: BaseException | str, limit: int = 180) -> str:
 
 
 class XhhError(Exception):
-    def __init__(self, message: str, code: str = "error", status: int = 400):
+    def __init__(self, message: str, code: str = "error", status: int = 400, invalidate: bool = False):
         super().__init__(message)
         self.message = message
         self.code = code
         self.status = status
+        self.invalidate = invalidate
+
+
+def _xhh_payload_error(data: Any, fallback_code: str = "feed_failed") -> XhhError | None:
+    """识别小黑盒 JSON 里的登录/验证/失败状态，避免把 captcha 当成空列表。"""
+    if not isinstance(data, dict):
+        return None
+    status = str(data.get("status") or "").strip().lower()
+    msg = str(data.get("msg") or data.get("message") or "").strip()
+    if status in ("show_captcha", "login", "relogin", "need_login", "lack_token", "not_login", "unlogin") or "请登录" in msg or "人机验证" in msg:
+        if status == "show_captcha" or "人机验证" in msg:
+            return XhhError("小黑盒要求人机验证，请先登录小黑盒后再试", "need_login", 401, invalidate=True)
+        return XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
+    if status in ("failed", "fail", "error") and msg:
+        return XhhError(msg if len(msg) <= 60 else "小黑盒返回失败，请稍后重试", fallback_code, 502)
+    return None
 
 
 # --------------------------------------------------------------------------
@@ -1289,9 +1310,9 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
     status = str(data.get("status") or "").strip().lower()
     msg = str(data.get("msg") or "").strip()
     if status == "show_captcha":
-        raise XhhError("小黑盒要求人机验证，请先登录小黑盒后再试", "need_login", 401)
+        raise XhhError("小黑盒要求人机验证，请先登录小黑盒后再试", "need_login", 401, invalidate=True)
     if status in ("login", "relogin", "need_login", "lack_token") or "请登录" in msg:
-        raise XhhError("需要先登录小黑盒", "need_login", 401)
+        raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
     if status in ("failed", "fail", "error") and msg:
         raise XhhError(msg if len(msg) <= 60 else "小黑盒返回失败，请稍后重试", "extract_failed", 502)
 
@@ -1320,6 +1341,8 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
             html_parts.append(str(parsed.get("text") or parsed.get("content") or ""))
         else:
             html_parts.append(raw_text)
+    elif isinstance(raw_text, dict):
+        html_parts.append(str(raw_text.get("text") or raw_text.get("content") or ""))
     elif isinstance(raw_text, list):
         for item in raw_text:
             if isinstance(item, dict):
@@ -1474,7 +1497,7 @@ def is_ai_prompt_post(post: dict[str, Any]) -> bool:
         return False
     if ask and not (direct and structured and visual >= 8):
         return False
-    if english_tags >= 3 and visual >= 3:
+    if english_tags >= 3 and visual >= 3 and not non_image:
         return True
     if negative_tags >= 3 and prompt and not non_image:
         return True
@@ -1892,6 +1915,17 @@ class XhhService:
                 return True
         return False
 
+    @staticmethod
+    def _page_requires_login(page: Any) -> bool:
+        try:
+            for selector in (".website-login__panel", ".login-btn"):
+                loc = page.locator(selector)
+                if loc.count() > 0 and loc.first.is_visible():
+                    return True
+        except Exception:
+            pass
+        return False
+
     def _reset_context(self, owner_key: str) -> Any:
         """切换小黑盒账号：关闭上下文并删除 profile，彻底清掉 Cookie、localStorage 与 IndexedDB。"""
         self._close_login_page(owner_key)
@@ -1905,6 +1939,19 @@ class XhhService:
                 pass
         self._remove_profile_dir(owner_key)
         return self._ensure_context(owner_key)
+
+    def _invalidate_login_owner(self, owner_key: str) -> None:
+        """接口已判定登录态/人机验证失效时清掉旧档案，避免后续登录流程仍拿着陈旧 Cookie 误判已登录。"""
+        self._close_login_page(owner_key)
+        self._close_feed_page(owner_key)
+        self._context_seen.pop(owner_key, None)
+        ctx = self._contexts.pop(owner_key, None)
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        self._remove_profile_dir(owner_key)
 
     def _close_login_page(self, owner_key: str) -> None:
         page = self._login_pages.pop(owner_key, None)
@@ -1944,7 +1991,17 @@ class XhhService:
             return False
 
     def _extract_worker(self, owner_key: str, url: str) -> dict[str, Any]:
+        try:
+            return self._extract_worker_inner(owner_key, url)
+        except XhhError as exc:
+            if exc.code == "need_login" and getattr(exc, "invalidate", False):
+                self._invalidate_login_owner(owner_key)
+            raise
+
+    def _extract_worker_inner(self, owner_key: str, url: str) -> dict[str, Any]:
         ctx = self._ensure_context(owner_key)
+        if not self._is_logged_in(ctx):
+            raise XhhError("需要先登录小黑盒", "need_login", 401)
         page = ctx.new_page()
         captured: list[tuple[int, str]] = []
 
@@ -1975,14 +2032,21 @@ class XhhService:
                 else:
                     raise XhhError(f"打开帖子失败：{_short_err(exc)}", "extract_failed", 502)
             deadline = time.time() + 15.0
+            login_checked = False
             while time.time() < deadline and not captured:
                 try:
                     page.wait_for_timeout(250)
                 except Exception:
                     break
+                if not login_checked and time.time() > deadline - 13.5:
+                    login_checked = True
+                    if self._page_requires_login(page):
+                        raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
             if not captured:
+                if self._page_requires_login(page) or not self._is_logged_in(ctx):
+                    raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
                 # 没截到接口：页面可能要求登录/验证或改版
-                raise XhhError("没有读到帖子内容，请稍后重试或先登录小黑盒", "extract_failed", 502)
+                raise XhhError("没有读到帖子内容，请稍后重试", "extract_failed", 502)
 
             last_err: XhhError | None = None
             for _status, body in captured:
@@ -2026,7 +2090,7 @@ class XhhService:
 
         def on_response(resp: Any) -> None:
             try:
-                if resp.status != 200 or _SEARCH_API_MARK not in resp.url or not _allowed_xhh_url(resp.url):
+                if _SEARCH_API_MARK not in resp.url or not _allowed_xhh_url(resp.url):
                     return
                 if len(captured) >= MAX_CAPTURED_RESPONSES:
                     return
@@ -2053,12 +2117,19 @@ class XhhService:
                 else:
                     raise XhhError(f"打开小黑盒推荐失败：{_short_err(exc)}", "feed_failed", 502) from exc
             deadline = time.time() + 12.0
+            login_checked = False
             while time.time() < deadline and not captured:
                 try:
                     page.wait_for_timeout(200)
                 except Exception:
                     break
+                if not login_checked and time.time() > deadline - 10.5:
+                    login_checked = True
+                    if self._page_requires_login(page):
+                        raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
             if not captured:
+                if self._page_requires_login(page) or not self._is_logged_in(ctx):
+                    raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
                 raise XhhError("没有读到小黑盒推荐内容，请稍后重试", "feed_failed", 502)
             self._feed_harvest(session)
         except Exception as exc:
@@ -2093,6 +2164,11 @@ class XhhService:
         # 关键词轮换后即使搜到更晚发布的新帖也不能插回后面页，避免客户端重排/重复。
         watermark = session.get("watermark")
         for data in captured[start:]:
+            payload_err = _xhh_payload_error(data, "feed_failed")
+            if payload_err is not None:
+                if payload_err.code == "need_login":
+                    raise payload_err
+                continue
             for post in parse_search_items(data):
                 post_id = str(post.get("id") or "")
                 if not post_id or post_id in raw_seen:
@@ -2138,6 +2214,14 @@ class XhhService:
         return added, got_response
 
     def _feed_worker(self, owner_key: str, cursor: str, limit: int) -> dict[str, Any]:
+        try:
+            return self._feed_worker_inner(owner_key, cursor, limit)
+        except XhhError as exc:
+            if exc.code == "need_login" and getattr(exc, "invalidate", False):
+                self._invalidate_login_owner(owner_key)
+            raise
+
+    def _feed_worker_inner(self, owner_key: str, cursor: str, limit: int) -> dict[str, Any]:
         ctx = self._ensure_context(owner_key)
         if not self._is_logged_in(ctx):
             self._close_feed_page(owner_key)
@@ -2308,8 +2392,16 @@ class XhhService:
         except Exception:
             pass
         if status == "confirmed":
-            self._close_login_page(owner_key)
-            return {"status": "confirmed"}
+            deadline = time.time() + 4.0
+            while time.time() < deadline and not (ctx is not None and self._is_logged_in(ctx)):
+                try:
+                    page.wait_for_timeout(200)
+                except Exception:
+                    break
+            if ctx is not None and self._is_logged_in(ctx):
+                self._close_login_page(owner_key)
+                return {"status": "confirmed"}
+            status = "scanned"
         if time.time() - float(session.get("started") or 0) > 125 and status in ("waiting", "scanned"):
             status = "expired"
         if status in ("expired", "cancelled", "error"):
@@ -2372,14 +2464,12 @@ class XhhService:
 
     def _send_code_worker(self, owner_key: str, phone: str, force: bool = False) -> dict[str, Any]:
         phone = self._normalize_phone(phone)
-        ctx = self._ensure_context(owner_key)
-        if force:
-            ctx = self._reset_context(owner_key)
-        if self._is_logged_in(ctx):
+        cached_ctx = None if force else self._contexts.get(owner_key)
+        if cached_ctx is not None and self._is_logged_in(cached_ctx):
             self._close_login_page(owner_key)
             return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
-        # 限速放在确认「当前 owner 尚未登录」之后，且手机号桶带上 owner 维度，
-        # 别的账号无法消耗/占满目标手机号的发送额度。
+        # 限速必须在启动浏览器/重置 profile 之前消耗，否则被限流的请求仍会拉起 Chromium
+        # 甚至清空持久化登录档案；手机号桶带上 owner，别的账号无法消耗目标手机号额度。
         self._rate_hit(
             [
                 f"send:owner:{owner_key}",
@@ -2389,6 +2479,13 @@ class XhhService:
             3,
             600.0,
         )
+        if force:
+            ctx = self._reset_context(owner_key)
+        else:
+            ctx = self._ensure_context(owner_key)
+            if self._is_logged_in(ctx):
+                self._close_login_page(owner_key)
+                return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
         page = self._login_page_for_phone(owner_key, ctx)
         try:
             phone_input = page.locator(".website-login__input[placeholder='请输入手机号码']")
@@ -2431,10 +2528,8 @@ class XhhService:
         code = re.sub(r"\D", "", code or "")
         if not re.fullmatch(r"\d{4,6}", code):
             raise XhhError("请输入验证码", "bad_input", 400)
-        ctx = self._ensure_context(owner_key)
-        if force:
-            ctx = self._reset_context(owner_key)
-        if self._is_logged_in(ctx):
+        cached_ctx = None if force else self._contexts.get(owner_key)
+        if cached_ctx is not None and self._is_logged_in(cached_ctx):
             self._close_login_page(owner_key)
             return {"logged_in": True, "fresh_login": False, "message": "已登录"}
         # 必须由同一个 owner 最近成功请求过该手机号的验证码，防止别的账号直接拿手机号刷校验。
@@ -2442,8 +2537,8 @@ class XhhService:
         if time.time() - sent_at > 600.0:
             self._code_sessions.pop((owner_key, phone), None)
             raise XhhError("请先获取验证码", "login_failed", 400)
-        # 只按 owner 维度限速：跨 owner 的共享手机号桶会被任意账号故意打满，
-        # 从而把受害者自己的验证码登录锁死 10 分钟（DoS），不能作为硬拦截。
+        # 限速同样放在浏览器启动/profile 重置之前；只按 owner 维度限速，
+        # 跨 owner 的共享手机号桶会被任意账号故意打满导致受害者被锁死（DoS）。
         self._rate_hit(
             [
                 f"verify:owner:{owner_key}",
@@ -2453,6 +2548,13 @@ class XhhService:
             5,
             600.0,
         )
+        if force:
+            ctx = self._reset_context(owner_key)
+        else:
+            ctx = self._ensure_context(owner_key)
+            if self._is_logged_in(ctx):
+                self._close_login_page(owner_key)
+                return {"logged_in": True, "fresh_login": False, "message": "已登录"}
         page = self._login_page_for_phone(owner_key, ctx)
         try:
             phone_input = page.locator(".website-login__input[placeholder='请输入手机号码']")

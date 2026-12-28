@@ -84,6 +84,7 @@ import com.nanji.comfyworkbench.data.LoginResult
 import com.nanji.comfyworkbench.data.Me
 import com.nanji.comfyworkbench.WorkbenchApp
 import com.nanji.comfyworkbench.data.NotificationNav
+import com.nanji.comfyworkbench.data.RunInfo
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.Tailscale
@@ -150,6 +151,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var routeVersion by remember { mutableStateOf(0) }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
     var updateDownload by remember { mutableStateOf(UpdateDownloadState()) }
+    var accountSwitchSerial by remember { mutableStateOf(0) }
+    var navRetryTick by remember { mutableStateOf(0) }
     var downloadSerial by remember { mutableStateOf(0) }
     var downloadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var autoCheckUpdate by remember { mutableStateOf(settings.autoCheckUpdate) }
@@ -201,7 +204,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     }
                 },
                 onFailure = { error ->
-                    updateState = UpdateUiState.Failed(updateCheckErrorMessage(error), checkedAt)
+                    // 检查失败不能抹掉已有更新/下载目标；保留可安装状态并提示本次检查失败。
+                    if (previousInfo != null) {
+                        updateState = UpdateUiState.Available(previousInfo, checkedAt)
+                        updateDownload = updateDownload.copy(error = updateCheckErrorMessage(error))
+                    } else {
+                        updateState = UpdateUiState.Failed(updateCheckErrorMessage(error), checkedAt)
+                    }
                 },
             )
         }
@@ -234,11 +243,6 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                 }
             }
             if (serial != downloadSerial) return@launch
-            val currentInfo = (updateState as? UpdateUiState.Available)?.info
-            if (currentInfo?.versionName != info.versionName ||
-                currentInfo?.versionCode != info.versionCode ||
-                currentInfo?.apkSha256 != info.apkSha256
-            ) return@launch
             result.fold(
                 onSuccess = { file ->
                     updateDownload = updateDownload.copy(
@@ -439,11 +443,14 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     meResult.getOrNull()?.let { me -> applyMe(me) }
                 }
             }
-            if (!ok && runCatching { api.sessionStatus() }.getOrNull() == 401) {
-                if (epoch == WorkbenchStore.epoch) {
-                    dropSession("登录已过期，或已在其他设备登录/被停用，请重新登录")
+            if (!ok) {
+                val sessionCode = runCatching { api.sessionStatus() }.getOrNull()
+                if (sessionCode == 401 || sessionCode == 403) {
+                    if (epoch == WorkbenchStore.epoch) {
+                        dropSession("登录已过期，或已在其他设备登录/被停用，请重新登录")
+                    }
+                    return@LaunchedEffect
                 }
-                return@LaunchedEffect
             }
             // 当前线路请求失败（非 401）：由 15s 轮询重新选路，而不是在 Api.call 里静默切公网。
             if (!ok && System.currentTimeMillis() - Endpoints.lastResolvedAt > 10_000) {
@@ -518,31 +525,69 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
 
     val navRunId by NotificationNav.runId.collectAsState()
-    LaunchedEffect(navRunId, pairGate, routeResolved, passwordChangeRequired) {
+    LaunchedEffect(navRunId) { navRetryTick = 0 }
+    LaunchedEffect(navRunId, navRetryTick, pairGate, routeResolved, passwordChangeRequired) {
         if (pairGate || passwordChangeRequired || !routeResolved || navRunId.isNullOrBlank()) return@LaunchedEffect
         val target = navRunId.orEmpty()
-        NotificationNav.consume()
-        val info = runCatching { api.run(target) }.getOrNull()
-        if (info != null) {
-            val active = info.status == "queued" || info.status == "running"
-            if (active && info.templateId.isNotBlank()) {
-                val started = if (info.createdAt > 0) (info.createdAt * 1000).toLong() else System.currentTimeMillis()
-                WorkbenchStore.saveActiveRun(info.id, info.templateId, started, "")
-                val templateDetail = runCatching { api.template(info.templateId) }.getOrNull()
-                if (templateDetail != null) {
-                    WorkbenchStore.saveDetail(templateDetail)
-                    detail = templateDetail
-                    tab = Tab.Create
-                    subStack = emptyList()
-                    return@LaunchedEffect
+        var info: RunInfo? = null
+        var lastFailure: Exception? = null
+        for (attempt in 0 until 3) {
+            try {
+                info = api.run(target)
+                break
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastFailure = e
+                val code = (e as? ApiException)?.code
+                if (code == 404 || code == 403) break
+                if (attempt < 2) kotlinx.coroutines.delay(800L * (attempt + 1))
+            }
+        }
+        if (info == null) {
+            val code = (lastFailure as? ApiException)?.code
+            if (code == 404 || code == 403) {
+                NotificationNav.consume()
+                resetNavigation()
+                tab = Tab.Tasks
+            } else if (navRetryTick < 3) {
+                // 暂态网络失败保留待跳转 id 并退避重试，不强行切走用户当前页面。
+                kotlinx.coroutines.delay(1500L * (navRetryTick + 1))
+                navRetryTick += 1
+            } else {
+                NotificationNav.consume()
+                error = "读取任务失败：${lastFailure?.message ?: "网络错误"}"
+            }
+            return@LaunchedEffect
+        }
+        val loaded = info ?: return@LaunchedEffect
+        val active = loaded.status == "queued" || loaded.status == "running"
+        if (active && loaded.templateId.isNotBlank()) {
+            val started = if (loaded.createdAt > 0) (loaded.createdAt * 1000).toLong() else System.currentTimeMillis()
+            WorkbenchStore.saveActiveRun(loaded.id, loaded.templateId, started, "")
+            var templateDetail: TemplateDetail? = null
+            for (attempt in 0 until 2) {
+                try {
+                    templateDetail = api.template(loaded.templateId)
+                    break
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    if (attempt == 0) kotlinx.coroutines.delay(600L)
                 }
             }
-            resetNavigation()
-            tab = if (info.status == "done") Tab.Gallery else Tab.Tasks
-        } else {
-            resetNavigation()
-            tab = Tab.Tasks
+            if (templateDetail != null) {
+                WorkbenchStore.saveDetail(templateDetail)
+                detail = templateDetail
+                tab = Tab.Create
+                subStack = emptyList()
+                NotificationNav.consume()
+                return@LaunchedEffect
+            }
         }
+        resetNavigation()
+        tab = if (loaded.status == "done") Tab.Gallery else Tab.Tasks
+        NotificationNav.consume()
     }
 
     if (pairGate && !passwordChangeRequired) {
@@ -737,45 +782,52 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     onOpenUpdate = { push(SubPage.Update) },
                     updateAvailableVersion = (updateState as? UpdateUiState.Available)?.info?.versionName,
                     onSwitchAccount = { name ->
-                        GenerationIslandService.stop(context)
-                        RunMonitor.reset()
-                        isAdmin = false
-                        accountRole = ""
                         val token = settings.tokenFor(name)
-                        subStack = emptyList()
                         if (token.isNullOrBlank()) {
+                            GenerationIslandService.stop(context)
+                            RunMonitor.reset()
+                            isAdmin = false
+                            accountRole = ""
+                            subStack = emptyList()
                             settings.savedUsername = name
                             settings.sessionToken = ""
                             WorkbenchStore.clear()
-                            accountRole = ""
                             passwordChangeRequired = false
                             pairGate = true
                         } else {
-                            settings.sessionToken = token
-                            settings.savedUsername = name
-                            WorkbenchStore.clear()
-                            WorkbenchStore.setServer(settings.cacheKey())
-                            passwordChangeRequired = false
-                            resetNavigation()
+                            val serial = ++accountSwitchSerial
                             val epoch = WorkbenchStore.epoch
                             scope.launch {
-                                val result = runCatching { api.me() }
-                                result.onSuccess { me -> if (epoch == WorkbenchStore.epoch) applyMe(me) }
-                                val err = result.exceptionOrNull()
-                                if (epoch == WorkbenchStore.epoch) {
-                                    if (err is ApiException && err.code == 401) {
-                                        // 仅明确 401 才认为会话失效并移除保存的账号
-                                        settings.forgetAccount(name)
-                                        settings.sessionToken = ""
-                                        accountRole = ""
-                                        passwordChangeRequired = false
-                                        pairGate = true
-                                    } else if (err != null) {
-                                        // 网络/线路错误：保留账号和会话，只提示，不误删
-                                        error = "切换账号失败：${err.message ?: "网络错误"}"
-                                    }
+                                val result = try {
+                                    Result.success(api.meWithToken(token))
+                                } catch (e: kotlinx.coroutines.CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Result.failure(e)
                                 }
-                                refreshRouteState()
+                                if (serial != accountSwitchSerial || epoch != WorkbenchStore.epoch) return@launch
+                                result.onSuccess { me ->
+                                    GenerationIslandService.stop(context)
+                                    RunMonitor.reset()
+                                    isAdmin = false
+                                    accountRole = ""
+                                    settings.sessionToken = token
+                                    settings.savedUsername = name
+                                    WorkbenchStore.clear()
+                                    WorkbenchStore.setServer(settings.cacheKey())
+                                    passwordChangeRequired = false
+                                    subStack = emptyList()
+                                    resetNavigation()
+                                    applyMe(me)
+                                    refreshRouteState()
+                                }.onFailure { err ->
+                                    if (err is ApiException && (err.code == 401 || err.code == 403)) {
+                                        settings.forgetAccount(name)
+                                    }
+                                    // 校验失败时保持当前账号与缓存完全不变。
+                                    error = "切换账号失败：${err.message ?: "网络错误"}"
+                                    refreshRouteState()
+                                }
                             }
                         }
                     },
@@ -793,12 +845,13 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         isAdmin = false
                         accountRole = ""
                         val session = settings.sessionToken
+                        val logoutBase = Endpoints.activeBase(settings)
                         // 用应用级作用域发送登出请求，页面销毁/立即跳转不能取消它，避免服务端会话继续有效 30 天。
                         val logoutScope = (context.applicationContext as? WorkbenchApp)?.appScope
                         if (logoutScope != null) {
-                            logoutScope.launch { runCatching { api.logout(session) } }
+                            logoutScope.launch { runCatching { api.logout(session, logoutBase) } }
                         } else {
-                            scope.launch { runCatching { api.logout(session) } }
+                            scope.launch { runCatching { api.logout(session, logoutBase) } }
                         }
                         settings.forgetAccount(settings.savedUsername)
                         settings.sessionToken = ""

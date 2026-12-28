@@ -539,7 +539,7 @@ internal fun ProfileScreen(
         LaunchedEffect(showSwitch) {
             val kept = settings.knownAccounts().filter { item ->
                 val status = runCatching { api.sessionStatus(item.second) }.getOrNull()
-                if (status == 401) {
+                if (status == 401 || status == 403) {
                     settings.forgetAccount(item.first)
                     false
                 } else {

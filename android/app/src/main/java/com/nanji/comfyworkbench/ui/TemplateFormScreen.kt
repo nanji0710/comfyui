@@ -210,12 +210,12 @@ internal fun TemplateFormScreen(
 
     fun hydratePromptValues(params: Map<String, Any?>?) {
         if (params == null) return
+        // 恢复进行中的任务时必须用任务实际提交的提示词覆盖模板默认值/草稿，
+        // 否则模板默认提示词非空时旧任务提示词永远写不回来。
         template.params.forEach { spec ->
             if (spec.type == "text") {
                 val incoming = params[spec.key]?.toString().orEmpty()
-                if (incoming.isNotBlank() && values[spec.key]?.toString().isNullOrBlank()) {
-                    values[spec.key] = incoming
-                }
+                if (incoming.isNotBlank()) values[spec.key] = incoming
             }
         }
     }

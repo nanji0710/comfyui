@@ -61,6 +61,7 @@ internal fun XhhFeedScreen(
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    var errorFromReset by remember { mutableStateOf(false) }
     var selectedPost by remember { mutableStateOf<XhhPost?>(null) }
     var statusCheck by remember { mutableStateOf(0) }
     var requestGeneration by remember { mutableStateOf(0) }
@@ -83,6 +84,7 @@ internal fun XhhFeedScreen(
             loadingMore = true
         }
         error = null
+        errorFromReset = false
         scope.launch {
             try {
                 val page = api.xhhFeed(cursor = if (reset) null else cursor, limit = 12)
@@ -120,6 +122,7 @@ internal fun XhhFeedScreen(
                     showLogin = true
                 } else {
                     error = e.message ?: "读取小黑盒推荐失败"
+                    errorFromReset = reset
                 }
             } finally {
                 if (generation == requestGeneration) {
@@ -154,7 +157,7 @@ internal fun XhhFeedScreen(
         snapshotFlow { listState.layoutInfo }.collect { info ->
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             if (
-                !loading && !loadingMore && hasMore &&
+                error == null && !loading && !loadingMore && hasMore &&
                 info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
             ) {
                 loadFeed(false)
@@ -251,7 +254,7 @@ internal fun XhhFeedScreen(
                                 error != null -> Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(error.orEmpty(), style = MaterialTheme.typography.labelSmall, color = WbColors.Danger, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                     Spacer(Modifier.width(8.dp))
-                                    MiniButton("重试", onClick = { loadFeed(false) })
+                                    MiniButton("重试", onClick = { loadFeed(errorFromReset) })
                                 }
                                 loading -> Row(verticalAlignment = Alignment.CenterVertically) {
                                     CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.Blue)

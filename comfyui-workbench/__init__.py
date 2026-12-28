@@ -2097,6 +2097,7 @@ def _insert_prompt_fragments(
     owner: Any,
     shared: bool,
     created_at: float,
+    disabled: bool = False,
 ) -> list[str]:
     """只把正向提示词拆成分类片段入库；反向提示词不要调用。返回新片段 id 列表。"""
     ids: list[str] = []
@@ -2110,9 +2111,9 @@ def _insert_prompt_fragments(
         pid = uuid.uuid4().hex[:12]
         dedupe_key = _prompt_dedupe_key(fragment) or None
         conn.execute(
-            "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared,"
+            "INSERT OR IGNORE INTO prompts(id, text, label, kind, template, owner, shared, disabled,"
             " created_at, updated_at, category, parent_id, dedupe_key, dedupe_scope)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 pid,
                 fragment[:8000],
@@ -2121,6 +2122,7 @@ def _insert_prompt_fragments(
                 template_value,
                 owner_value,
                 1 if shared else 0,
+                1 if disabled else 0,
                 base_time + index * 0.000001,
                 base_time,
                 category,
@@ -3396,7 +3398,7 @@ def _backfill_prompt_categories(force: bool = False) -> None:
         backfill_needed = force or _meta_get(conn, "prompt_backfill_version") != "2"
         if backfill_needed:
             rows = conn.execute(
-                "SELECT id, text, label, kind, template, owner, shared, created_at, updated_at,"
+                "SELECT id, text, label, kind, template, owner, shared, disabled, created_at, updated_at,"
                 " category, parent_id FROM prompts"
             ).fetchall()
             by_id = {str(row["id"]): row for row in rows}
@@ -3456,6 +3458,7 @@ def _backfill_prompt_categories(force: bool = False) -> None:
                         row["owner"] or "",
                         bool(row["shared"]),
                         float(row["created_at"] or time.time()),
+                        disabled=bool(row["disabled"]),
                     )
                     if text
                     else []
@@ -9072,7 +9075,13 @@ def _auth_source(request: web.Request) -> str:
 def _request_is_https(request: web.Request) -> bool:
     if request.secure or bool(request.get("_wb_https")):
         return True
-    if request.headers.get("X-Workbench-Https") == "1":
+    # 只信任本机代理（LAN/公网入口）写入的 HTTPS 标记；直接连核心监听器的客户端
+    # 伪造 X-Workbench-Https 不能把明文 HTTP 变成 HTTPS。
+    if (
+        _is_loopback(request.remote or "")
+        and request.headers.get("X-Workbench-Proxied") == "1"
+        and request.headers.get("X-Workbench-Https") == "1"
+    ):
         return True
     # 仅本机直连回环允许明文 HTTP 登录：流量不出网卡，且 Host 必须是预期回环地址+端口。
     return _is_local_direct(request)
@@ -10178,8 +10187,12 @@ async def api_remote_start(request: web.Request) -> web.Response:
     if blocked is not None:
         return blocked
     if provider in ("auto", "tailscale", "cloudflare", "localhost-run"):
-        _set_remote_provider(provider)
+        if not _set_remote_provider(provider):
+            return _json_error("配置文件损坏或写入失败，未切换线路", 500)
     else:
+        _cfg, _cfg_valid = _workbench_config_checked()
+        if not _cfg_valid:
+            return _json_error("配置文件损坏，无法读取线路设置", 500)
         provider = str(_remote_config().get("provider") or "auto")
 
     loop = asyncio.get_running_loop()
@@ -10377,11 +10390,19 @@ def _start_lan_server() -> None:
                 except Exception:  # noqa: BLE001
                     LOGGER.debug("workbench: stop old LAN listener failed", exc_info=True)
                 ssl_context = new_ctx
-                try:
-                    app_runner, site = await make_site(ssl_context)
-                except Exception:  # noqa: BLE001
-                    LOGGER.exception("workbench: reload LAN listener failed; retry in next check")
-                    await asyncio.sleep(15)
+                while True:
+                    try:
+                        app_runner, site = await make_site(ssl_context)
+                        LOGGER.info("workbench: LAN listener reloaded with new certificate")
+                        break
+                    except Exception:  # noqa: BLE001
+                        LOGGER.exception("workbench: reload LAN listener failed; retrying in 5s")
+                        await asyncio.sleep(5)
+                        cert_path, key_path = _lan_tls_paths()
+                        if _lan_certificate_needs_rotation(cert_path, key_path):
+                            refreshed = _lan_ssl_context()
+                            if refreshed is not None:
+                                ssl_context = refreshed
 
         try:
             loop.run_until_complete(serve())
