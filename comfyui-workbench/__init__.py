@@ -3330,8 +3330,21 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
         scope = _prompt_dedupe_scope(row["owner"], bool(row["shared"]))
         first_category, first_text = parts[0]
         first_label = _fragment_label(row["label"], first_category)
+        first_key = _prompt_dedupe_key(first_text) or None
         has_extra = len(parts) > 1
-        if (
+        conflict = None
+        if first_key:
+            conflict = conn.execute(
+                "SELECT id FROM prompts WHERE kind='positive' AND dedupe_key=?"
+                " AND dedupe_scope=? AND id<>?",
+                (first_key, scope, pid),
+            ).fetchone()
+        if conflict is not None:
+            # 拆分后的首段与同作用域已有片段同文：保留已有行、补建其余片段后删除当前重复行，
+            # 避免重分类启动迁移撞唯一索引导致整个插件导入失败。
+            conn.execute("DELETE FROM prompts WHERE id=?", (pid,))
+            changed = True
+        elif (
             has_extra
             or first_category != category
             or first_text != text
@@ -3344,7 +3357,7 @@ def _reclassify_prompt_fragments(conn: sqlite3.Connection) -> bool:
                     first_text[:8000],
                     first_label[:60],
                     first_category,
-                    _prompt_dedupe_key(first_text) or None,
+                    first_key,
                     scope,
                     pid,
                 ),
@@ -10404,18 +10417,26 @@ def _start_public_server() -> None:
     threading.Thread(target=runner, name="workbench-public", daemon=True).start()
 
 
+def _run_startup_maintenance(name: str, fn: Any) -> None:
+    """启动数据迁移单步失败只记录日志，不能连带让整个插件导入失败导致全部路由消失。"""
+    try:
+        fn()
+    except Exception:  # noqa: BLE001
+        LOGGER.exception("workbench: startup maintenance %s failed; plugin continues", name)
+
+
 _kill_stale_tunnels()
 _start_lan_server()
 _start_public_server()
 _start_progress_listener()
-_backfill_prompt_categories()
-_dedupe_prompts(None)
-_migrate_prompt_dedupe_keys()
-_blank_all_template_prompts()
-_migrate_image_params()
-_restore_tailscale_state()
-_start_remote()
-_schedule_theme_backfill_startup()
+_run_startup_maintenance("backfill_prompt_categories", _backfill_prompt_categories)
+_run_startup_maintenance("dedupe_prompts", lambda: _dedupe_prompts(None))
+_run_startup_maintenance("migrate_prompt_dedupe_keys", _migrate_prompt_dedupe_keys)
+_run_startup_maintenance("blank_all_template_prompts", _blank_all_template_prompts)
+_run_startup_maintenance("migrate_image_params", _migrate_image_params)
+_run_startup_maintenance("restore_tailscale_state", _restore_tailscale_state)
+_run_startup_maintenance("start_remote", _start_remote)
+_run_startup_maintenance("schedule_theme_backfill_startup", _schedule_theme_backfill_startup)
 
 
 def _bootstrap_ollama_bg() -> None:

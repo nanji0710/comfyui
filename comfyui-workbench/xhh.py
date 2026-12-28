@@ -208,15 +208,16 @@ def _count_data_original_images(raw: str) -> int:
 
 
 def _response_text_capped(resp: Any, limit_bytes: int = MAX_RESPONSE_BYTES) -> str | None:
-    """只在 Content-Length 明确且不超限时读取响应体，返回文本；否则丢弃。"""
+    """读取响应体并限制大小：Content-Length 明确超限时先拒绝，chunked 响应读完后再校验。"""
     headers = resp.headers if isinstance(resp.headers, dict) else {}
     raw_length = headers.get("content-length")
-    try:
-        declared = int(raw_length) if raw_length is not None else 0
-    except (TypeError, ValueError):
-        declared = 0
-    if declared <= 0 or declared > limit_bytes:
-        return None
+    if raw_length is not None:
+        try:
+            declared = int(raw_length)
+        except (TypeError, ValueError):
+            declared = -1
+        if declared > limit_bytes:
+            return None
     try:
         body = resp.body()
     except Exception:

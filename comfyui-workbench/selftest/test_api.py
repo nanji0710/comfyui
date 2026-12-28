@@ -1992,11 +1992,13 @@ def main():
         and _xhh.local_owner_key("acct1").startswith("local:"),
     )
     _capped_resp = type("R", (), {"headers": {"content-length": "99999999"}, "body": lambda self: b"x"})()
-    _missing_resp = type("R", (), {"headers": {}, "body": lambda self: b"x"})()
+    _chunked_resp = type("R", (), {"headers": {"transfer-encoding": "chunked"}, "body": lambda self: b"ok"})()
+    _huge_resp = type("R", (), {"headers": {}, "body": lambda self: b"x" * (_xhh.MAX_RESPONSE_BYTES + 1)})()
     check(
-        "xhh: 超限或缺少 Content-Length 的响应体不读取",
+        "xhh: 响应体上限：声明超限/实际超限拒绝，chunked 正常读取",
         _xhh._response_text_capped(_capped_resp) is None
-        and _xhh._response_text_capped(_missing_resp) is None,
+        and _xhh._response_text_capped(_huge_resp) is None
+        and _xhh._response_text_capped(_chunked_resp) == "ok",
     )
     check(
         "xhh: 请求守卫阻断第三方/内网地址",
@@ -3470,6 +3472,64 @@ def main():
         status == 200 and len(first_runs) <= 1 and (next_before is None or (status2 == 200 and len(data2.get("runs") or []) <= 1)),
         f"{status} next={next_before} {status2}",
     )
+
+    # ---- 重分类启动迁移遇到同作用域同文片段时，不能因唯一索引冲突中断（会拖垮整个插件导入） ----
+    try:
+        import re as _re
+        import unicodedata as _unicodedata
+        import importlib.util as _ilu
+        _pc_spec = _ilu.spec_from_file_location("wb_pc_regression", os.path.join(HERE, "..", "prompt_classifier.py"))
+        _pc = _ilu.module_from_spec(_pc_spec)
+        _pc_spec.loader.exec_module(_pc)
+        _parts = _pc.split_positive_prompt(class_text)
+        _first_cat, _first_text = _parts[0]
+        _dedupe_re = _re.compile(
+            r"[\s　，,。.、；;：:！!？?·・…\-—_/\|~`'\"“”‘’（）()【】\[\]{}<>《》]+"
+        )
+
+        def _dedupe_key(value):
+            return _dedupe_re.sub("", _unicodedata.normalize("NFKC", str(value or "")).lower())
+
+        _scope = "owner:acct:dupe-test"
+        _now = time.time()
+        _owner = "acct:dupe-test"
+        with sqlite3.connect(DB) as _conn:
+            _conn.execute("DELETE FROM prompts WHERE owner=?", (_owner,))
+            _conn.execute(
+                "INSERT INTO prompts(id,text,label,kind,template,owner,shared,disabled,created_at,updated_at,"
+                "category,parent_id,dedupe_key,dedupe_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("dupfirst01", _first_text, "重复首段", "positive", None, _owner, 0, 0,
+                 _now, _now, _first_cat, None, _dedupe_key(_first_text), _scope),
+            )
+            _conn.execute(
+                "INSERT INTO prompts(id,text,label,kind,template,owner,shared,disabled,created_at,updated_at,"
+                "category,parent_id,dedupe_key,dedupe_scope) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("dupfull01", class_text, "重复完整", "positive", None, _owner, 0, 0,
+                 _now + 0.001, _now + 0.001, _first_cat, None, _dedupe_key(class_text), _scope),
+            )
+            _conn.execute("UPDATE meta SET value='0' WHERE key='prompt_classifier_version'")
+            _conn.commit()
+        status, raw, _hdr = call_full(
+            f"{BASE}/workbench/api/login", "POST", {"username": "admin", "password": ADMIN_PASSWORD},
+            local_auth=False,
+        )
+        _test_admin = session_of(_hdr)
+        status_restore, _restore_raw = call(f"{BASE}/workbench/api/backup", "POST", {"version": 4},
+                                            headers={"Cookie": f"wb_session={_test_admin}"} if _test_admin else {})
+        with sqlite3.connect(DB) as _conn:
+            _remaining = {r[0] for r in _conn.execute("SELECT id FROM prompts WHERE owner=?", (_owner,))}
+            _version = _conn.execute("SELECT value FROM meta WHERE key='prompt_classifier_version'").fetchone()
+            _conn.execute("DELETE FROM prompts WHERE owner=?", (_owner,))
+            _conn.commit()
+        check(
+            "prompts: 重分类迁移同文唯一键冲突自动清理重复行且恢复成功",
+            bool(_test_admin) and status_restore == 200
+            and "dupfirst01" in _remaining and "dupfull01" not in _remaining
+            and _version is not None and str(_version[0]) == str(_pc.CLASSIFIER_VERSION),
+            f"login={status} restore={status_restore} remaining={sorted(_remaining)} version={_version}",
+        )
+    except Exception as _exc:  # noqa: BLE001
+        check("prompts: 重分类迁移同文唯一键冲突自动清理重复行且恢复成功", False, repr(_exc))
 
     print()
     print(f"passed={len(passed)} failed={len(failed)}")
