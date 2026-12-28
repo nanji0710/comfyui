@@ -45,41 +45,148 @@ MAX_LINES = 2_000
 # 小黑盒提示词推荐流：按这些关键词轮换搜索并只筛出 AI 生图提示词相关帖子。
 FEED_QUERIES: tuple[str, ...] = (
     "AI提示词",
-    "正向提示词",
-    "反向提示词",
-    "AI绘画 提示词",
     "AI生图 提示词",
-    "豆包 提示词",
-    "即梦 提示词",
-    "ComfyUI 提示词",
+    "AI绘画 提示词",
+    "正向提示词",
+    "负面提示词",
+    "豆包 生图 提示词",
+    "GPT 生图 提示词",
+    "人像 提示词",
+    "AI写真 提示词",
     "Midjourney 提示词",
     "Stable Diffusion 提示词",
-    "AI写真 提示词",
-    "人像 提示词",
+    "AI绘画",
 )
 _SEARCH_PAGE_URL = "https://www.xiaoheihe.cn/app/search/list?q={query}"
 _SEARCH_API_MARK = "/bbs/app/api/general/search/v1"
-_FEED_AI_PROMPT_RE = re.compile(r"提示词|\bprompt\b|positive\s*prompt|negative\s*prompt|咒语", re.I)
-_FEED_STRONG_PROMPT_RE = re.compile(
-    r"正向\s*提示词|反向\s*提示词|负面\s*提示词|负向\s*提示词|"
-    r"positive\s*prompt|negative\s*prompt|提示词\s*[:：]|prompt\s*[:：]",
+
+# 搜索接口会按关键词宽松召回：除了真正的生图提示词，还会混入 AI 聊天/写作/编程/视频/工具推荐等帖子。
+# 这里先判断“图片生成语境”，再用“提示词结构 + 视觉描述密度”判断是否真的在分享生图提示词，
+# 最后排除明确的非生图任务/视频/广告导流/求词帖，避免只靠一个“提示词”关键词就放行。
+_FEED_IMAGE_CONTEXT_RE = re.compile(
+    r"AI\s*生图|Ai\s*生图|ai生图|(?:AI|Ai|ai)\s*绘(?:画|图)|AI\s*画图|AI\s*图像|AI\s*图片|"
+    r"文生图|图生图|生图模型|绘图模型|出图|跑图|炼丹|"
+    r"(?:图片|图像|画面)生成|生成(?:图片|图像)|"
+    r"GPT\s*生图|ChatGPT\s*Image|豆包\s*(?:生图|画图|绘图|图片生成)|即梦\s*(?:生图|画图|绘图|图片生成)|"
+    r"AI\s*写真|AI\s*人像|AI\s*头像|AI\s*壁纸|AI\s*插画|"
+    r"(?<![A-Za-z0-9])(?:Midjourney|MJ|Stable\s*Diffusion|SDXL|SD(?:1\.5|2\.\d|3(?:\.\d)?)?|"
+    r"Flux|ComfyUI|Fooocus|NovelAI|NAI|DALL.?E|Nano\s*Banana|Seedream|Ideogram|Leonardo|Liblib|"
+    r"Krea2?|Qwen.?Image|GPT.?Image|Image\s*2(?:\.\d)?)(?![A-Za-z0-9])|"
+    r"通义万相|文心一格",
     re.I,
 )
-_FEED_AI_MODEL_RE = re.compile(
-    r"midjourney|\bmj\b|stable\s*diffusion|\bsd(?:xl|3)?\b|\bflux\b|comfyui|novelai|"
-    r"dall.?e|nano\s*banana|seedream|ideogram|leonardo|liblib|豆包|即梦|可灵|通义|示例模型|"
-    r"qwen|chatgpt|\bgpt\b|gemini|image\s*2|ai绘(?:画|图)|ai生图|ai画图|ai写真|ai人像|"
-    r"文生图|图生图|ai\s*绘画|ai\s*生图",
+_FEED_PROMPT_FORMAT_RE = re.compile(
+    r"(?:正向|负向|反向|负面|正面)\s*(?:主|完整)?\s*(?:提示词|词|prompt)|"
+    r"(?:正|负)(?:prompt|词)|"
+    r"positive\s*prompt|negative\s*prompt|(?<![A-Za-z0-9])(?:pos|neg)\s*prompt|"
+    r"(?:完整|通用|中文|英文|主|核心|生图|绘图|绘画|图像生成|图片生成)\s*(?:提示词|prompt)|"
+    r"(?:主)?提示词\s*[:：]|prompt\s*[:：]|提示词\s*如下\s*[:：]?|"
+    r"只使用提示词进行生图|唯一生图输入|本提示词作为唯一生图输入",
     re.I,
+)
+_FEED_PROMPT_WORD_RE = re.compile(r"提示词|提示\s*词|咒语|(?<![A-Za-z])prompt(?![A-Za-z])", re.I)
+_FEED_ASK_RE = re.compile(
+    r"有无|有没有|求一点|求推荐|求个|求大佬|怎么(?:写|做|用|选|弄)|如何|哪里(?:有|找)|"
+    r"问下|请问|解惑|推荐(?:点|下|个|什么)|有没有什么|谁能|大佬们.{0,10}(?:吗|求|推荐)|"
+    r"需要什么|想找|给我推荐|什么模型|哪个模型|哪些模型|什么软件|什么工具|什么插件|什么平台|"
+    r"怎么选|好用吗|能用吗|有什么(?:推荐|好用)|求(?:推荐|分享)?(?:模型|软件|插件|工作流)|"
+    r"谁(?:知道|有)|大佬.{0,8}(?:什么|吗|推荐|求)",
+    re.I,
+)
+_FEED_NON_IMAGE_RE = re.compile(
+    r"系统提示词|system\s*prompt|提示词工程|prompt\s*engineering|角色扮演|人设|回答偏好|"
+    r"长期(?:记忆|偏好)|长期回答|"
+    r"写(?:一)?(?:篇|段|封|个)?(?:文章|文案|小说|论文|信|周报|作文|报告)|写信|润色|改写|翻译|"
+    r"去\s*AI\s*味|AI味太重|太有AI味|AI率|文风|写作|文案|学术|科研|文献|论文|课题|"
+    r"代码|编程|程序员|python|javascript|typescript|前端|后端|算法|数据库|正则|sql|"
+    r"codex|agent|智能体|skill|游戏开发(?!部)|做游戏|独立游戏|unity|unreal|godot|开发|"
+    r"音效|语音|配乐|音乐|歌曲|工资条|薪资|简历|面试|表格|excel|ppt|学习计划|助教|考试|复习",
+    re.I,
+)
+_FEED_VIDEO_RE = re.compile(
+    r"(?:AI|ai)\s*视频|视频提示词|视频生成|生成视频|文生视频|图生视频|ai视频|Seedance|Kling|"
+    r"可灵|即梦.{0,8}视频|视频模型|短视频(?:素材|脚本)|首尾帧|运镜|分镜脚本|视频时长",
+    re.I,
+)
+_FEED_PROMO_RE = re.compile(
+    r"资源分享|懒人包|整合包|一键包|本地部署|部署|开源提示词库|提示词库|看图查提示词|提示词包|"
+    r"免费搜|网站|小程序|插件|软件|工具|客户端|机器人|bot|平台|工作流|脚本|开箱即用|导入导出",
+    re.I,
+)
+_FEED_NEGATIVE_TERMS = (
+    "AI痕迹", "塑料感", "五官畸变", "五官扭曲", "表情僵硬", "背景杂乱", "多余装饰", "强烈阴影",
+    "多余手指", "多余肢体", "穿模", "过度磨皮", "过度锐化", "过曝", "欠曝", "水印", "低画质",
+    "低清晰度", "低分辨率", "畸形", "扭曲", "粘连", "错位", "脱落", "反折", "泛白", "死黑",
+    "网红脸", "腿脚融合", "正面露脸", "手指增生", "透光衣料", "裙摆翻起", "裁掉鞋底",
+)
+_FEED_NEGATIVE_PROMPT_RE = re.compile(
+    "|".join(re.escape(term) for term in sorted(_FEED_NEGATIVE_TERMS, key=len, reverse=True)),
+    re.I,
+)
+_FEED_ENGLISH_PROMPT_RE = re.compile(
+    r"(?<![a-z])(?:masterpiece|best quality|high quality|highres|absurdres|photorealistic|realistic|"
+    r"ultra detailed|8k|4k|hdr|selfie|portrait|close-up|full body|cowboy shot|low-light|lighting|glow|"
+    r"bedroom|room|night|indoor|outdoor|pale|skin|hair|long hair|short hair|black hair|white hair|"
+    r"brown hair|blonde|bangs|ponytail|braid|doll|doll-like|makeup|lip|eyes|face|camera|shot|photo|film|"
+    r"cinematic|shoot|bokeh|dress|mini dress|skirt|shirt|blouse|jacket|coat|shoes|heels|stockings|"
+    r"pantyhose|glasses|hat|headband|choker|ears|bunny|standing|sitting|looking at viewer|smile|blush|"
+    r"pose|1girl|1boy|solo|white|black|red|blue|pink|silver|gold|strapless)(?![a-z])",
+    re.I,
+)
+
+# 视觉提示词词汇表：用于衡量标题+摘要里是否包含足够密集的摄影/人物/服饰/场景/画风/负面词。
+# 只用于给候选帖子打分，不要求每个词都命中；中文词按长度倒序构造，避免“背景”抢先匹配“背景杂乱”。
+_FEED_VISUAL_CN_TERMS = (
+    "竖版", "横版", "竖屏", "横屏", "竖幅", "横幅", "画幅", "构图", "取景", "视角", "机位", "视线", "镜头",
+    "特写", "半身", "全身", "近景", "中景", "远景", "前景", "背景", "仰拍", "俯拍", "平视", "广角", "长焦",
+    "微距", "鱼眼", "景深", "虚化", "对焦", "曝光", "光圈", "快门", "焦距", "光影", "光线", "自然光", "侧光",
+    "逆光", "柔光", "补光", "闪光灯", "明暗", "高光", "阴影", "投影", "色调", "冷调", "暖调", "冷暖", "饱和度",
+    "低饱和", "对比度", "胶片", "胶卷", "电影感", "电影级", "氛围感", "滤镜", "通透", "氛围", "高级感",
+    "真实感", "质感", "肌理", "纹理", "细节", "颗粒感", "颗粒", "噪点", "人物", "女性", "男性", "少女", "少年",
+    "女孩", "男孩", "女子", "男子", "模特", "角色", "主体", "五官", "鹅蛋脸", "脸型", "脸颊", "下巴", "下颌",
+    "眼睛", "眼神", "瞳孔", "眼妆", "睫毛", "眉毛", "鼻子", "鼻梁", "嘴唇", "唇妆", "耳朵", "耳廓", "发型",
+    "发色", "发丝", "发梢", "长发", "短发", "卷发", "直发", "刘海", "马尾", "辫子", "发髻", "盘发", "碎发",
+    "鬓角", "额头", "额前", "侧脸", "正脸", "面庞", "面部", "皮肤", "肌肤", "肤色", "白皙", "身材", "曲线",
+    "姿势", "坐姿", "站姿", "动作", "表情", "神情", "双手", "右手", "左手", "手指", "指尖", "手臂", "手腕",
+    "双腿", "大腿", "膝盖", "小腿", "脚踝", "赤脚", "赤足", "腿脚", "锁骨", "肩线", "肩膀", "肩头", "后腰",
+    "腰线", "腰胯", "髋", "身体", "身姿", "轮廓", "透视", "姿态", "体态", "遮挡", "剪影", "服装", "穿搭",
+    "穿着", "身穿", "上身", "外套", "上衣", "衬衫", "衬衣", "西装", "针织", "毛衣", "夹克", "风衣", "短袖",
+    "长袖", "吊带", "抹胸", "背心", "制服", "校服", "连衣裙", "短裙", "长裙", "半身裙", "裙摆", "裙腰",
+    "牛仔裤", "短裤", "丝袜", "连裤袜", "长袜", "过膝袜", "运动鞋", "皮鞋", "靴子", "高跟鞋", "凉鞋", "丝巾",
+    "围巾", "手套", "戒指", "手链", "项链", "耳环", "耳钉", "手表", "背包", "眼镜", "墨镜", "服饰", "饰品",
+    "面料", "材质", "蕾丝", "绸缎", "皮革", "毛绒", "花瓣", "荷叶", "树叶", "枝叶", "树枝", "花朵", "草地",
+    "树林", "森林", "山脉", "山谷", "湖面", "水面", "海面", "海水", "沙滩", "瀑布", "河流", "天空", "云朵",
+    "夕阳", "日落", "日出", "晚霞", "夜景", "星空", "月亮", "阳光", "晨光", "灯光", "霓虹", "路灯", "窗外",
+    "窗框", "窗台", "窗边", "窗帘", "门框", "墙面", "墙壁", "内壁", "地板", "地砖", "瓷砖", "台阶", "栏杆",
+    "石栏", "扶手", "屋顶", "天花板", "喷泉", "树荫", "室内", "室外", "街道", "城市", "公园", "海边", "房间",
+    "卧室", "客厅", "书房", "咖啡", "餐厅", "厨房", "浴室", "桌子", "桌面", "沙发", "椅子", "镜子", "镜面",
+    "地毯", "笔记本", "电脑", "手机", "相框", "画框", "插画", "动漫", "二次元", "油画", "水彩", "素描", "手绘",
+    "厚涂", "赛璐璐", "像素", "版画", "丝网", "渲染", "建模", "次世代", "虚幻引擎", "虚幻", "纳米", "风格",
+    "画风", "海报", "壁纸", "头像", "封面", "艺术", "超写实", "写实", "逼真", "高清", "超清", "超高清", "杰作",
+    "高质量", "高画质", "最佳质量", "畸形", "穿模", "多余手指", "多余肢体", "水印", "低画质", "塑料皮肤",
+    "塑料感", "过度磨皮", "过度锐化", "网红脸", "背景杂乱", "五官畸变", "五官扭曲", "表情僵硬", "僵硬", "畸变",
+    "扭曲", "变形", "杂乱", "粘连", "错位", "溢出", "脱落", "反折", "过曝", "欠曝", "泛白", "死黑", "AI感",
+    "AI塑料感", "AI痕迹", "低清晰度", "低分辨率", "关节", "腿脚融合", "悬浮", "模糊", "失真", "暗部", "亮部",
+    "正面露脸", "手指增生", "裙摆翻起", "透光衣料", "双腿粘连", "膝踝反折", "草履脱落", "多余鞋脚", "裁掉鞋底",
+    "多余装饰", "强烈阴影", "照片", "摄影", "自拍", "快照", "肖像", "写生", "写真", "拍摄", "抓拍", "随拍",
+    "国风", "古风", "日系", "韩系", "欧美", "赛博", "奇幻", "科幻", "复古", "清新", "唯美", "可爱", "优雅",
+    "温柔", "冷艳", "清冷", "浪漫", "白色", "黑色", "红色", "蓝色", "绿色", "黄色", "粉色", "灰色", "金色",
+    "银色", "紫色", "棕色", "米色", "透明", "半透明", "浅色", "深色", "渐变", "暖白", "冷灰", "灰白", "浅灰",
+    "深蓝", "宝蓝",
+)
+_FEED_VISUAL_EN_TERMS = (
+    "9:16", "16:9", "3:4", "4:3", "2:3", "3:2", "1:1", "4:5", "5:4", "8k", "4k", "hdr", "ccd", "3d", "cg",
+    "pbr", "coser", "cosplay", "masterpiece", "best quality", "high quality", "photorealistic", "realistic",
+    "highres", "absurdres", "detailed", "selfie", "portrait", "close-up", "full body", "lighting", "bedroom",
+    "night", "pale", "skin", "hair", "dress", "skirt", "shirt", "shoes", "heels", "standing", "sitting",
+    "looking at viewer", "blush", "bangs", "ponytail", "makeup", "choker", "headband", "strapless", "mini dress",
+    "1girl", "1boy", "solo", "outdoors", "indoors", "blur", "bokeh", "camera", "cinematic", "film", "photo", "shot",
 )
 _FEED_VISUAL_RE = re.compile(
-    r"人像|写真|摄影|构图|镜头|画幅|画面|场景|光影|光线|风格|写实|插画|动漫|二次元|"
-    r"cosplay|\bcos\b|渲染|出图|生图|绘画|绘图|时装|穿搭|服装|穿模|磨皮|水印|模糊|畸形|"
-    r"肢体|手指|皮肤|画质|质感|真实|清纯|御姐|少女|女性|男性|"
-    r"美女|帅哥|全身|半身|特写|背景|8k|4k|竖版|横版|比例|采样|种子|lora|controlnet|"
-    r"\bcfg\b|steps|hair|hairstyle|outfit|wearing|dress|skirt|shirt|pants|shoes|pose|"
-    r"standing|sitting|character|anime|photo|cinematic|skin|lip|eyes|face|camera|lighting|"
-    r"portrait|quality|detail|masterpiece",
+    "|".join(re.escape(term) for term in sorted(set(_FEED_VISUAL_CN_TERMS), key=len, reverse=True))
+    + "|(?<![A-Za-z0-9])(?:"
+    + "|".join(re.escape(term) for term in sorted(set(_FEED_VISUAL_EN_TERMS), key=len, reverse=True))
+    + ")(?![A-Za-z0-9])",
     re.I,
 )
 
@@ -1323,21 +1430,63 @@ def feed_post_sort_key(post: dict[str, Any]) -> tuple[int, str]:
     return (-created, str(post.get("id") or ""))
 
 
+def _feed_visual_count(text: str) -> int:
+    return len({match.group(0).lower() for match in _FEED_VISUAL_RE.finditer(text)})
+
+
 def is_ai_prompt_post(post: dict[str, Any]) -> bool:
-    """只保留和 AI 生图提示词相关的帖子，过滤普通 AI 闲聊/新闻。"""
+    """判断帖子是否在分享 AI 生图提示词。
+
+    小黑盒搜索按关键词宽松召回，单看“提示词”或某个模型名会把聊天、写作、编程、视频、
+    工具推荐和求词帖都放进来；这里要求同时具备图片生成语境或结构化提示词/足够密集的
+    视觉描述，并排除明确的非生图领域、视频、导流和纯提问内容。
+    """
     title = str(post.get("title") or "")
     desc = str(post.get("description") or "")
     topics = " ".join(str(item) for item in (post.get("topics") or [])[:8])
     text = f"{title}\n{desc}"
     scope = f"{text}\n{topics}"
-    has_prompt = bool(_FEED_AI_PROMPT_RE.search(text))
-    has_model = bool(_FEED_AI_MODEL_RE.search(scope))
-    has_visual = bool(_FEED_VISUAL_RE.search(scope))
-    if _FEED_STRONG_PROMPT_RE.search(text) and (has_visual or has_model or len(desc) >= 80):
+    direct = bool(_FEED_IMAGE_CONTEXT_RE.search(scope))
+    fmt_hit = _FEED_PROMPT_FORMAT_RE.search(text)
+    structured = bool(fmt_hit)
+    prompt = bool(_FEED_PROMPT_WORD_RE.search(text))
+    ask = bool(_FEED_ASK_RE.search(title)) or (
+        bool(_FEED_ASK_RE.search(desc[:30])) and not structured
+    )
+    # 只扫描标题和提示词正文之前的说明文字；提示词正文里出现“游戏开发部”“音乐厅”等
+    # 场景词时不能当成非生图领域。
+    desc_fmt = _FEED_PROMPT_FORMAT_RE.search(desc)
+    prefix = desc[:desc_fmt.start()] if desc_fmt else desc[:160]
+    non_image = bool(_FEED_NON_IMAGE_RE.search(f"{title}\n{prefix}"))
+    video = bool(_FEED_VIDEO_RE.search(f"{title}\n{desc[:180]}"))
+    promo = bool(_FEED_PROMO_RE.search(title))
+    visual = _feed_visual_count(text)
+    english_tags = len(
+        {match.group(0).lower() for match in _FEED_ENGLISH_PROMPT_RE.finditer(desc)}
+    )
+    negative_tags = len(
+        {match.group(0).lower() for match in _FEED_NEGATIVE_PROMPT_RE.finditer(desc)}
+    )
+
+    if video and not (direct and structured and visual >= 8):
+        return False
+    if promo and visual < 6:
+        return False
+    if ask and not (direct and structured and visual >= 8):
+        return False
+    if english_tags >= 3 and visual >= 3:
         return True
-    if has_prompt and (has_model or has_visual):
+    if negative_tags >= 3 and prompt and not non_image:
         return True
-    if has_model and has_visual and len(desc) >= 60:
+    if structured and visual >= 5 and not non_image:
+        return True
+    if direct and structured and not non_image:
+        return True
+    if direct and prompt and visual >= 8 and not non_image:
+        return True
+    if direct and visual >= 12 and not non_image:
+        return True
+    if prompt and visual >= 8 and not non_image and not ask:
         return True
     return False
 

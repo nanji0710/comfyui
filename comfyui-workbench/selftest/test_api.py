@@ -2076,6 +2076,33 @@ def main():
         and not _xhh.is_ai_prompt_post(_feed_posts[1]),
         str([_xhh.is_ai_prompt_post(p) for p in _feed_posts]),
     )
+    _feed_relevance_cases = [
+        (True, {"title": "ai提示词（8）", "description": "负面提示词：未成年、服装穿模、过度磨皮、模糊、水印", "topics": ["AI"]}),
+        (True, {"title": "Ai生图 | 隔窗一瞥", "description": "只使用提示词进行生图】以本提示词为唯一生图输入。沿镜头视线由近到远依次是窗外枝叶、白色下窗框、站在室内的人物和灰绿色内壁。下窗框从前方遮住大腿上段。", "topics": ["AI"]}),
+        (True, {"title": "评论区自提圣诞女友！", "description": "long black hair, bangs, ponytail, pale skin, doll-like makeup, red bunny ears headband, red choker, red strapless mini dress", "topics": ["AI"]}),
+        (True, {"title": "ai提示词（12）", "description": "正向提示词（约500字）：2:3竖幅构图，超写实真人Cosplay摄影，复古高雅音乐厅写真。游戏开发部活动室的粉色沙发上，人物拥有粉色长发和蓝色眼睛。", "topics": ["AI"]}),
+        (True, {"title": "ai提示词（113）", "description": "AI痕迹, 表情僵硬, 塑料感, 五官畸变, 背景杂乱, 多余装饰, 强烈阴影", "topics": ["AI"]}),
+        (True, {"title": "豆包丨AI生图口令焚决——37", "description": "一位年轻女性坐在别墅高楼的地板上，后面有个大玻璃窗，人物距离镜头较远，竖幅全身构图，低盘发，白皙消瘦，穿红色缎面抹胸短裙", "topics": ["AI"]}),
+        (False, {"title": "【开源】锤子图标包及图标包制作工具", "description": "其团队自己绘制的图标是一刀切地让AI生成提示词，并强制其他创作者要求以该提示词生成图标，由于该提示词不符合规范", "topics": ["GitHub"]}),
+        (False, {"title": "想看看hy们的小艺都长什么样", "description": "我是按照这个提示词生成的哦，就直接发给小艺就可以啦。小艺，我想看看你的样子，请生成一张你自己的自拍照，没有明确的主体或构图，就像随手一拍的快照，照片略带运动模糊，构图混乱，整体呈现出一种刻意的平庸感", "topics": ["校园生活", "AI"]}),
+        (False, {"title": "外网爆火的AI提示词，给大肥鱼重新立规矩", "description": "让 AI 进化到「怪物级」的 7 条提示词。自我纠错模式：让 AI 自己给自己批改作业，每次回答完问题后，重新审视自己的答案，检查是否存在事实错误", "topics": ["AI"]}),
+        (False, {"title": "关于codex的ai视频提示词", "description": "设计适合输出muss的视频提示词，结果那提示词一言难尽（设计了3种风格，日常分享，细节特写，光影质感，结果生成首尾帧的图片相似度在90%左右）", "topics": ["AI"]}),
+        (False, {"title": "codex游戏提示词", "description": "然后让ai套到这列提示词上，查漏补缺。请制作一款完整可玩的游戏。类型为【游戏类型】，画风为【美术风格】。玩家操控【角色或操控对象】", "topics": ["独立游戏开发"]}),
+        (False, {"title": "英国gg卡退款成功", "description": "直接交给自己的 Dot / Grokbot / Muse 提示词：我的 giffgaff SIM 因长期在中国大陆使用被停号，账户内还有未使用的话费。请帮我登录官网提交退款工单", "topics": ["AI", "数码硬件"]}),
+        (False, {"title": "欢迎使用我的豆包生图插件", "description": "使用豆包账号免费额度生成，内置 AI 自动识别是否生图意图开关，AI 优化生图提示词开关，自己的豆包账号，内置浏览器 vnc 可视化调试面板，开箱即用，已上架插件市场", "topics": ["AI"]}),
+        (False, {"title": "好兄弟们都用的什么模型来生图的", "description": "这两天看ai生图提示词跑出来一堆好康的，我就自己也让豆包给我装了个comfyui，但不知道是模型还是底模装错了，用好兄弟的整合包跑出来的", "topics": ["AI"]}),
+        (False, {"title": "快过年了，让你的AI/ChatGPT给你写封信吧（附提示词）", "description": "提示词如下：2026年快要结束了，请给我写一封信吧。我们已经认识了很久，这一年里，你也见过许多不同状态下的我。我想知道，在今年即将结束的时候，你有什么想对我说的话。", "topics": ["AI"]}),
+    ]
+    _feed_relevance_bad = []
+    for _idx, (_want, _sample) in enumerate(_feed_relevance_cases):
+        _got = _xhh.is_ai_prompt_post(_sample)
+        if _got != _want:
+            _feed_relevance_bad.append((_idx, _want, _got, _sample["title"]))
+    check(
+        "xhh feed: 只保留生图提示词分享，过滤闲聊/视频/编程/导流/求词",
+        not _feed_relevance_bad,
+        str(_feed_relevance_bad),
+    )
     _huge_text = "a," * 100000 + "low quality, blurry, watermark"
     _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"
     _sorted_feed = sorted(
