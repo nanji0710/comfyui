@@ -59,35 +59,43 @@ class Settings(context: Context) {
             }
             val legacyAccounts = prefs.getString("known_accounts", null).orEmpty()
             if (legacyAccounts.isNotBlank()) {
-                val needsMigration = runCatching {
-                    val arr = JSONArray(legacyAccounts)
-                    (0 until arr.length()).any { i ->
+                val parsed = runCatching { JSONArray(legacyAccounts) }
+                if (parsed.isFailure) {
+                    // 损坏的旧数据结构不能原样留在磁盘上，避免明文令牌残留。
+                    edits.remove("known_accounts")
+                } else {
+                    val arr = parsed.getOrThrow()
+                    val needsMigration = (0 until arr.length()).any { i ->
                         val token = arr.optJSONObject(i)?.optString("t").orEmpty()
                         token.isNotBlank() && !LocalSecretBox.isEncrypted(token)
                     }
-                }.getOrDefault(false)
-                if (needsMigration) {
-                    val converted = runCatching {
-                        val arr = JSONArray(legacyAccounts)
-                        for (i in 0 until arr.length()) {
-                            val item = arr.optJSONObject(i) ?: continue
-                            val token = item.optString("t").orEmpty()
-                            if (token.isNotBlank() && !LocalSecretBox.isEncrypted(token)) {
-                                item.put("t", LocalSecretBox.encrypt(token))
+                    if (needsMigration) {
+                        val converted = runCatching {
+                            for (i in 0 until arr.length()) {
+                                val item = arr.optJSONObject(i) ?: continue
+                                val token = item.optString("t").orEmpty()
+                                if (token.isNotBlank() && !LocalSecretBox.isEncrypted(token)) {
+                                    item.put("t", LocalSecretBox.encrypt(token))
+                                }
                             }
+                            arr.toString()
+                        }.getOrNull()
+                        if (converted != null) {
+                            edits.putString("known_accounts", converted)
+                        } else {
+                            // 解析或加密失败时同样不保留旧明文账号令牌。
+                            edits.remove("known_accounts")
                         }
-                        arr.toString()
-                    }.getOrNull()
-                    if (converted != null) {
-                        edits.putString("known_accounts", converted)
-                    } else {
-                        // 解析或加密失败时同样不保留旧明文账号令牌。
-                        edits.remove("known_accounts")
                     }
                 }
             }
         }
         edits.apply()
+        // 新建 Settings 实例时清空进程级令牌缓存；旧实例下次读取会从 prefs 重载，避免并发实例看到旧会话。
+        synchronized(tokenLock) {
+            cachedToken = null
+            cachedTokenReady = false
+        }
     }
 
     /** 主地址（HTTPS）。改变主地址时清除旧服务器的所有凭据与自动发现的局域网地址。 */
@@ -158,20 +166,24 @@ class Settings(context: Context) {
     fun hasStoredSession(): Boolean =
         sessionToken.isNotBlank() && serverId.isNotBlank() && baseUrl.isNotBlank()
 
-    /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定） */
-    @Volatile
-    private var sessionTokenCache: String? = null
+    /** 登录后服务端下发的会话 Cookie（账户身份；所有权限都由它决定）。
+     *  缓存放在进程级：Activity 重建/多个 Settings 实例共享同一份 prefs，避免旧实例拿着旧令牌轮询。 */
+    private fun readSessionToken(): String = synchronized(tokenLock) {
+        if (!cachedTokenReady) {
+            cachedToken = LocalSecretBox.decrypt(prefs.getString("session_token", "").orEmpty())
+            cachedTokenReady = true
+        }
+        cachedToken.orEmpty()
+    }
 
     var sessionToken: String
-        get() {
-            sessionTokenCache?.let { return it }
-            val decoded = LocalSecretBox.decrypt(prefs.getString("session_token", "").orEmpty())
-            sessionTokenCache = decoded
-            return decoded
-        }
+        get() = readSessionToken()
         set(value) {
-            val previous = sessionToken
-            sessionTokenCache = value
+            val previous = readSessionToken()
+            synchronized(tokenLock) {
+                cachedToken = value
+                cachedTokenReady = true
+            }
             val edit = prefs.edit()
             if (value.isBlank()) {
                 edit.remove("session_token").remove("session_saved_at")
@@ -269,6 +281,61 @@ class Settings(context: Context) {
         }.getOrDefault(false)
     }
 
+    /** 该主机是否曾通过系统 CA 校验（用于禁止之后降级为自签证书）。 */
+    fun isSystemTrustedHost(host: String): Boolean = synchronized(pinLock) {
+        val key = host.trim().lowercase()
+        if (key.isBlank()) return@synchronized false
+        val raw = prefs.getString("system_trusted_hosts", "").orEmpty()
+        if (raw.isBlank()) return@synchronized false
+        runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).any { i -> arr.optString(i).trim().lowercase() == key }
+        }.getOrDefault(false)
+    }
+
+    fun markSystemTrustedHost(host: String) {
+        synchronized(pinLock) {
+            val key = host.trim().lowercase()
+            if (key.isBlank()) return
+            val raw = prefs.getString("system_trusted_hosts", "").orEmpty()
+            val arr = runCatching { JSONArray(raw) }.getOrElse { JSONArray() }
+            if ((0 until arr.length()).any { i -> arr.optString(i).trim().lowercase() == key }) return
+            arr.put(key)
+            prefs.edit().putString("system_trusted_hosts", arr.toString()).apply()
+        }
+    }
+
+    fun forgetCertPin(host: String) {
+        synchronized(pinLock) {
+            val key = host.trim().lowercase()
+            if (key.isBlank()) return
+            val raw = prefs.getString("cert_pins", "").orEmpty()
+            val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
+            if (!obj.has(key)) return
+            obj.remove(key)
+            prefs.edit().putString("cert_pins", obj.toString()).apply()
+        }
+    }
+
+    /** 受信任线路从 /api/health 取到的 LAN 证书 SPKI，绑定到当前 server_id。 */
+    fun serverLanSpkiFor(serverId: String): String {
+        val id = serverId.trim()
+        if (id.isBlank()) return ""
+        val raw = prefs.getString("server_lan_spki", "").orEmpty()
+        val parts = raw.split("|", limit = 2)
+        if (parts.size != 2 || parts[0].trim() != id) return ""
+        return parts[1].trim().lowercase()
+    }
+
+    fun rememberServerLanSpki(serverId: String, spki: String) {
+        val id = serverId.trim()
+        val fp = spki.trim().lowercase()
+        if (id.isBlank() || !Regex("^[0-9a-f]{64}$").matches(fp)) return
+        val value = "$id|$fp"
+        if (prefs.getString("server_lan_spki", "") == value) return
+        prefs.edit().putString("server_lan_spki", value).apply()
+    }
+
     fun rememberCertPin(host: String, pinValue: String, notAfter: Long = 0L) {
         synchronized(pinLock) {
             val key = host.trim().lowercase()
@@ -287,19 +354,18 @@ class Settings(context: Context) {
      * 必须重新登录并由新的 health 校验固定新证书；绝不让仍有效的旧会话直接连向新证书。
      */
     fun resetCertPins() {
-        synchronized(pinLock) {
-            prefs.edit().remove("cert_pins").apply()
-        }
+        clearCertPins()
         clearCredentials()
     }
 
     private fun clearCertPins() {
         synchronized(pinLock) {
-            prefs.edit().remove("cert_pins").apply()
+            prefs.edit().remove("cert_pins").remove("system_trusted_hosts").apply()
         }
     }
 
     /** 本机登录过的账号（用户名 + 会话令牌 + 角色），用来在设置页里快捷切换 */
+    @Synchronized
     fun knownAccounts(): List<Triple<String, String, String>> {
         val raw = prefs.getString("known_accounts", "").orEmpty()
         if (raw.isBlank()) return emptyList()
@@ -314,6 +380,7 @@ class Settings(context: Context) {
         }.getOrDefault(emptyList())
     }
 
+    @Synchronized
     fun rememberAccount(username: String, token: String, role: String) {
         if (username.isBlank() || token.isBlank()) return
         val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) } +
@@ -325,6 +392,7 @@ class Settings(context: Context) {
         prefs.edit().putString("known_accounts", arr.toString()).apply()
     }
 
+    @Synchronized
     fun forgetAccount(username: String) {
         val list = knownAccounts().filterNot { it.first.equals(username, ignoreCase = true) }
         val arr = JSONArray()
@@ -339,7 +407,10 @@ class Settings(context: Context) {
 
     /** 清除当前服务器的所有凭据（不下线服务端会话时用于服务器切换/本地退出）。 */
     fun clearCredentials() {
-        sessionTokenCache = null
+        synchronized(tokenLock) {
+            cachedToken = ""
+            cachedTokenReady = true
+        }
         prefs.edit()
             .remove("session_token")
             .remove("session_saved_at")
@@ -347,6 +418,7 @@ class Settings(context: Context) {
             .remove("access_token")
             .remove("saved_password")
             .remove("server_id")
+            .remove("server_lan_spki")
             .apply()
         Endpoints.resetVerification()
     }
@@ -399,6 +471,11 @@ class Settings(context: Context) {
     companion object {
         /** 进程级证书 pin 读写锁：OkHttp/Coil 与页面各自创建的 Settings 实例共用同一份 prefs。 */
         private val pinLock = Any()
+        private val tokenLock = Any()
+        @Volatile
+        private var cachedToken: String? = null
+        @Volatile
+        private var cachedTokenReady: Boolean = false
         const val DEFAULT_BASE = ""
         const val DEFAULT_FALLBACK = ""
     }

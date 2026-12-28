@@ -49,14 +49,14 @@ import folder_paths
 from server import PromptServer
 
 try:
-    from .xhh import XhhError, XhhService, install_owner_key, session_owner_key
+    from .xhh import XhhError, XhhService, install_owner_key, local_owner_key, session_owner_key
 except ImportError:  # 兼容直接作为普通模块加载
-    from xhh import XhhError, XhhService, install_owner_key, session_owner_key
+    from xhh import XhhError, XhhService, install_owner_key, local_owner_key, session_owner_key
 
 try:
-    from .tls_cert import generate_self_signed_certificate
+    from .tls_cert import certificate_spki_sha256, generate_self_signed_certificate
 except ImportError:  # 兼容直接作为普通模块加载
-    from tls_cert import generate_self_signed_certificate
+    from tls_cert import certificate_spki_sha256, generate_self_signed_certificate
 
 try:
     from .prompt_classifier import (
@@ -113,6 +113,45 @@ MAX_BATCH = 8
 MAX_UPLOAD = 32 * 1024 * 1024
 RUN_TIMEOUT = 1800
 POLL_INTERVAL = 1.0
+MAX_ACTIVE_RUNS_PER_OWNER = 2
+MAX_UPLOAD_CONCURRENCY = 2
+HEAVY_RATE_WINDOW = 600.0
+HEAVY_RATE_LIMITS = {
+    "generate": 30,
+    "upload": 40,
+    "tagger": 20,
+    "llm": 20,
+}
+_HEAVY_RATE_LOCK = threading.Lock()
+_HEAVY_RATE_EVENTS: dict[str, list[float]] = {}
+_HEAVY_RATE_MAX_BUCKETS = 4096
+_UPLOAD_INFLIGHT = 0
+
+
+class RunLimitError(Exception):
+    """同一账号同时排队/执行中的生成任务过多。"""
+
+
+def _heavy_rate_ok(bucket: str, owner: str, limit: int | None = None, window: float = HEAVY_RATE_WINDOW) -> bool:
+    """按账号限制高资源接口调用频率；容量满时按时间清旧桶。"""
+    cap = limit if limit is not None else HEAVY_RATE_LIMITS.get(bucket, 30)
+    key = f"{bucket}:{owner or 'local'}"
+    now = time.time()
+    with _HEAVY_RATE_LOCK:
+        if len(_HEAVY_RATE_EVENTS) >= _HEAVY_RATE_MAX_BUCKETS:
+            for item in list(_HEAVY_RATE_EVENTS):
+                fresh = [stamp for stamp in _HEAVY_RATE_EVENTS.get(item, []) if now - stamp < window]
+                if fresh:
+                    _HEAVY_RATE_EVENTS[item] = fresh
+                else:
+                    _HEAVY_RATE_EVENTS.pop(item, None)
+        hits = [stamp for stamp in _HEAVY_RATE_EVENTS.get(key, []) if now - stamp < window]
+        if len(hits) >= cap:
+            _HEAVY_RATE_EVENTS[key] = hits
+            return False
+        hits.append(now)
+        _HEAVY_RATE_EVENTS[key] = hits
+        return True
 
 _TASKS: set[asyncio.Task] = set()
 # 当前进程里真正有 _run_batch 协程在跑的 run id；用于区分“活任务”和重启后残留记录。
@@ -171,7 +210,7 @@ def _query(sql: str, params: tuple = ()) -> list[sqlite3.Row]:
 
 SESSION_COOKIE = "wb_session"
 SESSION_DAYS = 30
-PBKDF2_ROUNDS = 120_000
+PBKDF2_ROUNDS = 600_000
 
 
 def _hash_password(password: str) -> str:
@@ -229,6 +268,8 @@ _XHH_INSTALL_ID_RE = re.compile(r"^[0-9a-fA-F]{16,64}$")
 _XHH_INSTALL_KEY_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
 XHH_MAX_INSTALLS_PER_ACCOUNT = 8
 XHH_INSTALL_TOUCH_SECONDS = 300.0
+# 满额时只能淘汰长期不用的安装身份，避免一次会话批量注册新 install_id 挤掉活跃设备的小黑盒登录态。
+XHH_INSTALL_STALE_SECONDS = 7 * 86400.0
 
 
 def _xhh_install_secret_hash(secret: str) -> str:
@@ -272,10 +313,13 @@ def _xhh_install_owner(account_id: str, request: web.Request) -> str | None:
                     overflow = count - XHH_MAX_INSTALLS_PER_ACCOUNT + 1
                     if overflow > 0:
                         old_rows = conn.execute(
-                            "SELECT install_id FROM xhh_installations WHERE account_id=?"
+                            "SELECT install_id, last_seen FROM xhh_installations WHERE account_id=?"
                             " ORDER BY last_seen ASC LIMIT ?",
                             (account_id, overflow),
                         ).fetchall()
+                        if any(now - float(r["last_seen"] or 0.0) < XHH_INSTALL_STALE_SECONDS for r in old_rows):
+                            conn.rollback()
+                            return None
                         evicted = [str(r["install_id"]) for r in old_rows]
                         for old_id in evicted:
                             conn.execute(
@@ -563,6 +607,10 @@ def _rotate_legacy_admin_password(conn: sqlite3.Connection) -> None:
                 _DATA_DIR, "xhh-profiles", XhhService.profile_id(f"acct:{row['id']}")
             )
             shutil.rmtree(profile, ignore_errors=True)
+            local_profile = os.path.join(
+                _DATA_DIR, "xhh-profiles", XhhService.profile_id(local_owner_key(row["id"]))
+            )
+            shutil.rmtree(local_profile, ignore_errors=True)
         except Exception:  # noqa: BLE001
             pass
     _write_initial_password(initial)
@@ -831,9 +879,9 @@ def _prune_stale_xhh_profiles() -> None:
                 " FROM xhh_installations i JOIN accounts a ON a.id=i.account_id"
                 " WHERE a.disabled=0"
             ).fetchall()
-        # 保留：本机管理员 local、当前会话回退档案、安装身份档案；
-        # 旧版账号共享 acct:<id> 档案不再保留，启动清理时删除。
-        allowed = {XhhService.profile_id("local")}
+        # 保留：启用账号的本机管理员档案（按账号隔离）、当前会话回退档案、安装身份档案；
+        # 旧版共享的 local 与账号共享 acct:<id> 档案不再保留，启动清理时删除。
+        allowed = {XhhService.profile_id(local_owner_key(account_id)) for account_id in accounts}
         allowed.update(XhhService.profile_id(session_owner_key(row["account_id"], row["token"])) for row in sessions)
         allowed.update(XhhService.profile_id(install_owner_key(row["account_id"], row["install_id"])) for row in installs)
         for name in os.listdir(root):
@@ -1205,14 +1253,38 @@ def _create_run(
         {"index": i, "status": "queued", "prompt_id": None, "images": [], "error": None}
         for i in range(batch)
     ]
+    owner_value = owner or ""
     with closing(_connect()) as conn:
-        conn.execute(
-            "INSERT INTO runs(id, template_id, template_name, params_json, status, items_json, created_at,"
-            " owner, addr) VALUES(?,?,?,?,?,?,?,?,?)",
-            (rid, template_id, template_name, json.dumps(params, ensure_ascii=False), "queued",
-             json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None),
-        )
-        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            if owner_value:
+                active = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS n FROM runs WHERE owner=? AND status IN ('queued','running')",
+                        (owner_value,),
+                    ).fetchone()["n"]
+                )
+            else:
+                active = int(
+                    conn.execute(
+                        "SELECT COUNT(*) AS n FROM runs WHERE owner IS NULL AND status IN ('queued','running')"
+                    ).fetchone()["n"]
+                )
+            if active >= MAX_ACTIVE_RUNS_PER_OWNER:
+                conn.rollback()
+                raise RunLimitError("同时排队或进行中的生成任务过多，请等待现有任务完成后再试")
+            conn.execute(
+                "INSERT INTO runs(id, template_id, template_name, params_json, status, items_json, created_at,"
+                " owner, addr) VALUES(?,?,?,?,?,?,?,?,?)",
+                (rid, template_id, template_name, json.dumps(params, ensure_ascii=False), "queued",
+                 json.dumps(items, ensure_ascii=False), time.time(), owner or None, addr or None),
+            )
+            conn.commit()
+        except RunLimitError:
+            raise
+        except Exception:
+            conn.rollback()
+            raise
     return rid
 
 
@@ -2727,6 +2799,7 @@ def _pack_public(row: Any, viewer_owner: str | None = None) -> dict:
         "template": row["template"],
         "owner": _public_prompt_owner(row["owner"]),
         "shared": bool(row["shared"]),
+        "disabled": bool(row["disabled"]),
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
         "slots": [
@@ -2740,7 +2813,9 @@ def _pack_public(row: Any, viewer_owner: str | None = None) -> dict:
 
 
 def _pack_visible(row: sqlite3.Row | None, viewer_owner: str | None) -> bool:
-    if row is None or bool(row["disabled"]):
+    if row is None:
+        return False
+    if bool(row["disabled"]) and viewer_owner is not None:
         return False
     if viewer_owner is None:
         return True
@@ -2753,15 +2828,19 @@ def _get_prompt_pack(pid: str) -> sqlite3.Row | None:
 
 
 def _list_prompt_packs(viewer_owner: str | None = None, template: str | None = None) -> list[sqlite3.Row]:
-    where = ["disabled=0"]
+    where: list[str] = []
     params: list[Any] = []
     if viewer_owner is not None:
+        where.append("disabled=0")
         where.append("(shared=1 OR owner=?)")
         params.append(viewer_owner)
     if template:
         where.append("(template=? OR template IS NULL OR template='')")
         params.append(template)
-    sql = "SELECT * FROM prompt_packs WHERE " + " AND ".join(where) + " ORDER BY updated_at DESC, created_at DESC"
+    sql = "SELECT * FROM prompt_packs"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY updated_at DESC, created_at DESC"
     with closing(_connect()) as conn:
         return conn.execute(sql, tuple(params)).fetchall()
 
@@ -4692,6 +4771,7 @@ async def api_prompt_pack_update(request: web.Request) -> web.Response:
     description = row["description"] or ""
     template = row["template"]
     shared = bool(row["shared"])
+    disabled = bool(row["disabled"])
     if "name" in data:
         name = str(data.get("name") or "").strip()[:60]
     if "description" in data:
@@ -4702,6 +4782,10 @@ async def api_prompt_pack_update(request: web.Request) -> web.Response:
         if not access["admin"]:
             return _json_error("只有管理员能共享搭配包", 403)
         shared = _as_flag(data.get("shared"))
+    if "disabled" in data:
+        if not access["admin"]:
+            return _json_error("只有管理员能禁用搭配包", 403)
+        disabled = _as_flag(data.get("disabled"))
     if "positive_text" in data or "text" in data:
         slots, supplements = _pack_from_text(str(data.get("positive_text") or data.get("text") or ""))
     else:
@@ -4717,9 +4801,9 @@ async def api_prompt_pack_update(request: web.Request) -> web.Response:
         return _json_error("搭配包至少需要一条正向提示词片段")
     with closing(_connect()) as conn:
         conn.execute(
-            "UPDATE prompt_packs SET name=?, description=?, template=?, shared=?, slots_json=?, updated_at=? WHERE id=?",
+            "UPDATE prompt_packs SET name=?, description=?, template=?, shared=?, disabled=?, slots_json=?, updated_at=? WHERE id=?",
             (
-                name, description, template, 1 if shared else 0,
+                name, description, template, 1 if shared else 0, 1 if disabled else 0,
                 _pack_store_json(slots, supplements), time.time(), pack_id,
             ),
         )
@@ -4888,7 +4972,7 @@ def _xhh_owner(request: web.Request) -> str | None:
     if account is not None:
         # 本机直连管理员继续使用旧的 local 档案，避免升级后丢失已登录的小黑盒状态
         if account["role"] == "admin" and _is_local_direct(request):
-            return "local"
+            return local_owner_key(account["id"])
         install_owner = _xhh_install_owner(account["id"], request)
         if install_owner is not None:
             return install_owner
@@ -5053,7 +5137,10 @@ async def api_login(request: web.Request) -> web.Response:
         return _too_many_attempts(False)
     try:
         await _auth_pace_account(username)
-        row = _login_account(username, password) if username else None
+        row = (
+            await asyncio.get_running_loop().run_in_executor(None, _login_account, username, password)
+            if username else None
+        )
         if row is None:
             _auth_finish(ticket, False)
             return _json_error("用户名或密码不对", 401)
@@ -5291,6 +5378,7 @@ async def api_account_update(request: web.Request) -> web.Response:
     if password_changed or disabled_changed or role_changed:
         _cancel_runs_for_owner(f"acct:{account_id}")
         _forget_xhh_owner(f"acct:{account_id}")
+        _forget_xhh_owner(local_owner_key(account_id))
         for install_id in old_installs:
             _forget_xhh_owner(install_owner_key(account_id, install_id))
         for aid, token in old_sessions:
@@ -5331,6 +5419,7 @@ async def api_account_delete(request: web.Request) -> web.Response:
         conn.commit()
     _cancel_runs_for_owner(f"acct:{account_id}")
     _forget_xhh_owner(f"acct:{account_id}")
+    _forget_xhh_owner(local_owner_key(account_id))
     for install_id in old_installs:
         _forget_xhh_owner(install_owner_key(account_id, install_id))
     for aid, token in old_sessions:
@@ -6138,14 +6227,20 @@ async def api_generate(request: web.Request) -> web.Response:
             if str(item or "").strip()
         }
 
+    owner = _request_owner(request)
+    if not _heavy_rate_ok("generate", owner):
+        return _json_error("提交生成过于频繁，请稍后再试", 429)
+
     # 扩写模型可能还占着显存：提交生成前先释放，避免和 ComfyUI 争 8G 显存
     await _ollama_unload()
 
-    owner = _request_owner(request)
-    run_id = _create_run(
-        row["id"], row["name"], values, batch, owner,
-        addr=_request_addr(request),
-    )
+    try:
+        run_id = _create_run(
+            row["id"], row["name"], values, batch, owner,
+            addr=_request_addr(request),
+        )
+    except RunLimitError as exc:
+        return _json_error(str(exc), 429)
     _ACTIVE_RUNS.add(run_id)
     try:
         task = asyncio.create_task(
@@ -6882,7 +6977,8 @@ async def api_config_update(request: web.Request) -> web.Response:
     if blocked is not None:
         return blocked
     value = bool(data["auto_sync"])
-    _save_config_key("auto_sync", value)
+    if not _save_config_key("auto_sync", value):
+        return _json_error("配置文件损坏或无法写入，未修改配置", 500)
     LOGGER.info("workbench: auto_sync -> %s", value)
     return web.json_response({"ok": True, "config": {"auto_sync": _auto_sync_enabled()}})
 
@@ -7227,14 +7323,25 @@ async def api_runs(request: web.Request) -> web.Response:
     })
 
 
+_WINDOWS_RESERVED_NAMES = {
+    "CON", "PRN", "AUX", "NUL",
+    *(f"COM{i}" for i in range(1, 10)),
+    *(f"LPT{i}" for i in range(1, 10)),
+}
+
+
 def _safe_path_component(raw: Any) -> str | None:
-    """单个路径分量：拒绝分隔符、盘符/ADS、NUL、以及 Windows 会 trim 的尾部空格/点。"""
-    if not isinstance(raw, str) or not raw or "\x00" in raw:
+    """单个路径分量：拒绝分隔符、盘符/ADS、NUL/控制字符、Windows 保留名与尾部空格/点。"""
+    if not isinstance(raw, str) or not raw:
+        return None
+    if any(ord(ch) < 32 for ch in raw):
         return None
     if "/" in raw or "\\" in raw or ":" in raw:
         return None
     trimmed = raw.rstrip(" .")
     if trimmed in ("", ".", "..") or trimmed != raw:
+        return None
+    if trimmed.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
         return None
     return raw
 
@@ -7692,9 +7799,7 @@ async def api_download(request: web.Request) -> web.Response:
     timeout = aiohttp.ClientTimeout(total=300, connect=10)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(f"{_base_url()}/view", params=query) as response:
-            payload = await response.read()
-            return web.Response(
-                body=payload,
+            stream = web.StreamResponse(
                 status=response.status,
                 headers={
                     **_PRIVATE_NO_CACHE,
@@ -7702,6 +7807,16 @@ async def api_download(request: web.Request) -> web.Response:
                     "Content-Type": response.headers.get("Content-Type", "application/octet-stream"),
                 },
             )
+            if response.content_length:
+                stream.content_length = response.content_length
+            await stream.prepare(request)
+            try:
+                async for chunk in response.content.iter_chunked(65536):
+                    await stream.write(chunk)
+                await stream.write_eof()
+            except ConnectionError:
+                LOGGER.debug("workbench: client left while downloading %s", query.get("filename"))
+            return stream
 
 
 @routes.post("/workbench/api/runs/{rid}/cancel")
@@ -7801,6 +7916,22 @@ async def api_upload(request: web.Request) -> web.Response:
     上传后也没有归属记录，导致任何设备都能按文件名读到别人的参考图。这里改成自己重建
     multipart：丢掉客户端的 overwrite/subfolder/type，文件名由服务端生成。
     """
+    owner = _request_owner(request)
+    if not _heavy_rate_ok("upload", owner):
+        return _json_error("上传过于频繁，请稍后再试", 429)
+    global _UPLOAD_INFLIGHT
+    with _HEAVY_RATE_LOCK:
+        if _UPLOAD_INFLIGHT >= MAX_UPLOAD_CONCURRENCY:
+            return _json_error("当前上传人数较多，请稍后重试", 429)
+        _UPLOAD_INFLIGHT += 1
+    try:
+        return await _api_upload_impl(request, owner)
+    finally:
+        with _HEAVY_RATE_LOCK:
+            _UPLOAD_INFLIGHT = max(0, _UPLOAD_INFLIGHT - 1)
+
+
+async def _api_upload_impl(request: web.Request, owner: str) -> web.Response:
     if request.content_length and request.content_length > _MAX_UPLOAD:
         return _json_error("文件太大（上限 32 MB）", 413)
     try:
@@ -7835,7 +7966,6 @@ async def api_upload(request: web.Request) -> web.Response:
     if ext not in _IMAGE_EXTENSIONS:
         return _json_error("只支持 png / jpg / webp / gif / bmp", 400)
 
-    owner = _request_owner(request)
     owner_tag = re.sub(r"[^A-Za-z0-9_]", "_", owner or "local")[:8] or "local"
     safe_name = f"{owner_tag}_{uuid.uuid4().hex[:10]}{ext}"
     form = aiohttp.FormData()
@@ -7874,6 +8004,9 @@ async def api_tagger(request: web.Request) -> web.Response:
         return _json_error("请求体不是合法 JSON")
     if not isinstance(data, dict):
         return _json_error("请求体格式不对")
+    owner_key = _request_owner(request)
+    if not _heavy_rate_ok("tagger", owner_key):
+        return _json_error("图片反推过于频繁，请稍后再试", 429)
     filename = _safe_path_component(data.get("filename"))
     if not filename:
         return _json_error("缺少图片文件名")
@@ -8212,6 +8345,25 @@ async def _deferred_ollama_unload() -> None:
         await _post_ollama_unload()
 
 
+class LocalModelBusy(Exception):
+    """本地 Ollama 队列已满或等待超时。"""
+
+
+class _TimedExpandLock:
+    def __init__(self, timeout: float = 15.0):
+        self.timeout = timeout
+
+    async def __aenter__(self):
+        try:
+            await asyncio.wait_for(_EXPAND_LOCK.acquire(), timeout=self.timeout)
+        except asyncio.TimeoutError as exc:
+            raise LocalModelBusy() from exc
+
+    async def __aexit__(self, exc_type, exc, tb):
+        _EXPAND_LOCK.release()
+        return False
+
+
 async def _ollama_unload(wait_seconds: float = 8.0) -> None:
     """生成前释放 Ollama 占用的显存：模型已加载时发送 keep_alive=0。
 
@@ -8249,27 +8401,32 @@ async def api_expand(request: web.Request) -> web.Response:
         return _json_error("缺少图片反推标签")
     if len(tags) > 4000:
         return _json_error("标签太长，最多 4000 字符")
+    owner_key = _request_owner(request)
+    if not _heavy_rate_ok("llm", owner_key):
+        return _json_error("本地模型调用过于频繁，请稍后再试", 429)
     if not await _ensure_ollama():
         return _json_error(
             "本地扩写服务 Ollama 未启动：请运行 D 盘 ollama 目录的 start-ollama.bat（ComfyUI 同级的 ollama 目录）",
             502,
         )
-    async with _EXPAND_LOCK:
-        try:
+    try:
+        async with _TimedExpandLock():
             result = await _ollama_expand(tags)
-        except ValueError:
-            return _json_error("无法扩写", 422)
-        except asyncio.TimeoutError:
-            return _json_error("扩写超时，请稍后重试", 504)
-        except aiohttp.ClientError:
-            LOGGER.exception("workbench: ollama expand request failed")
-            return _json_error("连接本地扩写服务失败", 502)
-        except RuntimeError as exc:
-            detail = str(exc)
-            if "not found" in detail.lower() or "model" in detail.lower() and "pull" in detail.lower():
-                return _json_error(f"本地扩写模型未安装：{_ollama_model()}", 502)
-            LOGGER.warning("workbench: ollama expand failed: %s", detail)
-            return _json_error("本地扩写失败，请确认 Ollama 已启动并已导入模型", 502)
+    except LocalModelBusy:
+        return _json_error("本地模型繁忙，请稍后重试", 503)
+    except ValueError:
+        return _json_error("无法扩写", 422)
+    except asyncio.TimeoutError:
+        return _json_error("扩写超时，请稍后重试", 504)
+    except aiohttp.ClientError:
+        LOGGER.exception("workbench: ollama expand request failed")
+        return _json_error("连接本地扩写服务失败", 502)
+    except RuntimeError as exc:
+        detail = str(exc)
+        if "not found" in detail.lower() or "model" in detail.lower() and "pull" in detail.lower():
+            return _json_error(f"本地扩写模型未安装：{_ollama_model()}", 502)
+        LOGGER.warning("workbench: ollama expand failed: %s", detail)
+        return _json_error("本地扩写失败，请确认 Ollama 已启动并已导入模型", 502)
     prompt = str(result.get("prompt") or "").strip()[:4000]
     categories = result.get("categories") or []
     if not prompt or not categories:
@@ -8343,22 +8500,27 @@ async def api_title(request: web.Request) -> web.Response:
         return _json_error("缺少提示词内容")
     if len(text) > 8000:
         text = text[:8000]
+    owner_key = _request_owner(request)
+    if not _heavy_rate_ok("llm", owner_key):
+        return _json_error("本地模型调用过于频繁，请稍后再试", 429)
     if not await _ensure_ollama():
         return _json_error("本地 Ollama 未启动，无法生成标题", 502)
-    async with _EXPAND_LOCK:
-        try:
+    try:
+        async with _TimedExpandLock():
             title = await _ollama_title(text, str(data.get("kind") or "positive"))
-        except asyncio.TimeoutError:
-            return _json_error("标题生成超时，请稍后重试", 504)
-        except aiohttp.ClientError:
-            LOGGER.exception("workbench: ollama title request failed")
-            return _json_error("连接本地 Ollama 失败", 502)
-        except RuntimeError as exc:
-            detail = str(exc)
-            if "not found" in detail.lower() or ("model" in detail.lower() and "pull" in detail.lower()):
-                return _json_error(f"本地模型未安装：{_ollama_model()}", 502)
-            LOGGER.warning("workbench: ollama title failed: %s", detail)
-            return _json_error("本地标题生成失败", 502)
+    except LocalModelBusy:
+        return _json_error("本地模型繁忙，请稍后重试", 503)
+    except asyncio.TimeoutError:
+        return _json_error("标题生成超时，请稍后重试", 504)
+    except aiohttp.ClientError:
+        LOGGER.exception("workbench: ollama title request failed")
+        return _json_error("连接本地 Ollama 失败", 502)
+    except RuntimeError as exc:
+        detail = str(exc)
+        if "not found" in detail.lower() or ("model" in detail.lower() and "pull" in detail.lower()):
+            return _json_error(f"本地模型未安装：{_ollama_model()}", 502)
+        LOGGER.warning("workbench: ollama title failed: %s", detail)
+        return _json_error("本地标题生成失败", 502)
     return web.json_response({
         "ok": True,
         "title": title,
@@ -8566,7 +8728,14 @@ async def _warm_thumbnails(items: list[dict]) -> None:
 
 @routes.get("/workbench/api/health")
 async def api_health(request: web.Request) -> web.Response:
-    return web.json_response({"ok": True, "version": 1, "server_id": _server_id()})
+    return web.json_response({
+        "ok": True,
+        "version": 1,
+        "server_id": _server_id(),
+        # 局域网/Tailscale HTTPS 监听证书的公钥指纹：客户端只有在已受信任的
+        # 线路上取到该值后，才用它绑定同一 server_id 的其它私网线路。
+        "tls_spki": _lan_cert_spki(),
+    })
 
 
 def _lan_ip() -> str:
@@ -8604,13 +8773,17 @@ def _detect_tailscale_ip() -> str:
     return ""
 
 
-_TAILSCALE_CACHE: dict[str, str] = {}
+_TAILSCALE_CACHE: dict[str, Any] = {"at": 0.0, "ip": ""}
+_TAILSCALE_CACHE_TTL = 30.0
 
 
-def _tailscale_ip() -> str:
-    if "ip" not in _TAILSCALE_CACHE:
-        _TAILSCALE_CACHE["ip"] = _detect_tailscale_ip()
-    return _TAILSCALE_CACHE["ip"]
+def _tailscale_ip(force: bool = False) -> str:
+    now = time.time()
+    if not force and now - float(_TAILSCALE_CACHE.get("at") or 0.0) < _TAILSCALE_CACHE_TTL:
+        return str(_TAILSCALE_CACHE.get("ip") or "")
+    ip = _detect_tailscale_ip()
+    _TAILSCALE_CACHE.update(at=now, ip=ip)
+    return ip
 
 
 @routes.get("/workbench/api/info")
@@ -8640,14 +8813,25 @@ async def api_info(request: web.Request) -> web.Response:
 LAN_PORT = int(os.environ.get("COMFYUI_WORKBENCH_LAN_PORT", "8189"))
 
 
-def _workbench_config() -> dict:
+def _workbench_config_checked() -> tuple[dict, bool]:
+    """返回 (配置字典, 文件是否有效)；文件不存在视为有效空配置，损坏返回 False。"""
     config_path = os.path.join(_DATA_DIR, "config.json")
+    if not os.path.exists(config_path):
+        return {}, True
     try:
         with open(config_path, encoding="utf-8-sig") as handle:
             data = json.load(handle)
-            return data if isinstance(data, dict) else {}
+        if not isinstance(data, dict):
+            raise ValueError("config root is not an object")
+        return data, True
     except (OSError, ValueError):
-        return {}
+        LOGGER.error("workbench: config.json 无法读取或格式损坏，保留原文件不覆盖")
+        return {}, False
+
+
+def _workbench_config() -> dict:
+    data, ok = _workbench_config_checked()
+    return data if ok else {}
 
 
 def _lan_enabled() -> bool:
@@ -8664,13 +8848,8 @@ def _lan_enabled() -> bool:
         except OSError:
             LOGGER.warning("workbench: 创建默认 config.json 失败", exc_info=True)
         return True
-    try:
-        with open(path, encoding="utf-8-sig") as handle:
-            data = json.load(handle)
-        if not isinstance(data, dict):
-            raise ValueError("config root is not an object")
-    except (OSError, ValueError):
-        LOGGER.error("workbench: config.json 无法读取或格式损坏，已关闭 LAN 入口且不覆盖原文件")
+    data, valid = _workbench_config_checked()
+    if not valid:
         return False
     changed = False
     if "lan" not in data:
@@ -8770,7 +8949,10 @@ async def _handle_login_form(request: web.Request) -> web.Response:
         return _too_many_attempts(True)
     try:
         await _auth_pace_account(username)
-        row = _login_account(username, password) if username else None
+        row = (
+            await asyncio.get_running_loop().run_in_executor(None, _login_account, username, password)
+            if username else None
+        )
         if row is None:
             _auth_finish(ticket, False)
             return web.Response(
@@ -9217,7 +9399,16 @@ async def _workbench_middleware(request: web.Request, handler):
     if blocked is not None:
         _apply_security_headers(blocked)
         return blocked
-    response = await handler(request)
+    try:
+        response = await handler(request)
+    except UnicodeDecodeError:
+        response = _json_error("请求体不是合法 JSON")
+    if (
+        request.path.startswith("/workbench/api/")
+        and isinstance(response, web.StreamResponse)
+        and "Cache-Control" not in response.headers
+    ):
+        response.headers["Cache-Control"] = "private, no-store, no-cache, must-revalidate"
     _apply_security_headers(response)
     # 滑动续期时同步刷新浏览器 Cookie 的 Max-Age；登录/登出自己会设置或清除 Cookie，不能覆盖。
     if (
@@ -9551,20 +9742,28 @@ def _remote_snapshot() -> dict:
         return dict(_REMOTE_STATE)
 
 
-def _save_config_key(key: str, value: Any) -> None:
+def _save_config_key(key: str, value: Any) -> bool:
     path = os.path.join(_DATA_DIR, "config.json")
-    data = _workbench_config()
+    data, valid = _workbench_config_checked()
+    if not valid:
+        LOGGER.warning("workbench: config.json 已损坏，拒绝写入 %s 以免覆盖原配置", key)
+        return False
     data[key] = value
     try:
         _atomic_write_json(path, data)
+        return True
     except OSError:
         LOGGER.warning("workbench: 保存 config 失败", exc_info=True)
+        return False
 
 
-def _set_remote_provider(provider: str) -> None:
+def _set_remote_provider(provider: str) -> bool:
     """把线路选择写进 config.json（保留其它字段，无 BOM）。"""
     path = os.path.join(_DATA_DIR, "config.json")
-    data = _workbench_config()
+    data, valid = _workbench_config_checked()
+    if not valid:
+        LOGGER.warning("workbench: config.json 已损坏，拒绝写入 remote.provider")
+        return False
     remote = data.get("remote")
     if not isinstance(remote, dict):
         remote = {}
@@ -9572,8 +9771,10 @@ def _set_remote_provider(provider: str) -> None:
     data["remote"] = remote
     try:
         _atomic_write_json(path, data)
+        return True
     except OSError:
         LOGGER.warning("workbench: 保存 remote.provider 失败", exc_info=True)
+        return False
 
 
 def _tailscale_exe() -> str:
@@ -10008,6 +10209,30 @@ def _lan_tls_paths() -> tuple[str, str]:
     return cert, key
 
 
+_LAN_SPKI_CACHE: dict[str, Any] = {"path": "", "mtime_ns": 0, "spki": ""}
+
+
+def _lan_cert_spki() -> str:
+    """当前局域网/Tailscale 监听证书的 SPKI SHA-256；证书不存在/不可解析返回空串。"""
+    cert_path, _key_path = _lan_tls_paths()
+    try:
+        stat = os.stat(cert_path)
+    except OSError:
+        return ""
+    if (
+        _LAN_SPKI_CACHE.get("path") == cert_path
+        and _LAN_SPKI_CACHE.get("mtime_ns") == stat.st_mtime_ns
+    ):
+        return str(_LAN_SPKI_CACHE.get("spki") or "")
+    try:
+        spki = certificate_spki_sha256(cert_path)
+    except Exception:  # noqa: BLE001 - 健康检查不能因为证书解析失败整体 500
+        LOGGER.debug("workbench: read LAN cert SPKI failed", exc_info=True)
+        spki = ""
+    _LAN_SPKI_CACHE.update(path=cert_path, mtime_ns=stat.st_mtime_ns, spki=spki)
+    return spki
+
+
 def _lan_tls_names() -> tuple[list[str], list[str]]:
     dns: list[str] = ["localhost"]
     ips: list[str] = ["127.0.0.1", "::1"]
@@ -10110,15 +10335,43 @@ def _start_lan_server() -> None:
     def runner() -> None:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        app = web.Application(client_max_size=MAX_UPLOAD)
-        app.router.add_route("*", "/{tail:.*}", _lan_proxy)
-        app_runner = web.AppRunner(app)
-        try:
-            loop.run_until_complete(app_runner.setup())
-            site = web.TCPSite(app_runner, "0.0.0.0", LAN_PORT, ssl_context=ssl_context)
-            loop.run_until_complete(site.start())
+
+        async def make_site(ctx: ssl.SSLContext):
+            app = web.Application(client_max_size=MAX_UPLOAD)
+            app.router.add_route("*", "/{tail:.*}", _lan_proxy)
+            app_runner = web.AppRunner(app)
+            await app_runner.setup()
+            site = web.TCPSite(app_runner, "0.0.0.0", LAN_PORT, ssl_context=ctx)
+            await site.start()
+            return app_runner, site
+
+        async def serve() -> None:
+            nonlocal ssl_context
+            app_runner, site = await make_site(ssl_context)
             LOGGER.info("workbench: LAN entry https://0.0.0.0:%s/workbench", LAN_PORT)
-            loop.run_forever()
+            while True:
+                await asyncio.sleep(60)
+                cert_path, key_path = _lan_tls_paths()
+                if not _lan_certificate_needs_rotation(cert_path, key_path):
+                    continue
+                new_ctx = _lan_ssl_context()
+                if new_ctx is None:
+                    continue
+                LOGGER.info("workbench: LAN TLS 证书 SAN/有效期已变化，重启 LAN 监听加载新证书")
+                try:
+                    await site.stop()
+                    await app_runner.cleanup()
+                except Exception:  # noqa: BLE001
+                    LOGGER.debug("workbench: stop old LAN listener failed", exc_info=True)
+                ssl_context = new_ctx
+                try:
+                    app_runner, site = await make_site(ssl_context)
+                except Exception:  # noqa: BLE001
+                    LOGGER.exception("workbench: reload LAN listener failed; retry in next check")
+                    await asyncio.sleep(15)
+
+        try:
+            loop.run_until_complete(serve())
         except OSError as exc:
             LOGGER.warning("workbench: LAN entry unavailable on port %s (%s)", LAN_PORT, exc)
         except Exception:  # noqa: BLE001

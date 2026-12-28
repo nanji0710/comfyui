@@ -146,40 +146,40 @@ object TlsTrust {
         val spkiFp = spkiFingerprint(leaf)
         val host = normalizeHost(hostRaw)
         if (host.isBlank()) {
-            // 拿不到 host 的调用路径（平台二参回调）：系统信任可用于公网证书；
-            // 自签证书只接受已经固定且未过期的公钥/证书指纹，并先校验证书有效期。
+            // 拿不到目标主机的回调路径：只接受系统 CA 信任；自签证书必须由 3 参回调或 socket 提供 host。
             leaf.checkValidity()
             if (systemTrusted(delegate, chain, authType)) return
-            if (!settings.certPinMatchesAny(listOf(spkiPinValue(spkiFp), fp))) {
-                throw CertificateException("服务器证书不受系统信任或未固定")
-            }
-            return
+            throw CertificateException("无法确认目标主机，拒绝自签证书")
         }
 
+        val isPrivate = UrlPolicy.isPrivateHost(host)
         val record = settings.certPinRecord(host)
         val activePin = pinActive(record)
+
         if (systemTrusted(delegate, chain, authType)) {
             leaf.checkValidity()
-            if (UrlPolicy.isPrivateHost(host)) {
-                // 私网主机第一次就走系统 CA 时也要落 pin；已有未过期 pin 则必须继续一致，
-                // 否则先前固定过系统证书的 host 之后可被自签证书替换接管。
-                if (activePin) {
-                    if (!acceptPin(settings, host, record!!, leaf, fp, spkiFp)) {
-                        throw CertificateException("服务器证书指纹已变化，已拒绝连接")
-                    }
-                } else {
-                    settings.rememberCertPin(host, spkiPinValue(spkiFp), expiryOf(leaf))
+            if (isPrivate) {
+                // 必须先完成主机名校验，再写入任何 pin/信任标记；否则拒绝握手前就会把错误证书固定下来。
+                if (!certMatchesHost(leaf, host)) {
+                    throw CertificateException("服务器证书与主机名不匹配")
                 }
+                // 系统 CA 信任的私网证书（如 Tailscale Funnel/ACME）不固定叶子 SPKI，避免正常换钥后断连；
+                // 只记录“曾由系统 CA 验证”的标记，阻止后续被自签证书降级接管。
+                settings.markSystemTrustedHost(host)
+                if (record != null) settings.forgetCertPin(host)
             }
             return
         }
 
-        if (!UrlPolicy.isPrivateHost(host)) {
+        if (!isPrivate) {
             throw CertificateException("服务器证书不受系统信任")
         }
         leaf.checkValidity()
         if (!certMatchesHost(leaf, host)) {
             throw CertificateException("服务器证书与主机名不匹配")
+        }
+        if (settings.isSystemTrustedHost(host)) {
+            throw CertificateException("该主机曾通过系统 CA 验证，拒绝改用自签证书")
         }
         if (record != null) {
             if (!activePin) {
@@ -191,7 +191,22 @@ object TlsTrust {
             }
             return
         }
-        // 仅首次连接（该 host 从未固定过证书）允许 TOFU。
+
+        // 仅首次连接（该 host 从未固定过证书）才可能固定新证书：
+        // - 还没有 server_id 时，只允许对用户填写的主地址做首次 TOFU 固定；
+        // - 已有 server_id 时，新私网主机的证书 SPKI 必须等于受信任线路上 /api/health 声明的 LAN 证书 SPKI。
+        val pinnedServerId = settings.serverId.trim()
+        if (pinnedServerId.isBlank()) {
+            val primaryHost = normalizeHost(UrlPolicy.hostOf(settings.baseUrl))
+            if (primaryHost.isBlank() || primaryHost != host) {
+                throw CertificateException("服务器证书尚未通过主地址建立信任")
+            }
+        } else {
+            val anchor = settings.serverLanSpkiFor(pinnedServerId)
+            if (anchor.isBlank() || !spkiAnchorMatches(anchor, spkiFp)) {
+                throw CertificateException("服务器证书公钥未与已固定的服务器身份匹配，已拒绝连接")
+            }
+        }
         settings.rememberCertPin(host, spkiPinValue(spkiFp), expiryOf(leaf))
     }
 

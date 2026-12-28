@@ -69,6 +69,7 @@ object UrlPolicy {
         if (parts.size != 4) return null
         val nums = parts.map { part ->
             if (part.isEmpty() || part.length > 3 || part.any { !it.isDigit() }) return null
+            if (part.length > 1 && part.startsWith("0")) return null
             part.toInt().takeIf { it in 0..255 } ?: return null
         }
         val (a, b) = nums[0] to nums[1]

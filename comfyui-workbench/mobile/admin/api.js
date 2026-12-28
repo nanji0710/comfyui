@@ -29,22 +29,56 @@ export function makeApiError(response, data) {
   return error;
 }
 
-export function redirectToLoginOnce() {
+export const CACHE_SCOPE_KEY = "wb_cache_scope";
+
+export async function clearDataCaches() {
+  try {
+    localStorage.removeItem(CACHE_SCOPE_KEY);
+  } catch {
+    /* ignore */
+  }
+  if (!window.caches) return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith("workbench-data-")).map((key) => caches.delete(key)));
+  } catch {
+    /* ignore */
+  }
+}
+
+/** 管理页不写离线 API 缓存；/api/me 账号变化时清掉旧账号的离线缓存并更新作用域。 */
+export async function syncDataCacheScope(me) {
+  const account = me && me.account;
+  const id = account && account.id ? String(account.id).trim() : "";
+  const next = /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : "";
+  let previous = "";
+  try {
+    previous = localStorage.getItem(CACHE_SCOPE_KEY) || "";
+  } catch {
+    previous = "";
+  }
+  if (previous === next) return;
+  await clearDataCaches();
+  if (next) {
+    try {
+      localStorage.setItem(CACHE_SCOPE_KEY, next);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export async function redirectToLoginOnce() {
   if (!navigator.onLine || window.__wbKicked) return;
   window.__wbKicked = true;
-  if (window.caches) {
-    caches
-      .keys()
-      .then((keys) => keys.filter((key) => key.startsWith("workbench-data-")).forEach((key) => caches.delete(key)))
-      .catch(() => {});
-  }
+  await clearDataCaches();
   location.href = "/workbench/";
 }
 
 export async function api(path, options) {
   const response = await fetch(path, options);
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401) redirectToLoginOnce();
+  if (response.status === 401) await redirectToLoginOnce();
   if (
     (data && data.code === "password_change_required") ||
     (data && data.password_change_required === true) ||

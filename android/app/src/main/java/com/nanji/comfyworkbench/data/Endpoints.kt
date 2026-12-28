@@ -287,6 +287,12 @@ object Endpoints {
         }
     }
 
+    /** 记住服务器在健康检查中声明的 LAN 证书 SPKI（只有通过 TLS 信任的响应才会到达这里）。 */
+    private fun rememberLanAnchor(settings: Settings, serverId: String, tlsSpki: String) {
+        if (serverId.isBlank() || tlsSpki.isBlank()) return
+        settings.rememberServerLanSpki(serverId, tlsSpki)
+    }
+
     /**
      * 登录前建立/校验主地址身份：
      * - serverId 为空时从凭据无关的 /api/health 固定主地址 server_id；
@@ -297,7 +303,8 @@ object Endpoints {
         withContext(Dispatchers.IO) {
             val primary = norm(settings.baseUrl)
             if (!UrlPolicy.isHttps(primary)) return@withContext null
-            val actual = fetchHealth(primary, settings, timeoutMs)?.serverId ?: return@withContext null
+            val health = fetchHealth(primary, settings, timeoutMs) ?: return@withContext null
+            val actual = health.serverId
             val pinned = settings.serverId.trim()
             if (pinned.isNotBlank() && pinned != actual) {
                 unmarkVerified(primary, pinned)
@@ -305,6 +312,7 @@ object Endpoints {
             }
             if (pinned.isBlank()) settings.serverId = actual
             val effectiveId = settings.serverId.trim()
+            rememberLanAnchor(settings, effectiveId, health.tlsSpki)
             markVerified(primary, effectiveId, settings)
             effectiveId
         }
@@ -315,11 +323,12 @@ object Endpoints {
             val target = norm(base)
             val pinned = settings.serverId.trim()
             if (pinned.isBlank() || !UrlPolicy.isHttps(target)) return@withContext false
-            val actual = fetchHealth(target, settings, timeoutMs)?.serverId ?: return@withContext false
-            if (actual != pinned) {
+            val health = fetchHealth(target, settings, timeoutMs) ?: return@withContext false
+            if (health.serverId != pinned) {
                 unmarkVerified(target, pinned)
                 return@withContext false
             }
+            rememberLanAnchor(settings, pinned, health.tlsSpki)
             markVerified(target, pinned, settings)
             true
         }
@@ -502,7 +511,15 @@ object Endpoints {
             }
             val obj = JSONObject(text.ifBlank { "{}" })
             val id = obj.optString("server_id").trim()
-            if (id.isBlank()) null else HealthInfo(System.currentTimeMillis() - started, id)
+            if (id.isBlank()) {
+                null
+            } else {
+                HealthInfo(
+                    latency = System.currentTimeMillis() - started,
+                    serverId = id,
+                    tlsSpki = obj.optString("tls_spki").trim().lowercase(),
+                )
+            }
         } catch (e: IOException) {
             null
         } catch (e: ApiException) {
@@ -522,7 +539,7 @@ object Endpoints {
             fetchHealth(target, settings, timeoutMs)?.serverId
         }
 
-    private data class HealthInfo(val latency: Long, val serverId: String)
+    private data class HealthInfo(val latency: Long, val serverId: String, val tlsSpki: String = "")
 
     private data class Probe(val latency: Long, val admin: Boolean, val serverId: String)
 
@@ -548,6 +565,7 @@ object Endpoints {
             // 身份不匹配/未固定：probe 置空且用非 401/403 的 code，避免误触发配对或认证提示。
             return ProbeResult(target, null, -1, identityOk = false)
         }
+        rememberLanAnchor(settings, pinned, health.tlsSpki)
         markVerified(target, pinned, settings)
 
         val started = System.currentTimeMillis()
@@ -599,6 +617,7 @@ object Endpoints {
         if (pinnedId.isBlank() || !UrlPolicy.isHttps(target)) return null
         val health = fetchHealth(target, settings, timeoutMs) ?: return null
         if (health.serverId != pinnedId) return null
+        rememberLanAnchor(settings, pinnedId, health.tlsSpki)
         markVerified(target, pinnedId, settings)
         val conn = connect(
             target, "/workbench/api/info", "GET", null, settings, timeoutMs, withCredentials = true

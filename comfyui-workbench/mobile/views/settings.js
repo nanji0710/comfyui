@@ -22,7 +22,7 @@ export async function showSettings() {
     loadError = error;
     /* 只有明确 401 才当作会话失效回登录页；网络错误 / 500 等保留页面并提示 */
     if (error && error.status === 401) {
-      redirectToLoginOnce();
+      await redirectToLoginOnce();
       return;
     }
     if (error && error.code === "password_change_required") return;

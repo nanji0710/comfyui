@@ -607,7 +607,7 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun template(id: String): TemplateDetail = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/templates/$id").getJSONObject("template")
+        val json = call("/workbench/api/templates/${enc(id)}").getJSONObject("template")
         val params = json.optJSONObject("manifest")?.optJSONArray("params") ?: JSONArray()
         val specs = (0 until params.length()).map { i ->
             val p = params.getJSONObject(i)
@@ -655,7 +655,7 @@ class WorkbenchApi(private val settings: Settings) {
         }
 
     suspend fun run(id: String): RunInfo = withContext(Dispatchers.IO) {
-        val json = call("/workbench/api/runs/$id").getJSONObject("run")
+        val json = call("/workbench/api/runs/${enc(id)}").getJSONObject("run")
         val items = json.optJSONArray("items") ?: JSONArray()
         val parsed = (0 until items.length()).map { i ->
             val item = items.getJSONObject(i)
@@ -689,7 +689,7 @@ class WorkbenchApi(private val settings: Settings) {
 
     /** 取消生成：返回 true=确实取消了；false=服务端说任务已经结束。 */
     suspend fun cancel(id: String): Boolean = withContext(Dispatchers.IO) {
-        call("/workbench/api/runs/$id/cancel", "POST", "{}").optBoolean("cancelled", true)
+        call("/workbench/api/runs/${enc(id)}/cancel", "POST", "{}").optBoolean("cancelled", true)
     }
 
     suspend fun gallery(limit: Int = 60): List<GalleryRun> = galleryPage(limit).runs
@@ -865,12 +865,12 @@ class WorkbenchApi(private val settings: Settings) {
             if (category != null) put("category", category)
             if (disabled != null) put("disabled", disabled)
         }
-        val json = call("/workbench/api/prompts/$id", "PATCH", body.toString())
+        val json = call("/workbench/api/prompts/${enc(id)}", "PATCH", body.toString())
         json.optJSONObject("prompt")?.let { parsePrompt(it) }
     }
 
     suspend fun deletePrompt(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/prompts/$id", "DELETE")
+        call("/workbench/api/prompts/${enc(id)}", "DELETE")
         Unit
     }
 
@@ -937,12 +937,12 @@ class WorkbenchApi(private val settings: Settings) {
             if (supplements != null) put("supplements", JSONArray(supplements))
             if (positiveText != null) put("positive_text", positiveText)
         }
-        val json = call("/workbench/api/prompt-packs/$id", "PATCH", body.toString(), readTimeoutMs = 30000)
+        val json = call("/workbench/api/prompt-packs/${enc(id)}", "PATCH", body.toString(), readTimeoutMs = 30000)
         parsePromptPack(json.getJSONObject("pack"))
     }
 
     suspend fun deletePromptPack(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/prompt-packs/$id", "DELETE")
+        call("/workbench/api/prompt-packs/${enc(id)}", "DELETE")
         Unit
     }
 
@@ -1230,18 +1230,18 @@ class WorkbenchApi(private val settings: Settings) {
         if (templates != null || allTemplates) {
             body.put("templates", if (allTemplates) JSONObject.NULL else JSONArray(templates ?: emptyList<String>()))
         }
-        call("/workbench/api/accounts/$id", "PATCH", body.toString())
+        call("/workbench/api/accounts/${enc(id)}", "PATCH", body.toString())
         Unit
     }
 
     suspend fun deleteAccount(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/accounts/$id", "DELETE")
+        call("/workbench/api/accounts/${enc(id)}", "DELETE")
         Unit
     }
 
     /** 管理员把某个账号的所有会话踢下线；返回撤销的会话数。 */
     suspend fun logoutAccount(id: String): Int = withContext(Dispatchers.IO) {
-        call("/workbench/api/accounts/$id/logout", "POST", "{}").optInt("revoked", 0)
+        call("/workbench/api/accounts/${enc(id)}/logout", "POST", "{}").optInt("revoked", 0)
     }
 
     /** 管理员让除当前会话外的所有会话失效（清理历史遗留会话）。 */
@@ -1272,12 +1272,12 @@ class WorkbenchApi(private val settings: Settings) {
     }
 
     suspend fun renameTemplate(id: String, name: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/templates/$id", "PATCH", JSONObject().put("name", name).toString())
+        call("/workbench/api/templates/${enc(id)}", "PATCH", JSONObject().put("name", name).toString())
         Unit
     }
 
     suspend fun deleteTemplate(id: String) = withContext(Dispatchers.IO) {
-        call("/workbench/api/templates/$id", "DELETE")
+        call("/workbench/api/templates/${enc(id)}", "DELETE")
         Unit
     }
 

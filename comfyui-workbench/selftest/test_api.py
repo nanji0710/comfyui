@@ -122,7 +122,10 @@ def session_of(headers):
 
 
 def seed():
-    # 清掉上一次测试（或别的审计脚本）留在输出目录里的图，保证 disk 用例只看到下面种的两个目录
+    # 清掉上一次测试（或别的审计脚本）留在输出目录里的图，保证 disk 用例只看到下面种的两个目录；
+    # 只允许删除由 run.py 标记过的自检沙箱，防止 WB_TEST_HOME 误指真实 ComfyUI 输出目录时误删用户文件。
+    if not os.path.isfile(os.path.join(HOME, "user", ".wb-sandbox-marker")):
+        raise RuntimeError(f"拒绝清理未带自检沙箱标记的目录：{OUT}（请通过 selftest/run_all.py 运行）")
     if os.path.isdir(OUT):
         for name in os.listdir(OUT):
             path = os.path.join(OUT, name)
@@ -216,6 +219,12 @@ def main():
     status, data = jcall(f"{BASE}/workbench/api/health")
     check("health", status == 200 and data.get("ok"))
     check("health: 返回 server_id", bool((data or {}).get("server_id")), str(data))
+    _health_spki = str((data or {}).get("tls_spki") or "")
+    check(
+        "health: 返回当前 LAN 证书 SPKI",
+        len(_health_spki) == 64 and all(ch in "0123456789abcdef" for ch in _health_spki),
+        _health_spki,
+    )
     check("account: 初始管理员密码不是配置 token", bool(ADMIN_PASSWORD) and ADMIN_PASSWORD != TOKEN)
     status, data = jcall(
         f"{BASE}/workbench/api/login",
@@ -501,6 +510,25 @@ def main():
     check("config: 打开自动同步", status == 200 and data.get("config", {}).get("auto_sync") is True)
     status, data = jcall(f"{BASE}/workbench/api/config", "PATCH", {"token": "hack"})
     check("config: 拒绝非白名单键", status == 400)
+    # 损坏的 config.json 必须保留原文件并拒绝覆盖，绝不能静默写回只剩一个字段的新配置
+    _config_path = os.path.join(HOME, "user", "workbench", "config.json")
+    with open(_config_path, "rb") as _handle:
+        _config_before = _handle.read()
+    _broken = b'{"lan": true, "broken": '
+    with open(_config_path, "wb") as _handle:
+        _handle.write(_broken)
+    try:
+        status, data = jcall(f"{BASE}/workbench/api/config", "PATCH", {"auto_sync": False})
+        with open(_config_path, "rb") as _handle:
+            _config_after = _handle.read()
+        check(
+            "config: 文件损坏时拒绝写入且不覆盖原文件",
+            status == 500 and _config_after == _broken,
+            f"{status} {_config_before[:40]!r} -> {_config_after[:80]!r}",
+        )
+    finally:
+        with open(_config_path, "wb") as _handle:
+            _handle.write(_config_before)
 
     status, data = jcall(f"{BASE}/workbench/api/disk")
     groups = {group["path"]: group for group in (data.get("groups") or [])}
@@ -1875,7 +1903,7 @@ def main():
         _tls_spec = importlib.util.spec_from_file_location("wb_tls_cert", os.path.join(HERE, "..", "tls_cert.py"))
         _tls = importlib.util.module_from_spec(_tls_spec)
         _tls_spec.loader.exec_module(_tls)
-        _openssl = shutil.which("openssl") or r"C:Program FilesGitmingw64inopenssl.exe"
+        _openssl = shutil.which("openssl") or r"C:\Program Files\Git\mingw64\bin\openssl.exe"
         _tls_dir = tempfile.mkdtemp(prefix="wb-tls-")
         try:
             _cert_path = os.path.join(_tls_dir, "lan-cert.pem")
@@ -1896,6 +1924,27 @@ def main():
             with open(_cert_path, "rb") as _h:
                 _cert_first = _h.read()
             _pub_first = _pubkey()
+            _spki_first = _tls.certificate_spki_sha256(_cert_path)
+            _pub_der = base64.b64decode("".join(_pub_first.splitlines()[1:-1]))
+            _spki_expected = hashlib.sha256(_pub_der).hexdigest()
+            _live_spki = ""
+            try:
+                with urllib.request.urlopen(f"{BASE}/workbench/api/health", timeout=5) as _resp:
+                    _live_spki = str((json.loads(_resp.read().decode("utf-8")) or {}).get("tls_spki") or "")
+            except Exception:
+                _live_spki = ""
+            _live_cert_spki = ""
+            try:
+                _live_cert_spki = _tls.certificate_spki_sha256(
+                    os.path.join(HOME, "user", "workbench", "lan-cert.pem")
+                )
+            except Exception:
+                _live_cert_spki = ""
+            check(
+                "tls: SPKI 指纹解析与 OpenSSL 一致且健康接口返回当前证书",
+                _spki_first == _spki_expected and bool(_live_spki) and _live_spki == _live_cert_spki,
+                f"py={_spki_first} openssl={_spki_expected} live={_live_spki} cert={_live_cert_spki}",
+            )
             _tls.generate_self_signed_certificate(
                 _cert_path,
                 _key_path,
@@ -1931,6 +1980,23 @@ def main():
         _xhh._allowed_xhh_url("https://www.xiaoheihe.cn/app/bbs/link/abc")
         and _xhh._allowed_xhh_url("https://static.max-c.com/js/app.js")
         and _xhh._allowed_xhh_url("https://imgheybox1.max-c.com/a.jpg"),
+    )
+    check(
+        "xhh: 图片计数线性扫描且不被病态输入拖垮",
+        _xhh._count_data_original_images('<img src="a" data-original="x"><img src="b">') == 1
+        and _xhh._count_data_original_images("<img" * 40000) == 0,
+    )
+    check(
+        "xhh: 本机管理员档案按账号隔离",
+        _xhh.local_owner_key("acct1") != _xhh.local_owner_key("acct2")
+        and _xhh.local_owner_key("acct1").startswith("local:"),
+    )
+    _capped_resp = type("R", (), {"headers": {"content-length": "99999999"}, "body": lambda self: b"x"})()
+    _missing_resp = type("R", (), {"headers": {}, "body": lambda self: b"x"})()
+    check(
+        "xhh: 超限或缺少 Content-Length 的响应体不读取",
+        _xhh._response_text_capped(_capped_resp) is None
+        and _xhh._response_text_capped(_missing_resp) is None,
     )
     check(
         "xhh: 请求守卫阻断第三方/内网地址",

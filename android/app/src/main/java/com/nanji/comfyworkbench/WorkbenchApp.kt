@@ -5,6 +5,9 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.TlsTrust
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -16,6 +19,9 @@ import java.util.concurrent.TimeUnit
  * 同时接入 TlsTrust：所有 HTTPS 图片请求走系统 CA + 私网自签证书 TOFU 指纹校验。
  */
 class WorkbenchApp : Application(), ImageLoaderFactory {
+
+    /** 应用级协程作用域：登出等收尾请求不能跟着页面/Activity 一起被取消。 */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun newImageLoader(): ImageLoader {
         val settings = Settings(applicationContext)
@@ -32,6 +38,9 @@ class WorkbenchApp : Application(), ImageLoaderFactory {
                     .writeTimeout(30, TimeUnit.SECONDS)
                     .callTimeout(180, TimeUnit.SECONDS)
                     .retryOnConnectionFailure(true)
+                    // 图片请求手动附带 Cookie 头；绝不跟随便携 Cookie 的 3xx 重定向到其他主机。
+                    .followRedirects(false)
+                    .followSslRedirects(false)
                     .build()
             }
             .crossfade(true)

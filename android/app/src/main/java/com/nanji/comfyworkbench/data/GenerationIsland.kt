@@ -172,7 +172,7 @@ object GenerationIsland {
         ).apply {
             description = "在灵动岛/状态栏显示图片生成进度"
             setShowBadge(false)
-            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            lockscreenVisibility = Notification.VISIBILITY_PRIVATE
             setSound(null, null)
             enableVibration(false)
         }
@@ -251,7 +251,7 @@ object GenerationIsland {
             .setAutoCancel(false)
             .setShowWhen(false)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setColor(0xFF0A7CFF.toInt())
             .addExtras(Bundle().apply { putBoolean(EXTRA_REQUEST_PROMOTED, true) })
 

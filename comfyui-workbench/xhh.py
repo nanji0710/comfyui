@@ -18,6 +18,7 @@ import logging
 import os
 import re
 import shutil
+import sys
 import threading
 import time
 import uuid
@@ -33,6 +34,9 @@ MAX_PROMPT = 8000
 # 解析上限：帖子正文/接口响应来自外部站点，必须限量后再做 HTML/正则/分词扫描，
 # 否则超长正文会把单线程 Playwright worker 长时间占住（其他账号全部排队）。
 MAX_RESPONSE_CHARS = 512_000
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+MAX_CAPTURED_RESPONSES = 12
+MAX_CAPTURED_CHARS = 2 * 1024 * 1024
 MAX_RAW_HTML = 100_000
 MAX_PROMPT_TEXT = 32_000
 MAX_LINE_CHARS = 8_000
@@ -94,6 +98,20 @@ def session_owner_key(account_id: str, session_token: str) -> str:
     """旧版 App 未携带安装身份时的回退：仅按工作台会话临时隔离，不继承账号共享登录态。"""
     digest = hashlib.sha256((session_token or "").strip().encode("utf-8")).hexdigest()[:24]
     return f"acct:{str(account_id or '').strip()}:sess:{digest}"
+
+
+def local_owner_key(account_id: str) -> str:
+    """本机直连管理员按账号隔离小黑盒档案，不再共用旧的 local 档案。"""
+    return f"local:{str(account_id or '').strip()}"
+
+
+def _account_scope(owner_key: str) -> str:
+    raw = _norm_owner_key(owner_key)
+    if raw.startswith("acct:"):
+        return "acct:" + raw[5:].split(":", 1)[0]
+    if raw.startswith("local:"):
+        return raw
+    return "local"
 
 _XHH_HOSTS = {"xiaoheihe.cn", "www.xiaoheihe.cn", "m.xiaoheihe.cn", "api.xiaoheihe.cn"}
 _POST_ID_RE = re.compile(r"^[0-9A-Za-z]{4,32}$")
@@ -171,6 +189,43 @@ def _xhh_feed_sort_url(url: str) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment))
 
 
+def _count_data_original_images(raw: str) -> int:
+    """线性统计带 data-original 的 <img>，避免对不可信 HTML 使用回溯正则。"""
+    low = raw.lower()
+    count = 0
+    pos = 0
+    while True:
+        start = low.find("<img", pos)
+        if start < 0:
+            break
+        end = low.find(">", start + 4)
+        if end < 0:
+            break
+        if "data-original" in low[start + 4:end]:
+            count += 1
+        pos = end + 1
+    return count
+
+
+def _response_text_capped(resp: Any, limit_bytes: int = MAX_RESPONSE_BYTES) -> str | None:
+    """只在 Content-Length 明确且不超限时读取响应体，返回文本；否则丢弃。"""
+    headers = resp.headers if isinstance(resp.headers, dict) else {}
+    raw_length = headers.get("content-length")
+    try:
+        declared = int(raw_length) if raw_length is not None else 0
+    except (TypeError, ValueError):
+        declared = 0
+    if declared <= 0 or declared > limit_bytes:
+        return None
+    try:
+        body = resp.body()
+    except Exception:
+        return None
+    if not isinstance(body, (bytes, bytearray)) or len(body) > limit_bytes:
+        return None
+    return bytes(body).decode("utf-8", errors="replace")
+
+
 def _short_err(exc: BaseException | str, limit: int = 180) -> str:
     text = str(exc or "").strip().replace("\n", " ")
     # playwright 的报错会带一大段 Call log，App 里放不下也没意义
@@ -209,7 +264,10 @@ def parse_post_input(raw: str) -> str:
         matched_host = False
         for candidate in urls:
             candidate = candidate.rstrip(")）】]>,，。.;；'\"")
-            parts = urlsplit(candidate)
+            try:
+                parts = urlsplit(candidate)
+            except ValueError:
+                continue
             host = (parts.hostname or "").lower().rstrip(".")
             if host not in _XHH_HOSTS:
                 continue
@@ -1118,6 +1176,8 @@ def extract_prompt_fields(text: str) -> dict[str, Any]:
 
 def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, Any]:
     """解析 `/bbs/app/link/tree` 的 JSON，返回帖子信息 + 提示词。"""
+    if not isinstance(data, dict):
+        raise XhhError("小黑盒返回格式异常", "extract_failed", 502)
     status = str(data.get("status") or "").strip().lower()
     msg = str(data.get("msg") or "").strip()
     if status == "show_captcha":
@@ -1164,7 +1224,7 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
     if not content_text:
         content_text = html_to_text(str(link.get("description") or "")[:MAX_RAW_HTML])
     content_text = content_text[:MAX_PROMPT_TEXT]
-    image_count = len(re.findall(r"<img\b[^>]*data-original", raw_html, flags=re.I))
+    image_count = _count_data_original_images(raw_html)
 
     user = link.get("user") if isinstance(link.get("user"), dict) else {}
     post = {
@@ -1172,7 +1232,7 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
         "title": str(link.get("title") or "").strip()[:300],
         "author": str(user.get("username") or "").strip()[:120],
         "avatar": str(user.get("avatar") or "").strip()[:500],
-        "created_at": int(link.get("create_at") or 0),
+        "created_at": _safe_int(link.get("create_at")),
         "url": post_url,
         "image_count": image_count,
     }
@@ -1190,6 +1250,13 @@ def parse_tree_payload(data: dict[str, Any], post_url: str = "") -> dict[str, An
 # --------------------------------------------------------------------------
 # 持久化浏览器服务（单个工作线程，Playwright 同步 API 全在里面跑）
 # --------------------------------------------------------------------------
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError, OverflowError):
+        return 0
+
 
 def _search_text(raw: Any, limit: int = 600) -> str:
     text = html.unescape(str(raw or ""))
@@ -1347,9 +1414,25 @@ class XhhService:
         except Exception as exc:  # noqa: BLE001
             raise XhhError(f"小黑盒操作失败：{_short_err(exc)}", "internal", 500)
 
+    def _sweep_rate_locked(self, now: float) -> None:
+        if len(self._rate_events) <= 128:
+            return
+        for key in list(self._rate_events):
+            fresh = [stamp for stamp in self._rate_events.get(key, []) if now - stamp < 1800.0]
+            if fresh:
+                self._rate_events[key] = fresh
+            else:
+                self._rate_events.pop(key, None)
+
+    def _prune_code_sessions(self, now: float) -> None:
+        for key, stamp in list(self._code_sessions.items()):
+            if now - float(stamp or 0.0) > 900.0:
+                self._code_sessions.pop(key, None)
+
     def _rate_hit(self, keys: list[str], limit: int, window: float) -> None:
         now = time.time()
         with self._rate_lock:
+            self._sweep_rate_locked(now)
             for key in keys:
                 fresh = [stamp for stamp in self._rate_events.get(key, []) if now - stamp < window]
                 if fresh:
@@ -1370,30 +1453,30 @@ class XhhService:
     # 没有 owner 级配额时一个（或几个）账号就能用 extract/qr 把队列长期占满。
     def status(self, owner_key: str) -> bool:
         owner = _norm_owner_key(owner_key)
-        self._rate_hit([f"status:owner:{owner}"], 30, 600.0)
+        self._rate_hit([f"status:owner:{owner}", f"status:account:{_account_scope(owner)}"], 30, 600.0)
         return bool(self._submit(owner, self._status_worker, owner, timeout=25.0))
 
     def extract(self, owner_key: str, raw_input: str) -> dict[str, Any]:
         owner = _norm_owner_key(owner_key)
         url = parse_post_input(raw_input)
-        self._rate_hit([f"extract:owner:{owner}"], 20, 600.0)
+        self._rate_hit([f"extract:owner:{owner}", f"extract:account:{_account_scope(owner)}"], 20, 600.0)
         return self._submit(owner, self._extract_worker, owner, url, timeout=55.0)
 
     def feed(self, owner_key: str, cursor: str = "", limit: int = 12) -> dict[str, Any]:
         owner = _norm_owner_key(owner_key)
-        self._rate_hit([f"feed:owner:{owner}"], 120, 600.0)
+        self._rate_hit([f"feed:owner:{owner}", f"feed:account:{_account_scope(owner)}"], 120, 600.0)
         return self._submit(
             owner, self._feed_worker, owner, str(cursor or ""), int(limit or 12), timeout=32.0
         )
 
     def qr_start(self, owner_key: str, force: bool = False) -> dict[str, Any]:
         owner = _norm_owner_key(owner_key)
-        self._rate_hit([f"qr:owner:{owner}"], 10, 600.0)
+        self._rate_hit([f"qr:owner:{owner}", f"qr:account:{_account_scope(owner)}"], 10, 600.0)
         return self._submit(owner, self._qr_start_worker, owner, bool(force), timeout=45.0)
 
     def qr_poll(self, owner_key: str, qr_id: str) -> dict[str, Any]:
         owner = _norm_owner_key(owner_key)
-        self._rate_hit([f"qr-poll:owner:{owner}"], 180, 600.0)
+        self._rate_hit([f"qr-poll:owner:{owner}", f"qr-poll:account:{_account_scope(owner)}"], 180, 600.0)
         return self._submit(owner, self._qr_poll_worker, owner, qr_id, timeout=20.0)
 
     def send_code(self, owner_key: str, phone: str, force: bool = False) -> dict[str, Any]:
@@ -1409,7 +1492,11 @@ class XhhService:
         )
         # 只有真正用本次手机号+验证码登录成功才清当前 owner 自己的计数。
         if result.get("fresh_login"):
-            self._rate_clear([f"verify:owner:{owner}", f"verify:phone:{owner}:{phone}"])
+            self._rate_clear([
+                f"verify:owner:{owner}",
+                f"verify:account:{_account_scope(owner)}",
+                f"verify:phone:{owner}:{phone}",
+            ])
         return result
 
     def close(self) -> None:
@@ -1558,8 +1645,15 @@ class XhhService:
         except OSError:
             pass
 
+    def _touch_profile(self, owner_key: str) -> None:
+        try:
+            os.utime(self._profile_dir(owner_key), None)
+        except OSError:
+            pass
+
     def _register_context(self, owner_key: str, ctx: Any) -> Any:
         self._context_seen[owner_key] = time.time()
+        self._touch_profile(owner_key)
         try:
             _install_xhh_request_guard(ctx)
         except Exception:
@@ -1579,6 +1673,7 @@ class XhhService:
             try:
                 ctx.cookies()
                 self._context_seen[owner_key] = time.time()
+                self._touch_profile(owner_key)
                 return ctx
             except Exception:
                 stale = self._contexts.pop(owner_key, None)
@@ -1640,9 +1735,26 @@ class XhhService:
             return False
         for cookie in cookies:
             name = str(cookie.get("name") or "").lower()
+            domain = str(cookie.get("domain") or "").strip().lower().lstrip(".")
+            if domain and domain != "xiaoheihe.cn" and not domain.endswith(".xiaoheihe.cn"):
+                continue
             if name in ("pkey", "user_pkey", "heybox_id") and str(cookie.get("value") or "").strip():
                 return True
         return False
+
+    def _reset_context(self, owner_key: str) -> Any:
+        """切换小黑盒账号：关闭上下文并删除 profile，彻底清掉 Cookie、localStorage 与 IndexedDB。"""
+        self._close_login_page(owner_key)
+        self._close_feed_page(owner_key)
+        self._context_seen.pop(owner_key, None)
+        ctx = self._contexts.pop(owner_key, None)
+        if ctx is not None:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        self._remove_profile_dir(owner_key)
+        return self._ensure_context(owner_key)
 
     def _close_login_page(self, owner_key: str) -> None:
         page = self._login_pages.pop(owner_key, None)
@@ -1668,6 +1780,8 @@ class XhhService:
     def _status_worker(self, owner_key: str) -> bool:
         ctx = self._contexts.get(owner_key)
         if ctx is not None:
+            self._context_seen[owner_key] = time.time()
+            self._touch_profile(owner_key)
             return self._is_logged_in(ctx)
         # 没缓存上下文时：没有配置目录 → 肯定没登录过，不用启动浏览器
         if not os.path.isdir(self._profile_dir(owner_key)):
@@ -1690,15 +1804,8 @@ class XhhService:
                     return
                 if "/bbs/app/link/tree" not in resp.url or len(captured) >= 4:
                     return
-                headers = resp.headers if isinstance(resp.headers, dict) else {}
-                try:
-                    declared = int(headers.get("content-length") or 0)
-                except (TypeError, ValueError):
-                    declared = 0
-                if declared > MAX_RESPONSE_CHARS:
-                    return
-                body = resp.text()
-                if len(body) > MAX_RESPONSE_CHARS:
+                body = _response_text_capped(resp)
+                if body is None or len(body) > MAX_RESPONSE_CHARS:
                     return
                 captured.append((int(resp.status), body))
             except Exception:
@@ -1733,6 +1840,8 @@ class XhhService:
                     data = json.loads(body or "{}")
                 except ValueError:
                     continue
+                if not isinstance(data, dict):
+                    continue
                 try:
                     return parse_tree_payload(data, url)
                 except XhhError as exc:
@@ -1740,6 +1849,8 @@ class XhhService:
                     # 登录/验证类错误记下来，继续看看有没有正常响应；都没有再报
                     if exc.code == "need_login":
                         break
+                except Exception:
+                    continue
             raise last_err or XhhError("没有读到帖子内容", "extract_failed", 502)
         finally:
             try:
@@ -1767,17 +1878,10 @@ class XhhService:
             try:
                 if resp.status != 200 or _SEARCH_API_MARK not in resp.url or not _allowed_xhh_url(resp.url):
                     return
-                if len(captured) >= 40:
+                if len(captured) >= MAX_CAPTURED_RESPONSES:
                     return
-                headers = resp.headers if isinstance(resp.headers, dict) else {}
-                try:
-                    declared = int(headers.get("content-length") or 0)
-                except (TypeError, ValueError):
-                    declared = 0
-                if declared > MAX_RESPONSE_CHARS:
-                    return
-                body = resp.text()
-                if len(body) > MAX_RESPONSE_CHARS:
+                body = _response_text_capped(resp)
+                if body is None or len(body) > MAX_RESPONSE_CHARS:
                     return
                 data = json.loads(body)
                 if isinstance(data, dict):
@@ -1807,15 +1911,30 @@ class XhhService:
             if not captured:
                 raise XhhError("没有读到小黑盒推荐内容，请稍后重试", "feed_failed", 502)
             self._feed_harvest(session)
-        except XhhError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            raise XhhError(f"读取小黑盒推荐失败：{_short_err(exc)}", "feed_failed", 502) from exc
+        except Exception as exc:
+            try:
+                page.close()
+            except Exception:
+                pass
+            if session.get("page") is page:
+                session["page"] = None
+            try:
+                captured.clear()
+            except Exception:
+                pass
+            session["harvest_index"] = 0
+            if isinstance(exc, XhhError):
+                raise
+            raise XhhError(f"读取小黑盒推荐失败：{_short_err(exc)}", "feed_failed", 502)
 
     def _feed_harvest(self, session: dict[str, Any]) -> int:
-        captured = session.get("captured") or []
+        captured = session.get("captured")
+        if not isinstance(captured, list):
+            return 0
         start = int(session.get("harvest_index") or 0)
         if start >= len(captured):
+            captured.clear()
+            session["harvest_index"] = 0
             return 0
         added = 0
         raw_seen: set[str] = session["raw_seen"]
@@ -1836,14 +1955,20 @@ class XhhService:
                     added += 1
         if added:
             buffer.sort(key=feed_post_sort_key)
-        session["harvest_index"] = len(captured)
+        captured.clear()
+        session["harvest_index"] = 0
+        if len(raw_seen) > 5000:
+            raw_seen.clear()
         return added
 
     def _feed_scroll(self, session: dict[str, Any]) -> tuple[int, bool]:
         page = session.get("page")
         if page is None:
             return 0, False
-        captured = session.get("captured") or []
+        captured = session.get("captured")
+        if not isinstance(captured, list):
+            captured = []
+            session["captured"] = captured
         before = len(captured)
         try:
             page.mouse.wheel(0, 5200)
@@ -1858,8 +1983,9 @@ class XhhService:
                 page.wait_for_timeout(200)
             except Exception:
                 break
+        got_response = len(captured) > before
         added = self._feed_harvest(session)
-        return added, len(captured) > before
+        return added, got_response
 
     def _feed_worker(self, owner_key: str, cursor: str, limit: int) -> dict[str, Any]:
         ctx = self._ensure_context(owner_key)
@@ -1954,11 +2080,8 @@ class XhhService:
         ctx = self._ensure_context(owner_key)
         self._close_login_page(owner_key)
         if force:
-            # 切换账号：清掉当前小黑盒登录态，重新出二维码
-            try:
-                ctx.clear_cookies()
-            except Exception:
-                pass
+            # 切换账号：关闭并重建 profile，连本地存储一起清掉，避免旧账号状态残留。
+            ctx = self._reset_context(owner_key)
         elif self._is_logged_in(ctx):
             return {"logged_in": True}
         try:
@@ -2012,9 +2135,11 @@ class XhhService:
             return {"status": "expired"}
         try:
             if page.is_closed():
-                return {"status": "error", "error": "登录页面已关闭"}
+                self._close_login_page(owner_key)
+                return {"status": "expired"}
         except Exception:
-            return {"status": "error", "error": "登录页面不可用"}
+            self._close_login_page(owner_key)
+            return {"status": "expired"}
         status = "waiting"
         try:
             overlay = page.locator(".website-login__qr-overlay-title")
@@ -2098,19 +2223,21 @@ class XhhService:
     def _send_code_worker(self, owner_key: str, phone: str, force: bool = False) -> dict[str, Any]:
         phone = self._normalize_phone(phone)
         ctx = self._ensure_context(owner_key)
-        if force and self._is_logged_in(ctx):
-            self._close_login_page(owner_key)
-            try:
-                ctx.clear_cookies()
-            except Exception:
-                pass
+        if force:
+            ctx = self._reset_context(owner_key)
         if self._is_logged_in(ctx):
             self._close_login_page(owner_key)
             return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
         # 限速放在确认「当前 owner 尚未登录」之后，且手机号桶带上 owner 维度，
         # 别的账号无法消耗/占满目标手机号的发送额度。
         self._rate_hit(
-            [f"send:owner:{owner_key}", f"send:phone:{owner_key}:{phone}"], 3, 600.0
+            [
+                f"send:owner:{owner_key}",
+                f"send:account:{_account_scope(owner_key)}",
+                f"send:phone:{owner_key}:{phone}",
+            ],
+            3,
+            600.0,
         )
         page = self._login_page_for_phone(owner_key, ctx)
         try:
@@ -2132,7 +2259,12 @@ class XhhService:
                 except (TypeError, ValueError):
                     remain = 60
                 # 绑定本次「owner + 手机号」的验证码会话：verify_code 必须由同一个 owner 先成功发送过验证码
-                self._code_sessions[(owner_key, phone)] = time.time()
+                now_ts = time.time()
+                self._prune_code_sessions(now_ts)
+                if len(self._code_sessions) >= 512:
+                    oldest = min(self._code_sessions, key=lambda key: self._code_sessions.get(key, 0.0))
+                    self._code_sessions.pop(oldest, None)
+                self._code_sessions[(owner_key, phone)] = now_ts
                 return {"logged_in": False, "remain_seconds": remain, "message": "验证码已发送"}
             raise XhhError(self._api_error(data, "验证码发送失败，请稍后重试或改用扫码登录"), "login_failed", 400)
         except XhhError:
@@ -2150,12 +2282,8 @@ class XhhService:
         if not re.fullmatch(r"\d{4,6}", code):
             raise XhhError("请输入验证码", "bad_input", 400)
         ctx = self._ensure_context(owner_key)
-        if force and self._is_logged_in(ctx):
-            self._close_login_page(owner_key)
-            try:
-                ctx.clear_cookies()
-            except Exception:
-                pass
+        if force:
+            ctx = self._reset_context(owner_key)
         if self._is_logged_in(ctx):
             self._close_login_page(owner_key)
             return {"logged_in": True, "fresh_login": False, "message": "已登录"}
@@ -2169,6 +2297,7 @@ class XhhService:
         self._rate_hit(
             [
                 f"verify:owner:{owner_key}",
+                f"verify:account:{_account_scope(owner_key)}",
                 f"verify:phone:{owner_key}:{phone}",
             ],
             5,

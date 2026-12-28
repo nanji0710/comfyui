@@ -1,8 +1,9 @@
 /* 工作台离线外壳：只为「装成 App」和弱网下能打开界面，不缓存任何图片/接口数据。 */
 
-const CACHE = "workbench-shell-v13";
-const DATA_CACHE = "workbench-data-v13";
-const ASSET_VERSION = "v=13";
+const CACHE = "workbench-shell-v14";
+const DATA_CACHE_PREFIX = "workbench-data-v14-";
+const ASSET_VERSION = "v=14";
+const CACHE_SCOPE_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const SHELL = [
   "/workbench/",
   `/workbench/static/tokens.css?${ASSET_VERSION}`,
@@ -43,7 +44,7 @@ self.addEventListener("activate", (event) => {
             .filter(
               (key) =>
                 (key.startsWith("workbench-shell-") && key !== CACHE) ||
-                (key.startsWith("workbench-data-") && key !== DATA_CACHE),
+                key.startsWith("workbench-data-"),
             )
             .map((key) => caches.delete(key)),
         ),
@@ -69,22 +70,26 @@ self.addEventListener("fetch", (event) => {
       url.pathname === "/workbench/api/templates" ||
       url.pathname.startsWith("/workbench/api/templates/") ||
       url.pathname === "/workbench/api/prompts" ||
-      url.pathname === "/workbench/api/gallery" ||
-      url.pathname === "/workbench/api/me";
+      url.pathname === "/workbench/api/gallery";
     if (!cacheable) return;
+    // 数据缓存按登录账号 ID 隔离；管理页/没有作用域的请求一律不缓存。
+    const scope = request.headers.get("X-Workbench-Cache-Scope") || "";
+    if (!CACHE_SCOPE_RE.test(scope)) return;
+    const dataCache = DATA_CACHE_PREFIX + scope;
     event.respondWith(
       (async () => {
         try {
           const response = await fetch(request);
-          if (response.ok) {
+          const type = (response.headers.get("Content-Type") || "").toLowerCase();
+          if (response.ok && type.includes("application/json")) {
             const copy = response.clone();
             event.waitUntil(
-              caches.open(DATA_CACHE).then((cache) => cache.put(request, copy)).catch(() => {}),
+              caches.open(dataCache).then((cache) => cache.put(request, copy)).catch(() => {}),
             );
           }
           return response;
         } catch {
-          const cache = await caches.open(DATA_CACHE);
+          const cache = await caches.open(dataCache);
           const hit = await cache.match(request);
           if (hit) return hit;
           return new Response(JSON.stringify({ ok: false, error: "离线，暂无缓存数据" }), {
@@ -107,7 +112,7 @@ self.addEventListener("fetch", (event) => {
           // 只有真正的 /workbench/ HTML 应用外壳才允许覆盖离线缓存，防止任意子路径/错误页污染 shell
           if (response.ok && finalUrl.pathname === "/workbench/" && type.toLowerCase().includes("text/html")) {
             const copy = response.clone();
-            caches.open(CACHE).then((cache) => cache.put("/workbench/", copy));
+            event.waitUntil(caches.open(CACHE).then((cache) => cache.put("/workbench/", copy)).catch(() => {}));
           }
           return response;
         } catch {

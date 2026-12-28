@@ -64,8 +64,9 @@ object RunMonitor {
     fun init(context: Context, settings: Settings = Settings(context.applicationContext)) {
         synchronized(lock) {
             this.context = context.applicationContext
+            val settingsChanged = this.settings !== settings
             this.settings = settings
-            if (api == null) api = WorkbenchApi(settings)
+            if (api == null || settingsChanged) api = WorkbenchApi(settings)
             if (_state.value == null) {
                 val cached = WorkbenchStore.queue.orEmpty()
                 _state.value = Snapshot(cached, WorkbenchStore.queueAt, false, 0L)

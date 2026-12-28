@@ -82,6 +82,7 @@ import com.nanji.comfyworkbench.data.InstallOutcome
 import com.nanji.comfyworkbench.data.LocalNetworkPermission
 import com.nanji.comfyworkbench.data.LoginResult
 import com.nanji.comfyworkbench.data.Me
+import com.nanji.comfyworkbench.WorkbenchApp
 import com.nanji.comfyworkbench.data.NotificationNav
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.Settings
@@ -187,7 +188,9 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         downloadJob = null
                         updateDownload = UpdateDownloadState()
                     } else {
-                        val sameVersion = previousInfo?.versionName == info.versionName
+                        val sameVersion = previousInfo?.versionName == info.versionName &&
+                            previousInfo?.versionCode == info.versionCode &&
+                            previousInfo?.apkSha256 == info.apkSha256
                         updateState = UpdateUiState.Available(info, checkedAt)
                         if (!sameVersion) {
                             downloadSerial += 1
@@ -232,7 +235,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             }
             if (serial != downloadSerial) return@launch
             val currentInfo = (updateState as? UpdateUiState.Available)?.info
-            if (currentInfo?.versionName != info.versionName) return@launch
+            if (currentInfo?.versionName != info.versionName ||
+                currentInfo?.versionCode != info.versionCode ||
+                currentInfo?.apkSha256 != info.apkSha256
+            ) return@launch
             result.fold(
                 onSuccess = { file ->
                     updateDownload = updateDownload.copy(
@@ -733,6 +739,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     onSwitchAccount = { name ->
                         GenerationIslandService.stop(context)
                         RunMonitor.reset()
+                        isAdmin = false
+                        accountRole = ""
                         val token = settings.tokenFor(name)
                         subStack = emptyList()
                         if (token.isNullOrBlank()) {
@@ -774,19 +782,28 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     onAddAccount = {
                         GenerationIslandService.stop(context)
                         RunMonitor.reset()
+                        isAdmin = false
+                        accountRole = ""
                         resetNavigation()
                         pairGate = true
                     },
                     onLogout = {
                         GenerationIslandService.stop(context)
                         RunMonitor.reset()
+                        isAdmin = false
+                        accountRole = ""
                         val session = settings.sessionToken
-                        scope.launch { api.logout(session) }
+                        // 用应用级作用域发送登出请求，页面销毁/立即跳转不能取消它，避免服务端会话继续有效 30 天。
+                        val logoutScope = (context.applicationContext as? WorkbenchApp)?.appScope
+                        if (logoutScope != null) {
+                            logoutScope.launch { runCatching { api.logout(session) } }
+                        } else {
+                            scope.launch { runCatching { api.logout(session) } }
+                        }
                         settings.forgetAccount(settings.savedUsername)
                         settings.sessionToken = ""
                         WorkbenchStore.clear()
                         WorkbenchStore.setServer(settings.cacheKey())
-                        accountRole = ""
                         passwordChangeRequired = false
                         resetNavigation()
                         pairGate = true

@@ -9,9 +9,11 @@ object NotificationNav {
     private val _runId = MutableStateFlow<String?>(null)
     val runId: StateFlow<String?> = _runId.asStateFlow()
 
+    private val runIdRe = Regex("^[A-Za-z0-9_-]{1,64}$")
+
     fun openRun(id: String?) {
         val value = id?.trim().orEmpty()
-        if (value.isNotBlank()) _runId.value = value
+        if (runIdRe.matches(value)) _runId.value = value
     }
 
     fun consume() {

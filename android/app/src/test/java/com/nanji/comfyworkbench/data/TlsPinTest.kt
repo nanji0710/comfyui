@@ -33,6 +33,15 @@ class TlsPinTest {
     }
 
     @Test
+    fun serverAnchorRequiresValidFullSha256Match() {
+        val h = "a".repeat(64)
+        assertTrue(spkiAnchorMatches(h, h.uppercase()))
+        assertFalse(spkiAnchorMatches(h, "b".repeat(64)))
+        assertFalse(spkiAnchorMatches("", h))
+        assertFalse(spkiAnchorMatches("abc", "abc"))
+    }
+
+    @Test
     fun blankPinNeverMatches() {
         assertFalse(certPinMatchesValue("", "aaaa", "bbbb"))
         assertFalse(certPinMatchesValue("spki:", "aaaa", "bbbb"))

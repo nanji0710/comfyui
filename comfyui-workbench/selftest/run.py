@@ -29,6 +29,8 @@ os.environ["COMFYUI_OLLAMA_MODEL"] = "test-model"
 # 口令门必须要有一个口令，否则限流/跨站这些用例测不到
 _config_dir = os.path.join(_stub_paths.USER, "workbench")
 os.makedirs(_config_dir, exist_ok=True)
+with open(os.path.join(_stub_paths.USER, ".wb-sandbox-marker"), "w", encoding="utf-8") as _marker:
+    _marker.write("workbench-selftest-sandbox\n")
 with open(os.path.join(_config_dir, "config.json"), "w", encoding="utf-8") as handle:
     json.dump(
         {"lan": True, "lan_port": 8190, "auto_sync": True},

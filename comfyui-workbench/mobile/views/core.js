@@ -151,13 +151,59 @@ export function apiError(response, data) {
   return error;
 }
 
-export function redirectToLoginOnce() {
+export const CACHE_SCOPE_KEY = "wb_cache_scope";
+
+export function dataCacheScope() {
+  try {
+    const value = localStorage.getItem(CACHE_SCOPE_KEY) || "";
+    return /^[A-Za-z0-9_-]{1,64}$/.test(value) ? value : "";
+  } catch {
+    return "";
+  }
+}
+
+export async function clearDataCaches() {
+  try {
+    localStorage.removeItem(CACHE_SCOPE_KEY);
+  } catch {
+    /* 隐私模式下 localStorage 不可用 */
+  }
+  if (!window.caches) return;
+  try {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter((key) => key.startsWith("workbench-data-")).map((key) => caches.delete(key)));
+  } catch {
+    /* 清缓存失败不阻塞退出 */
+  }
+}
+
+/** /api/me 确认当前账号后更新缓存作用域；账号变化时先清掉旧账号的离线数据。 */
+export async function syncDataCacheScope(me) {
+  const account = me && me.account;
+  const id = account && account.id ? String(account.id).trim() : "";
+  const next = /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : "";
+  let previous = "";
+  try {
+    previous = localStorage.getItem(CACHE_SCOPE_KEY) || "";
+  } catch {
+    previous = "";
+  }
+  if (previous === next) return;
+  await clearDataCaches();
+  if (next) {
+    try {
+      localStorage.setItem(CACHE_SCOPE_KEY, next);
+    } catch {
+      /* 隐私模式下只能按登录态短暂使用内存 */
+    }
+  }
+}
+
+export async function redirectToLoginOnce() {
   if (!navigator.onLine || window.__wbKicked) return;
   window.__wbKicked = true;
-  // 会话失效时清掉离线 API 缓存，避免下一个登录账号看到上一个账号的缓存数据。
-  if (window.caches) {
-    caches.keys().then((keys) => keys.filter((key) => key.startsWith("workbench-data-")).forEach((key) => caches.delete(key))).catch(() => {});
-  }
+  // 会话失效时先清掉离线 API 缓存并等待完成，避免下一个登录账号看到上一个账号的缓存数据。
+  await clearDataCaches();
   location.href = "/workbench/";
 }
 
@@ -175,14 +221,24 @@ export function notePasswordGate(response, data) {
 }
 
 export async function request(path, options) {
-  const response = await fetch(path, options);
+  const baseOptions = options || {};
+  const method = String(baseOptions.method || "GET").toUpperCase();
+  const headers = new Headers(baseOptions.headers || {});
+  if (method === "GET" && !headers.has("X-Workbench-Cache-Scope")) {
+    const scope = dataCacheScope();
+    if (scope) headers.set("X-Workbench-Cache-Scope", scope);
+  }
+  const response = await fetch(path, { ...baseOptions, headers });
   let data = {};
   try {
     data = await response.json();
   } catch {
     data = {};
   }
-  if (response.status === 401) redirectToLoginOnce();
+  if (path === "/workbench/api/me" && response.ok && data && data.account) {
+    await syncDataCacheScope(data);
+  }
+  if (response.status === 401) await redirectToLoginOnce();
   notePasswordGate(response, data);
   if (!response.ok || data.ok === false) {
     throw apiError(response, data);
@@ -344,7 +400,7 @@ export async function submitPasswordGate() {
         }
       } else if (response.status === 401) {
         showError("会话已失效，请重新登录");
-        redirectToLoginOnce();
+        await redirectToLoginOnce();
         return;
       }
     } catch {
@@ -579,7 +635,7 @@ export async function uploadReferenceFile(param, fieldId, file) {
   const response = await fetch("/workbench/api/upload", { method: "POST", body: form });
   const data = await response.json().catch(() => ({}));
   notePasswordGate(response, data);
-  if (response.status === 401) redirectToLoginOnce();
+  if (response.status === 401) await redirectToLoginOnce();
   if (!response.ok || !data.name) {
     const error = apiError(response, data);
     if (!data.error) error.message = "上传失败";
@@ -674,7 +730,7 @@ export async function openReferenceGallery(param, fieldId) {
           errorData = {};
         }
         notePasswordGate(response, errorData);
-        if (response.status === 401) redirectToLoginOnce();
+        if (response.status === 401) await redirectToLoginOnce();
         const error = apiError(response, errorData);
         if (!errorData.error) error.message = `读取图片失败（HTTP ${response.status}）`;
         throw error;

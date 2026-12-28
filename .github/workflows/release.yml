@@ -1,15 +1,14 @@
 name: 自动发布
 
-# 每次 push 到 main：自动递增版本号 → 更新 version.json → 打包签名 Release APK
-# → 提交版本号并打 Tag → 发布 GitHub Release 并上传 APK。
-# 后续只要普通 git push 到 main，手机 App 的「检查更新」就能看到并下载新版本。
+# 每次 push 到 main：自动递增版本号 → 无密钥构建未签名 APK → 隔离签名 job 用 keystore 签名
+# → 发布 job 提交版本号、打 Tag 并发布 GitHub Release。仓库构建代码不接触 keystore。
 on:
   push:
     branches: [ main ]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 # 同一个分支的发布串行执行，避免两个版本互相打 Tag 冲突
 concurrency:
@@ -17,17 +16,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: 版本递增并发布
+  build:
+    name: 自检、测试与构建未签名 APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      code: ${{ steps.ver.outputs.code }}
+      tag: ${{ steps.ver.outputs.tag }}
+      apk_name: ${{ steps.ver.outputs.apk_name }}
+      reuse: ${{ steps.ver.outputs.reuse }}
 
     steps:
-      - name: 检出代码
+      - name: 检出代码（只读凭据，不持久化）
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          ref: main
-          token: ${{ secrets.GITHUB_TOKEN }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: 安装 JDK 17
         uses: actions/setup-java@v4
@@ -71,20 +78,6 @@ jobs:
           REUSE_VERSION: ${{ steps.detect.outputs.reuse }}
         run: python3 tools/ci_release.py
 
-      - name: 准备签名 keystore
-        env:
-          KEYSTORE_BASE64: ${{ secrets.COMFYWORKBENCH_KEYSTORE_BASE64 }}
-        run: |
-          set -euo pipefail
-          if [ -z "${KEYSTORE_BASE64:-}" ]; then
-            echo "::error::缺少仓库 Secret：COMFYWORKBENCH_KEYSTORE_BASE64（当前 App 使用的签名 keystore 的 base64）"
-            exit 1
-          fi
-          mkdir -p "$RUNNER_TEMP/signing"
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
-          chmod 600 "$RUNNER_TEMP/signing/release.keystore"
-          chmod +x android/gradlew
-
       - name: 安装 Python 3.13
         uses: actions/setup-python@v5
         with:
@@ -103,31 +96,104 @@ jobs:
           cd android
           ./gradlew :app:testDebugUnitTest :app:lintDebug --no-daemon --stacktrace
 
-      - name: 构建 Release APK
+      - name: 构建未签名 Release APK
         env:
-          COMFYWORKBENCH_KEYSTORE_PATH: ${{ runner.temp }}/signing/release.keystore
-          # 与本地 release 共用的 debug keystore 使用公开固定的默认口令/别名
-          COMFYWORKBENCH_KEYSTORE_PASSWORD: android
-          COMFYWORKBENCH_KEY_ALIAS: androiddebugkey
-          COMFYWORKBENCH_KEY_PASSWORD: android
+          COMFYWORKBENCH_UNSIGNED: "1"
         run: |
           set -euo pipefail
+          chmod +x android/gradlew
           cd android
           ./gradlew :app:assembleRelease -x lintVitalRelease --no-daemon --stacktrace
           ls -l app/build/outputs/apk/release/
+          APK="app/build/outputs/apk/release/app-release-unsigned.apk"
+          [ -f "$APK" ] || { echo "::error::没找到未签名产物 $APK"; exit 1; }
+          cp "$APK" "../ComfyWorkbench-unsigned.apk"
 
-      - name: 校验签名并重命名 APK
-        env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+      - name: 准备发布用版本文件
         run: |
           set -euo pipefail
-          APK="android/app/build/outputs/apk/release/app-release.apk"
-          [ -f "$APK" ] || { echo "::error::没找到产物 $APK"; ls -l android/app/build/outputs/apk/release/; exit 1; }
+          mkdir -p release-meta
+          cp version.json release-meta/version.json
+          cp android/app/build.gradle.kts release-meta/build.gradle.kts
+
+      - name: 上传未签名 APK 与版本文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-apk
+          path: ComfyWorkbench-unsigned.apk
+          if-no-files-found: error
+
+      - name: 上传版本文件
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: release-meta/
+          if-no-files-found: error
+
+  sign:
+    name: 校验签名并生成发布 APK
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: 安装 JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 安装 Android build-tools
+        uses: android-actions/setup-android@v3
+        with:
+          packages: 'build-tools;36.0.0'
+
+      - name: 下载未签名 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: unsigned-apk
+          path: signing-input
+
+      - name: 准备签名 keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.COMFYWORKBENCH_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KEYSTORE_BASE64:-}" ]; then
+            echo "::error::缺少仓库 Secret：COMFYWORKBENCH_KEYSTORE_BASE64"
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/signing"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/signing/release.keystore"
+          chmod 600 "$RUNNER_TEMP/signing/release.keystore"
+
+      - name: 使用隔离密钥签名并校验 APK
+        env:
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
+          KS_PASS: ${{ secrets.COMFYWORKBENCH_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.COMFYWORKBENCH_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.COMFYWORKBENCH_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${KS_PASS:-}" ] || [ -z "${KEY_PASS:-}" ]; then
+            echo "::error::缺少仓库 Secret：COMFYWORKBENCH_KEYSTORE_PASSWORD / COMFYWORKBENCH_KEY_PASSWORD"
+            exit 1
+          fi
+          ALIAS="${KEY_ALIAS:-androiddebugkey}"
           SDK="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          ZIPALIGN="$SDK/build-tools/36.0.0/zipalign"
           APKSIGNER="$SDK/build-tools/36.0.0/apksigner"
+          [ -x "$ZIPALIGN" ] || { echo "::error::没找到 zipalign：$ZIPALIGN"; exit 1; }
           [ -x "$APKSIGNER" ] || { echo "::error::没找到 apksigner：$APKSIGNER"; exit 1; }
-          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 -i 'SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
+          "$ZIPALIGN" -f -p 4 signing-input/ComfyWorkbench-unsigned.apk aligned.apk
+          "$APKSIGNER" sign \
+            --ks "$RUNNER_TEMP/signing/release.keystore" \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass env:KS_PASS \
+            --key-pass env:KEY_PASS \
+            --out "$APK_NAME" \
+            aligned.apk
+          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK_NAME" | grep -m1 -i 'SHA-256 digest' | awk '{print $NF}' | tr -d ':' | tr 'A-F' 'a-f')
           EXPECTED="6db22352744ef56270bbc8e1c166d51a601af962c48edcc05893f87585146f3e"
           echo "实际签名指纹: $ACTUAL"
           echo "期望签名指纹: $EXPECTED"
@@ -135,15 +201,57 @@ jobs:
             echo "::error::签名指纹不匹配！该 APK 无法覆盖安装旧版本，停止发布。"
             exit 1
           fi
-          cp "$APK" "$APK_NAME"
           echo "APK: $APK_NAME ($(stat -c%s "$APK_NAME") 字节)"
           sha256sum "$APK_NAME"
 
-      - name: 写入 APK SHA-256 到 version.json
+      - name: 上传已签名 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: signed-apk
+          path: ${{ needs.build.outputs.apk_name }}
+          if-no-files-found: error
+
+      - name: 上传构建产物备份
+        uses: actions/upload-artifact@v4
+        with:
+          name: ComfyWorkbench-${{ needs.build.outputs.version }}
+          path: ${{ needs.build.outputs.apk_name }}
+          if-no-files-found: error
+
+  publish:
+    name: 提交版本号、打 Tag 并发布 Release
+    needs: [ build, sign ]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: 检出代码（发布凭据仅在本 job 使用）
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 下载已签名 APK
+        uses: actions/download-artifact@v4
+        with:
+          name: signed-apk
+          path: dist
+
+      - name: 下载发布用版本文件
+        uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release-meta
+
+      - name: 写回版本文件与 APK SHA-256
         env:
-          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
         run: |
           set -euo pipefail
+          cp release-meta/version.json version.json
+          cp release-meta/build.gradle.kts android/app/build.gradle.kts
+          cp "dist/$APK_NAME" "$APK_NAME"
           SHA=$(sha256sum "$APK_NAME" | awk '{print $1}')
           python3 - "$SHA" <<'PY'
           import json, sys
@@ -159,9 +267,9 @@ jobs:
 
       - name: 提交版本号、更新日志并打 Tag
         env:
-          VERSION: ${{ steps.ver.outputs.version }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          REUSE: ${{ steps.ver.outputs.reuse }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          REUSE: ${{ needs.build.outputs.reuse }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -169,11 +277,11 @@ jobs:
           if [ "${REUSE:-0}" = "1" ]; then
             # 重跑复用已有 Tag 时，如果重新构建出的 APK 哈希变化，只更新 main 上的 version.json，
             # 避免 App 校验值停留在旧文件上；不移动已有 Tag。
-            if git diff --quiet -- version.json; then
+            if git diff --quiet -- version.json android/app/build.gradle.kts; then
               echo "version.json 无需更新"
               exit 0
             fi
-            git add version.json
+            git add version.json android/app/build.gradle.kts
             git commit -m "chore(release): update apk checksum [skip ci]"
             git push origin HEAD:refs/heads/main
             echo "已更新 version.json 中的 APK 校验值"
@@ -189,9 +297,9 @@ jobs:
       - name: 创建或更新 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.ver.outputs.version }}
-          TAG: ${{ steps.ver.outputs.tag }}
-          APK_NAME: ${{ steps.ver.outputs.apk_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          APK_NAME: ${{ needs.build.outputs.apk_name }}
         run: |
           set -euo pipefail
           jq -r '.updateLog' version.json > "$RUNNER_TEMP/notes.md"
@@ -204,10 +312,3 @@ jobs:
           else
             gh release create "$TAG" "$APK_NAME" --title "$TITLE" --notes-file "$RUNNER_TEMP/notes.md"
           fi
-
-      - name: 上传构建产物备份
-        uses: actions/upload-artifact@v4
-        with:
-          name: ComfyWorkbench-${{ steps.ver.outputs.version }}
-          path: ${{ steps.ver.outputs.apk_name }}
-          if-no-files-found: error

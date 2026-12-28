@@ -164,7 +164,9 @@ object GitHubReleaseLogs {
                 val error = conn.errorStream?.bufferedReader()?.use { it.readText() }?.take(160).orEmpty()
                 return@withContext Result.failure(IllegalStateException("GitHub API $code：$error"))
             }
-            val json = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            val json = conn.inputStream.use {
+                HttpLimits.readText(it, 2 * 1024 * 1024, "GitHub 发布列表")
+            }
             val array = JSONArray(json)
             val releases = buildList {
                 for (i in 0 until array.length()) {

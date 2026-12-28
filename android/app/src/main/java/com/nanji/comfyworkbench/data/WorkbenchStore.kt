@@ -612,6 +612,8 @@ object WorkbenchStore {
                 put("parent_id", p.parentId)
                 put("themes", JSONArray(p.themes))
                 put("themed", p.themed)
+                put("category_locked", p.categoryLocked)
+                p.canManage?.let { put("can_manage", it) } ?: put("can_manage", JSONObject.NULL)
             })
         }
     }
@@ -636,6 +638,8 @@ object WorkbenchStore {
             category = o.optString("category").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             categoryLabel = o.optString("category_label").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
             parentId = o.optString("parent_id").takeIf { it.isNotBlank() && it != "null" }.orEmpty(),
+            categoryLocked = o.optBoolean("category_locked", false),
+            canManage = if (o.has("can_manage") && !o.isNull("can_manage")) o.optBoolean("can_manage", false) else null,
             themes = themes,
             themed = o.optBoolean("themed", themes.isNotEmpty()),
         )

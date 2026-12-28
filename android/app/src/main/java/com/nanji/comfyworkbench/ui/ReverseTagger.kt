@@ -65,7 +65,9 @@ import com.nanji.comfyworkbench.data.prepareImageBytesForUpload
 import com.nanji.comfyworkbench.data.prepareImageForUpload
 import com.nanji.comfyworkbench.data.randomSeedKeysForSubmit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * 图片反推 + 自动扩写底部弹层：
@@ -132,7 +134,7 @@ fun ReverseTagSheet(
 
     suspend fun runPipeline(prepared: UploadImage) {
         preview = runCatching {
-            BitmapFactory.decodeByteArray(prepared.bytes, 0, prepared.bytes.size)?.asImageBitmap()
+            withContext(Dispatchers.IO) { decodePreviewBitmap(prepared.bytes) }
         }.getOrNull()
         hasImage = true
         error = null
@@ -684,3 +686,18 @@ private fun isNegativeSpec(spec: ParamSpec): Boolean =
     spec.key.contains("negative", ignoreCase = true) ||
         spec.label.contains("负面") ||
         spec.label.contains("反向")
+
+/** 预览图按 2 的幂采样解码，避免主线程/整图解码大图或 GIF 造成卡顿与 OOM。 */
+private fun decodePreviewBitmap(bytes: ByteArray): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    val longest = maxOf(bounds.outWidth, bounds.outHeight)
+    var sample = 1
+    while (longest / (sample * 2) >= 1280) sample *= 2
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+    }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}

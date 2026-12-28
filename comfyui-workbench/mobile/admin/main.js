@@ -2,7 +2,7 @@
 
 /** 工作台 PC 管理页入口：路由、侧栏、主题、改密门禁与面板初始化。 */
 
-import { api, el, redirectToLoginOnce, setPasswordRequiredHandler } from "./api.js";
+import { api, clearDataCaches, el, redirectToLoginOnce, setPasswordRequiredHandler, syncDataCacheScope } from "./api.js";
 import { action, bindDialog, setPollState, wbConfirm, wbNotify } from "./ui.js";
 import {
   PANEL_META,
@@ -84,6 +84,7 @@ function initSidebar() {
 /* ══════════ 账号信息 / 退出 ══════════ */
 function applyMe(data) {
   state.me = data || null;
+  syncDataCacheScope(data).catch(() => {});
   const account = (data && data.account) || {};
   const name = account.username || (data && data.admin ? "admin" : "用户");
   if (el("side-user-name")) el("side-user-name").textContent = name;
@@ -104,6 +105,7 @@ function initLogout() {
     } catch {
       /* 即使请求失败也回到登录页 */
     }
+    await clearDataCaches();
     location.href = "/workbench/";
   });
 }
@@ -284,7 +286,7 @@ async function submitPasswordChange() {
         }
       } else if (response.status === 401) {
         setPasswordError("会话已失效，请重新登录");
-        redirectToLoginOnce();
+        await redirectToLoginOnce();
         return;
       }
     } catch {
@@ -323,7 +325,7 @@ async function checkAccount() {
     const response = await fetch("/workbench/api/me");
     const data = await response.json().catch(() => ({}));
     if (response.status === 401) {
-      redirectToLoginOnce();
+      await redirectToLoginOnce();
       return true;
     }
     if (

@@ -4,6 +4,6 @@
         name="update_apk"
         path="Download/" />
     <cache-path
-        name="cache"
-        path="/" />
+        name="shared"
+        path="shared/" />
 </paths>

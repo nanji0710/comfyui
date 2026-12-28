@@ -1,4 +1,4 @@
-import { THEME_CYCLE, THEME_KEY, actionbar, adminFrame, applyThemePreference, backBtn, batchGroup, closeReferenceGallery, generateBtn, isLimited, onSaveValues, perfChip, perfPanel, request, runtime, saveBtn, setResetHandler, startPerfPoll, state, stopAllAppPolling, tabbar, themeLabel, themePreference, toast, view, viewerReuse } from "./views/core.js";
+import { THEME_CYCLE, THEME_KEY, actionbar, adminFrame, applyThemePreference, backBtn, batchGroup, clearDataCaches, closeReferenceGallery, generateBtn, isLimited, onSaveValues, perfChip, perfPanel, request, runtime, saveBtn, setResetHandler, startPerfPoll, state, stopAllAppPolling, tabbar, themeLabel, themePreference, toast, view, viewerReuse } from "./views/core.js";
 import { hideAdminFrame, showAdminTab } from "./views/ui-nav.js";
 import { loadLimit, renderBatchButtons, showList, startLimitPoll } from "./views/list.js";
 import { ensureFavorites, galleryState } from "./views/gallery-state.js";
@@ -89,14 +89,7 @@ view.addEventListener("click", async (event) => {
     } catch {
       /* 服务端会话已经失效也不影响：本地照样回登录页 */
     }
-    if (window.caches) {
-      try {
-        const keys = await caches.keys();
-        await Promise.all(keys.filter((key) => key.startsWith("workbench-data-")).map((key) => caches.delete(key)));
-      } catch {
-        /* 清缓存失败不阻塞退出 */
-      }
-    }
+    await clearDataCaches();
     location.href = "/workbench/";
     return;
   }

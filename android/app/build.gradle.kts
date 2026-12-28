@@ -9,6 +9,8 @@ android {
     compileSdk = 36
 
     val ciKeystorePath = System.getenv("COMFYWORKBENCH_KEYSTORE_PATH").orEmpty()
+    // CI 构建阶段只产出未签名 APK，由隔离的签名 job 用 apksigner 签名，仓库构建代码接触不到 keystore。
+    val unsignedRelease = System.getenv("COMFYWORKBENCH_UNSIGNED") == "1"
     signingConfigs {
         if (ciKeystorePath.isNotBlank()) {
             create("release") {
@@ -37,10 +39,10 @@ android {
         release {
             // 本地默认使用本机 debug 证书签名 release（覆盖安装旧版本不丢数据）；
             // CI 通过 COMFYWORKBENCH_KEYSTORE_PATH 注入同一把签名 keystore。
-            signingConfig = if (ciKeystorePath.isNotBlank()) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            signingConfig = when {
+                unsignedRelease -> null
+                ciKeystorePath.isNotBlank() -> signingConfigs.getByName("release")
+                else -> signingConfigs.getByName("debug")
             }
             isMinifyEnabled = true
             isShrinkResources = true

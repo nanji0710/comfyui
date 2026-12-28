@@ -5,6 +5,7 @@
 """
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import time
@@ -42,8 +43,15 @@ def main():
         shutil.rmtree(os.path.join(HERE, ".sandbox"), ignore_errors=True)
     # 端口上已经有实例（上一次没退干净 / 别的审计脚本起的沙箱）时，别再起第二个：
     # 新实例绑不上端口会静默失败，测试就会打到那个旧实例上，结果不可信。
-    if wait_health(timeout=1.5):
-        print(f"selftest: 端口 {PORT} 上已经有实例在跑，先结束它再跑（可能是上一次测试或审计脚本留下的）")
+    def port_busy(port):
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.4):
+                return True
+        except OSError:
+            return False
+
+    if wait_health(timeout=1.5) or any(port_busy(p) for p in (int(PORT), 8190, 8191)):
+        print(f"selftest: 端口 {PORT}/8190/8191 上已经有实例在跑，先结束它再跑（可能是上一次测试或审计脚本留下的）")
         return 1
     server = subprocess.Popen([PYTHON, os.path.join(HERE, "run.py")], env=env)
     try:

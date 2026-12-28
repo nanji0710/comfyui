@@ -152,11 +152,19 @@ def collect_changelog(base_tag):
     return bullets
 
 
+def _safe_output_value(value):
+    text = str(value)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in text):
+        raise SystemExit(f"发布输出包含非法控制字符: {value!r}")
+    return text
+
+
 def write_outputs(values):
+    clean = {k: _safe_output_value(v) for k, v in values.items()}
     path = os.environ.get("GITHUB_OUTPUT")
     if path:
         with open(path, "a", encoding="utf-8") as f:
-            for k, v in values.items():
+            for k, v in clean.items():
                 f.write(f"{k}={v}\n")
     for k, v in values.items():
         print(f"{k}={v}")
@@ -186,6 +194,7 @@ def main():
 
     reuse = os.environ.get("REUSE_VERSION", "").strip() == "1"
     if reuse:
+        parse_version(name_json)
         version = name_json
         code = code_json
         tag = f"v{version}"

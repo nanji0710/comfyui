@@ -99,8 +99,15 @@ class ApkDownloadManager(private val context: Context) {
             if (responseCode != HttpURLConnection.HTTP_OK || connection == null) {
                 throw Exception("服务器返回 $responseCode，请检查下载链接是否正确")
             }
+            val expected = expectedSha256.trim().lowercase()
+            if (!isValidSha256Hex(expected)) {
+                throw ApkIntegrityException("缺少有效的 APK SHA-256 校验值，已停止下载")
+            }
             val active = connection
             val totalSize = active.contentLengthLong
+            if (totalSize > MAX_APK_BYTES) {
+                throw IllegalArgumentException("安装包大小异常，已停止下载")
+            }
             var downloaded = 0L
             val digest = MessageDigest.getInstance("SHA-256")
             val buffer = ByteArray(8192)
@@ -115,6 +122,9 @@ class ApkDownloadManager(private val context: Context) {
                         output.write(buffer, 0, bytesRead)
                         digest.update(buffer, 0, bytesRead)
                         downloaded += bytesRead
+                        if (downloaded > MAX_APK_BYTES) {
+                            throw IllegalArgumentException("安装包大小超出上限，已停止下载")
+                        }
                         val now = System.currentTimeMillis()
                         val elapsed = now - lastUpdateTime
                         if (elapsed >= 200) {
@@ -135,11 +145,8 @@ class ApkDownloadManager(private val context: Context) {
             connection = null
 
             val actualSha = digest.digest().joinToString("") { "%02x".format(it) }
-            val expected = expectedSha256.trim().lowercase()
-            if (expected.isNotBlank()) {
-                if (!isValidSha256Hex(expected) || actualSha != expected) {
-                    throw ApkIntegrityException("APK 校验失败（SHA-256 不匹配），已删除下载文件")
-                }
+            if (actualSha != expected) {
+                throw ApkIntegrityException("APK 校验失败（SHA-256 不匹配），已删除下载文件")
             }
             val total = if (totalSize > 0) totalSize else target.length()
             onProgress(Progress(target.length(), total, 100, 0.0))
@@ -192,6 +199,8 @@ class ApkDownloadManager(private val context: Context) {
     }
 
 }
+
+private const val MAX_APK_BYTES = 256L * 1024 * 1024
 
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0) return "0 KB"

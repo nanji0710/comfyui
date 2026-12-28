@@ -108,6 +108,8 @@ class GenerationIslandService : Service() {
             }
         } catch (t: Throwable) {
             Log.w(TAG, "startForeground failed: ${t.javaClass.simpleName}")
+            running = false
+            stopSelf()
             return START_NOT_STICKY
         }
         running = true
