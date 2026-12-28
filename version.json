@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.12",
-  "versionCode": 118,
+  "versionName": "1.1.13",
+  "versionCode": 119,
   "updateDate": "2026-12-28",
-  "updateLog": "v1.1.12 更新\n- test(tls): 证书复用自检改用 openssl 兼容 CI 精简环境\n- fix(tls): 固定公钥身份避免局域网 IP 变化影响 Tailscale 登录",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.12/ComfyWorkbench-1.1.12.apk",
-  "apkSha256": "99fac40c2bea1fc29b051efea6e905acc4f8bb103de80ffdb57d62d52d5bf7cf"
+  "updateLog": "v1.1.13 更新\n- Android 私网线路以 /api/health 的 LAN 证书 SPKI 作为同 server_id 锚点，系统 CA 证书不再固定叶子 SPKI 并阻止自签降级，主机名校验前不写 pin；RunMonitor 与令牌缓存跨 Activity/实例同步。\\n- 发布工作流拆成 build/sign/publish 三个隔离 job，未签名产物交由独立 job 用轮换口令后的 keystore 签名，仓库构建代码不再接触签名密钥。\\n- Service Worker 数据缓存按账号作用域隔离并移除 /api/me 缓存，退出/401/换号等待清理；小黑盒档案按账号隔离，安装身份只淘汰过期记录，增加账号级限流、响应大小上限与线性图片计数。\\n- 后端 config.json 损坏时拒绝写入并保留原文件，登录验密移出事件循环，生成/上传/反推/本地模型增加配额限流，下载改为流式；同步收紧路径校验、API no-store 与自检沙箱保护。\\n- 同步更新 Android 低优先级稳定性修复、回归自检（279 项）以及 README 与交接文档。",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.13/ComfyWorkbench-1.1.13.apk",
+  "apkSha256": "16f6f6652ab3b23e432c8732ee9bdc6f6aef89ed0251a7eef83105f2b138ea6e"
 }
