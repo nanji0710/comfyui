@@ -1,8 +1,8 @@
 {
-  "versionName": "1.1.11",
-  "versionCode": 117,
+  "versionName": "1.1.12",
+  "versionCode": 118,
   "updateDate": "2026-12-28",
-  "updateLog": "v1.1.11 更新\n- fix(xhh): 修复推荐流排序分页与识别弹层下滑隐藏",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.11/ComfyWorkbench-1.1.11.apk",
-  "apkSha256": "8e0fc49606d703831d8f785a06ed38e11e45cd5ccf3d6eda626ede048a3d644d"
+  "updateLog": "v1.1.12 更新\n- test(tls): 证书复用自检改用 openssl 兼容 CI 精简环境\n- fix(tls): 固定公钥身份避免局域网 IP 变化影响 Tailscale 登录",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v1.1.12/ComfyWorkbench-1.1.12.apk",
+  "apkSha256": "99fac40c2bea1fc29b051efea6e905acc4f8bb103de80ffdb57d62d52d5bf7cf"
 }
