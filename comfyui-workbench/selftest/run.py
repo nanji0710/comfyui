@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import sys
+from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "stubs"))
@@ -45,6 +46,7 @@ fake = web.Application()
 SUBMITTED: list[dict] = []
 HISTORY: dict[str, dict] = {}
 RUNNING: list[str] = []
+PENDING: list[str] = []
 _counter = {"n": 0}
 
 
@@ -78,7 +80,7 @@ fake.router.add_get("/__history", lambda request: web.json_response(HISTORY))
 async def fake_queue(request: web.Request) -> web.Response:
     return web.json_response({
         "queue_running": [[i, pid, {}, {}, []] for i, pid in enumerate(RUNNING)],
-        "queue_pending": [],
+        "queue_pending": [[i, pid, {}, {}, []] for i, pid in enumerate(PENDING)],
     })
 
 
@@ -88,8 +90,15 @@ async def fake_set_running(request: web.Request) -> web.Response:
     return web.json_response({"ok": True, "running": RUNNING})
 
 
+async def fake_set_pending(request: web.Request) -> web.Response:
+    body = await request.json()
+    PENDING[:] = [str(item) for item in (body.get("ids") or [])]
+    return web.json_response({"ok": True, "pending": PENDING})
+
+
 fake.router.add_get("/queue", fake_queue)
 fake.router.add_post("/__running", fake_set_running)
+fake.router.add_post("/__pending", fake_set_pending)
 
 # ── 假的 ComfyUI WebSocket：让插件的进度监听线程连上来，测试可通过 /__progress 推事件 ──
 import asyncio  # noqa: E402
@@ -148,7 +157,15 @@ server.PromptServer.instance.routes = web.RouteTableDef()
 server.PromptServer.instance.port = PORT
 
 # ── 假 Ollama：给主题自动分类提供确定性响应 ──
-_OLLAMA_STATS = {"chat": 0, "generate": 0}
+_OLLAMA_STATS = {"chat": 0, "generate": 0, "loaded": False, "keep_alive_zero": 0}
+
+
+def _zero_keep_alive(value: Any) -> bool:
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, (int, float)):
+        return value <= 0
+    return str(value or "").strip().lower() in ("0", "0s", "0m", "0h")
 
 
 def _mock_theme_labels(text: str) -> list[str]:
@@ -180,6 +197,11 @@ async def mock_ollama_chat(request: web.Request) -> web.Response:
         body = await request.json()
     except Exception:
         body = {}
+    if _zero_keep_alive(body.get("keep_alive")):
+        _OLLAMA_STATS["keep_alive_zero"] += 1
+        _OLLAMA_STATS["loaded"] = False
+    else:
+        _OLLAMA_STATS["loaded"] = True
     system = ""
     content = ""
     for message in body.get("messages") or []:
@@ -211,6 +233,12 @@ async def mock_ollama_chat(request: web.Request) -> web.Response:
 
 async def mock_ollama_generate(request: web.Request) -> web.Response:
     _OLLAMA_STATS["generate"] += 1
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if _zero_keep_alive(body.get("keep_alive")):
+        _OLLAMA_STATS["loaded"] = False
     return web.json_response({"done": True})
 
 

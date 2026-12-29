@@ -1,5 +1,17 @@
 package com.nanji.comfyworkbench.ui
-
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.LinearEasing
 import android.graphics.BitmapFactory
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -8,6 +20,7 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +31,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -66,24 +80,24 @@ import com.nanji.comfyworkbench.data.prepareImageForUpload
 import com.nanji.comfyworkbench.data.randomSeedKeysForSubmit
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * 图片反推 + 自动扩写底部弹层：
+ * 图片反推 + 自动扩写独立页面（对齐 V3 HTML）：
  * 选图 → 上传 input → WD14 识别英文标签 → 自动交给本机 Ollama 扩写 →
  * 输出框直接显示可编辑的自然语言提示词，可选择模型直接生成图片。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ReverseTagSheet(
+fun ReverseTagPage(
     api: WorkbenchApi,
     templates: List<TemplateInfo>,
     autoSource: String? = null,
     onOpenTemplate: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
@@ -106,7 +120,13 @@ fun ReverseTagSheet(
     var selectedModelId by remember { mutableStateOf("") }
     var sourceSheet by remember { mutableStateOf(false) }
     var gallerySheet by remember { mutableStateOf(false) }
+    var modelSheet by remember { mutableStateOf(false) }
     var autoSourceHandled by remember { mutableStateOf(false) }
+    var lastPrepared by remember { mutableStateOf<UploadImage?>(null) }
+    var pipelineJob by remember { mutableStateOf<Job?>(null) }
+    // 每次选图/识别递增；取消或重新选图后，旧协程即使刚好返回也不会写回过期结果。
+    var pipelineSerial by remember { mutableStateOf(0) }
+    var saved by remember { mutableStateOf(false) }
 
     /** 分类结果按九大分类拼接成生成用提示词；扩写失败时退回可编辑的原始标签。 */
     fun currentPrompt(): String {
@@ -132,10 +152,11 @@ fun ReverseTagSheet(
         }
     }
 
-    suspend fun runPipeline(prepared: UploadImage) {
+    suspend fun runPipeline(prepared: UploadImage, serial: Int) {
         preview = runCatching {
             withContext(Dispatchers.IO) { decodePreviewBitmap(prepared.bytes) }
         }.getOrNull()
+        if (serial != pipelineSerial) return
         hasImage = true
         error = null
         expandError = null
@@ -145,6 +166,7 @@ fun ReverseTagSheet(
         categories = emptyList()
         saveError = null
         saving = false
+        saved = false
         uploadedName = ""
         try {
             status = "上传图片…"
@@ -153,8 +175,10 @@ fun ReverseTagSheet(
                 "wd14_${System.currentTimeMillis()}.${prepared.extension}",
                 prepared.mime,
             )
+            if (serial != pipelineSerial) return
             status = "正在识别图片标签…"
             val tags = api.reverseTag(uploadedName).trim()
+            if (serial != pipelineSerial) return
             rawTags = tags
             if (tags.isBlank()) {
                 error = "没有识别出标签，可以换一张图再试"
@@ -163,6 +187,7 @@ fun ReverseTagSheet(
             status = "正在按分类扩写提示词…"
             try {
                 val expanded = api.expandPrompt(tags)
+                if (serial != pipelineSerial) return
                 if (expanded.categories.isNotEmpty()) {
                     categories = expanded.categories
                     output = ""
@@ -174,55 +199,103 @@ fun ReverseTagSheet(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (serial != pipelineSerial) return
                 expandError = e.message ?: "扩写失败：未知错误"
                 categories = emptyList()
                 output = tags
             }
         } finally {
-            busy = false
-            status = ""
+            if (serial == pipelineSerial) {
+                busy = false
+                status = ""
+            }
         }
+    }
+
+    fun launchPipeline(prepared: UploadImage, existingSerial: Int? = null) {
+        if (generating || saving) return
+        val serial = existingSerial ?: (pipelineSerial + 1).also { pipelineSerial = it }
+        lastPrepared = prepared
+        busy = true
+        error = null
+        pipelineJob = scope.launch {
+            try {
+                runPipeline(prepared, serial)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (serial == pipelineSerial) {
+                    busy = false
+                    status = ""
+                    error = e.message ?: "识别失败：未知错误"
+                }
+            } finally {
+                if (serial == pipelineSerial) pipelineJob = null
+            }
+        }
+    }
+
+    fun cancelPipeline() {
+        pipelineSerial += 1
+        pipelineJob?.cancel()
+        pipelineJob = null
+        busy = false
+        status = ""
+        error = "已取消识别，可重试"
     }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        if (busy || generating) return@rememberLauncherForActivityResult
+        if (busy || generating || saving) return@rememberLauncherForActivityResult
+        val serial = pipelineSerial + 1
+        pipelineSerial = serial
         busy = true
         status = "读取图片…"
         error = null
-        scope.launch {
+        pipelineJob = scope.launch {
             try {
                 val prepared = prepareImageForUpload(context, uri)
-                runPipeline(prepared)
+                if (serial != pipelineSerial) return@launch
+                busy = false
+                launchPipeline(prepared, serial)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                busy = false
-                status = ""
-                error = e.message ?: "读取图片失败"
+                if (serial == pipelineSerial) {
+                    busy = false
+                    status = ""
+                    error = e.message ?: "读取图片失败"
+                }
             }
         }
     }
 
     fun startFromGallery(image: ImageRef) {
-        if (busy || generating) return
+        if (busy || generating || saving) return
         gallerySheet = false
+        val serial = pipelineSerial + 1
+        pipelineSerial = serial
         busy = true
         status = "读取作品…"
         error = null
         expandError = null
         generateError = null
-        scope.launch {
+        pipelineJob = scope.launch {
             try {
                 val bytes = api.download(image)
+                if (serial != pipelineSerial) return@launch
                 val prepared = prepareImageBytesForUpload(bytes, image.filename)
-                runPipeline(prepared)
+                if (serial != pipelineSerial) return@launch
+                busy = false
+                launchPipeline(prepared, serial)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                busy = false
-                status = ""
-                error = e.message ?: "读取作品失败"
+                if (serial == pipelineSerial) {
+                    busy = false
+                    status = ""
+                    error = e.message ?: "读取作品失败"
+                }
             }
         }
     }
@@ -348,6 +421,7 @@ fun ReverseTagSheet(
                     result.skipped > 0 || result.duplicate -> "提示词库已有，已跳过"
                     else -> "没有新增提示词"
                 }
+                if (result.saved > 0 || result.duplicate || result.skipped > 0) saved = true
                 Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
             } catch (e: CancellationException) {
                 throw e
@@ -359,294 +433,634 @@ fun ReverseTagSheet(
         }
     }
 
-    BackHandler(enabled = true) { if (!busy && !generating && !saving) onDismiss() }
+    val busyLocked = busy || generating || saving
+    val tagCount = remember(rawTags) {
+        rawTags.split(Regex("[,\\n]")).count { it.isNotBlank() }
+    }
+    val infinite = rememberInfiniteTransition()
+    val barProgress by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1200, easing = LinearEasing), RepeatMode.Restart),
+    )
 
-    ModalBottomSheet(
-        onDismissRequest = { if (!busy && !generating && !saving) onDismiss() },
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
+    BackHandler(enabled = true) { if (!busyLocked) onDismiss() }
+
+    Dialog(
+        onDismissRequest = { if (!busyLocked) onDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .verticalScroll(rememberScrollState())
-                .padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    "图片反推",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = WbColors.Ink,
-                    modifier = Modifier.weight(1f),
-                )
-                Box(
-                    Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(WbColors.Fill)
-                        .clickable(enabled = !busy && !generating && !saving, interactionSource = null, indication = null) { onDismiss() },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.InkSoft)
-                }
-            }
-            Spacer(Modifier.height(14.dp))
-
-            if (preview != null) {
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .height(210.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(WbColors.Fill),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        bitmap = preview!!,
-                        contentDescription = "待反推图片",
-                        modifier = Modifier.fillMaxWidth().height(210.dp),
-                        contentScale = ContentScale.Fit,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-            }
-
-            WbButton(
-                onClick = {
-                    if (!busy && !generating && !saving) sourceSheet = true
-                },
-                enabled = !busy && !generating && !saving,
-                filled = !hasImage,
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(vertical = 12.dp),
+        Box(Modifier.fillMaxSize().background(WbColors.Bg)) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
-                if (busy) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        status.ifBlank { "处理中…" },
-                        color = if (!hasImage) Color.White else WbColors.BlueDeep,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                } else {
-                    WbIconView(WbIcon.Image, Modifier.size(16.dp), tint = if (!hasImage) Color.White else WbColors.BlueDeep)
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        if (hasImage) "重新选图" else "选择图片",
-                        color = if (!hasImage) Color.White else WbColors.BlueDeep,
-                        fontWeight = FontWeight.SemiBold,
-                        style = MaterialTheme.typography.labelLarge,
-                    )
-                }
-            }
-
-            error?.let {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WbColors.Danger,
-                    modifier = Modifier.fillMaxWidth(),
+                IosNavBar(
+                    title = "图片反推",
+                    backLabel = "返回",
+                    onBack = { if (!busyLocked) onDismiss() },
+                    trailing = {
+                        if (hasImage && !busyLocked) {
+                            NavTextButton(text = "重新选图", onClick = { sourceSheet = true })
+                        }
+                    },
                 )
-            }
-
-            if (categories.isNotEmpty() || output.isNotBlank() || (hasImage && !busy && rawTags.isNotBlank())) {
-                Spacer(Modifier.height(14.dp))
-                Text(
-                    "反推提示词（可编辑）",
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = WbColors.TextStrong,
-                )
-                if (categories.isNotEmpty()) {
-                    Spacer(Modifier.height(6.dp))
-                    categories.forEach { item ->
-                        Spacer(Modifier.height(6.dp))
-                        WbTextField(
-                            value = item.text,
-                            onValueChange = { updated ->
-                                categories = categories.map {
-                                    if (it.key == item.key) it.copy(text = updated) else it
-                                }
-                                generateError = null
-                                saveError = null
-                            },
-                            label = item.label,
-                            placeholder = "",
-                            minLines = 2,
-                            maxLines = 5,
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy && !generating && !saving,
-                        )
+                Column(
+                    Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .imePadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    // 流程步骤：选图 → 识别 → 扩写
+                    val stepIndex = when {
+                        !hasImage && !busy -> 0
+                        busy || rawTags.isBlank() -> 1
+                        else -> 2
                     }
-                } else {
-                    Spacer(Modifier.height(6.dp))
-                    WbTextField(
-                        value = output,
-                        onValueChange = { output = it; generateError = null; saveError = null },
-                        label = "",
-                        placeholder = "自动识别并扩写后的提示词会显示在这里",
-                        minLines = 5,
-                        maxLines = 10,
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy && !generating && !saving,
-                    )
-                }
-                expandError?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "扩写失败：$message",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WbColors.Danger,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    WbButton(
-                        onClick = { retryExpand() },
-                        enabled = !busy && !generating && !saving,
-                        modifier = Modifier.fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 10.dp),
-                    ) {
-                        WbIconView(WbIcon.Refresh, Modifier.size(15.dp), tint = WbColors.BlueDeep)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "重试扩写",
-                            color = WbColors.BlueDeep,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-                saveError?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        "保存失败：$message",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WbColors.Danger,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (modelOptions.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Text(
-                        "选择生成模型",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                        fontWeight = FontWeight.Bold,
-                        color = WbColors.TextStrong,
-                    )
-                    Spacer(Modifier.height(6.dp))
                     Row(
-                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        modelOptions.forEach { model ->
-                            ChoicePill(
-                                label = model.name,
-                                selected = selectedModelId == model.id,
-                                enabled = !busy && !generating && !saving,
-                                onClick = { selectedModelId = model.id; generateError = null },
-                            )
+                        listOf("选图", "识别", "扩写").forEachIndexed { index, label ->
+                            Row(
+                                Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 34.dp)
+                                    .clip(RoundedCornerShape(50))
+                                    .background(if (index == stepIndex) WbColors.BlueSoft else WbColors.Surface)
+                                    .border(
+                                        1.dp,
+                                        if (index == stepIndex) WbColors.Blue.copy(alpha = 0.36f) else WbColors.Line,
+                                        RoundedCornerShape(50),
+                                    ),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    "${index + 1}  $label",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    fontWeight = if (index == stepIndex) FontWeight.Bold else FontWeight.SemiBold,
+                                    color = when {
+                                        index == stepIndex -> WbColors.BlueInk
+                                        index < stepIndex -> WbColors.InkSoft
+                                        else -> WbColors.InkFaint
+                                    },
+                                )
+                            }
+                        }
+                    }
+
+                    when {
+                        busy -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(WbColors.Surface)
+                                    .border(1.dp, WbColors.Line, RoundedCornerShape(22.dp))
+                                    .padding(14.dp),
+                            ) {
+                                if (preview != null) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .height(180.dp)
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(WbColors.Fill),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Image(
+                                            bitmap = preview!!,
+                                            contentDescription = "正在处理的图片",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize(),
+                                        )
+                                        Box(
+                                            Modifier
+                                                .matchParentSize()
+                                                .background(Color(0x66000000)),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            CircularProgressIndicator(
+                                                Modifier.size(26.dp),
+                                                strokeWidth = 2.5.dp,
+                                                color = Color.White,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(12.dp))
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        status.ifBlank { "处理中…" },
+                                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WbColors.Ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Text(
+                                        "请稍候",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        color = WbColors.InkSoft,
+                                    )
+                                }
+                                Spacer(Modifier.height(9.dp))
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(WbColors.Track),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(barProgress.coerceIn(0f, 1f))
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(WbColors.Blue),
+                                    )
+                                }
+                                Spacer(Modifier.height(8.dp))
+                                Text(
+                                    "识别过程中离开页面不会保留进度",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = WbColors.InkFaint,
+                                )
+                                Spacer(Modifier.height(12.dp))
+                                WbButton(
+                                    onClick = { cancelPipeline() },
+                                    enabled = !generating && !saving,
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(vertical = 11.dp),
+                                ) {
+                                    Text(
+                                        "取消识别",
+                                        color = WbColors.InkSoft,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.labelLarge,
+                                    )
+                                }
+                            }
+                        }
+
+                        !hasImage -> {
+                            Column(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                                    .background(WbColors.Surface)
+                                    .border(1.dp, WbColors.Line, RoundedCornerShape(22.dp))
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Box(
+                                    Modifier
+                                        .size(64.dp)
+                                        .background(WbColors.BlueSoft, RoundedCornerShape(20.dp)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WbIconView(WbIcon.Image, Modifier.size(28.dp), tint = WbColors.Blue)
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Text(
+                                    "选择一张图片开始反推",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 16.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = WbColors.Ink,
+                                )
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    "读取图片内容并识别 WD14 标签，再按九大分类扩写成可编辑的中文提示词。",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                                    color = WbColors.InkSoft,
+                                    textAlign = TextAlign.Center,
+                                )
+                                Spacer(Modifier.height(16.dp))
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    ReverseSourceCard(
+                                        icon = WbIcon.Image,
+                                        tint = WbColors.Blue,
+                                        background = WbColors.BlueSoft,
+                                        title = "相册上传",
+                                        sub = "从相册选一张图片",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = {
+                                            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                        },
+                                    )
+                                    ReverseSourceCard(
+                                        icon = WbIcon.Image,
+                                        tint = WbColors.Purple,
+                                        background = WbColors.PurpleSoft,
+                                        title = "从作品选择",
+                                        sub = "使用已生成的作品",
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { gallerySheet = true },
+                                    )
+                                }
+                                error?.let { message ->
+                                    Spacer(Modifier.height(14.dp))
+                                    ReverseErrorCard(
+                                        message = message,
+                                        retry = if (lastPrepared != null && !busy) {
+                                            { lastPrepared?.let { launchPipeline(it) } }
+                                        } else null,
+                                    )
+                                }
+                            }
+                        }
+
+                        else -> {
+                            // 已选图（未在识别中）：预览 + 原始标签 + 可编辑结果 + 模型选择
+                            Box(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(20.dp))
+                                    .background(WbColors.Fill),
+                            ) {
+                                if (preview != null) {
+                                    Image(
+                                        bitmap = preview!!,
+                                        contentDescription = "待反推图片",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.matchParentSize(),
+                                    )
+                                }
+                                Box(
+                                    Modifier
+                                        .matchParentSize()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color(0x33000000), Color(0xAA08090C)),
+                                            )
+                                        ),
+                                )
+                                if (rawTags.isNotBlank()) {
+                                    Row(
+                                        Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(10.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(Color.White.copy(alpha = 0.16f))
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                    ) {
+                                        WbIconView(WbIcon.Search, Modifier.size(13.dp), tint = Color.White)
+                                        Text(
+                                            "已识别 $tagCount 个标签",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                                Row(
+                                    Modifier
+                                        .align(Alignment.BottomEnd)
+                                        .padding(10.dp)
+                                        .heightIn(min = 36.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color.White.copy(alpha = 0.16f))
+                                        .clickable(enabled = !busyLocked, interactionSource = null, indication = null, role = Role.Button) {
+                                            sourceSheet = true
+                                        }
+                                        .padding(horizontal = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    WbIconView(WbIcon.Image, Modifier.size(14.dp), tint = Color.White)
+                                    Text(
+                                        "更换图片",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color.White,
+                                    )
+                                }
+                            }
+
+                            error?.let { message ->
+                                ReverseErrorCard(
+                                    message = message,
+                                    retry = if (lastPrepared != null && !busy) {
+                                        { lastPrepared?.let { launchPipeline(it) } }
+                                    } else null,
+                                )
+                            }
+
+                            if (rawTags.isNotBlank()) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(WbColors.Surface)
+                                        .border(1.dp, WbColors.Line, RoundedCornerShape(18.dp))
+                                        .padding(12.dp),
+                                ) {
+                                    Text(
+                                        "WD14 原始标签 · $tagCount 个",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WbColors.InkSoft,
+                                    )
+                                    Spacer(Modifier.height(7.dp))
+                                    Row(
+                                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    ) {
+                                        rawTags.split(Regex("[,\\n]"))
+                                            .map { it.trim() }
+                                            .filter { it.isNotBlank() }
+                                            .forEach { tag ->
+                                                Box(
+                                                    Modifier
+                                                        .clip(RoundedCornerShape(50))
+                                                        .background(WbColors.Fill)
+                                                        .padding(horizontal = 9.dp, vertical = 4.dp),
+                                                ) {
+                                                    Text(
+                                                        tag,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                        color = WbColors.InkSoft,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                    }
+                                }
+                            }
+
+                            if (categories.isNotEmpty() || output.isNotBlank()) {
+                                val fullPrompt = currentPrompt()
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .background(WbColors.Surface)
+                                        .border(1.dp, WbColors.Line, RoundedCornerShape(18.dp))
+                                        .padding(12.dp),
+                                ) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            "完整提示词",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = WbColors.TextStrong,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Row(
+                                            Modifier
+                                                .heightIn(min = 36.dp)
+                                                .clip(RoundedCornerShape(50))
+                                                .background(WbColors.BlueSoft)
+                                                .clickable(enabled = fullPrompt.isNotBlank(), interactionSource = null, indication = null, role = Role.Button) {
+                                                    if (fullPrompt.isNotBlank()) {
+                                                        clipboard.setText(AnnotatedString(fullPrompt))
+                                                        Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
+                                                    }
+                                                }
+                                                .padding(horizontal = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            WbIconView(WbIcon.Copy, Modifier.size(13.dp), tint = WbColors.BlueDeep)
+                                            Text(
+                                                "复制",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = WbColors.BlueDeep,
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(7.dp))
+                                    Text(
+                                        fullPrompt.ifBlank { "（还没有内容）" },
+                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp, lineHeight = 19.sp),
+                                        color = WbColors.Ink,
+                                    )
+                                }
+
+                                if (categories.isNotEmpty()) {
+                                    Text(
+                                        "九大分类扩写（逐条可编辑）",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WbColors.InkSoft,
+                                        modifier = Modifier.padding(start = 2.dp),
+                                    )
+                                    categories.forEach { item ->
+                                        WbTextField(
+                                            value = item.text,
+                                            onValueChange = { updated ->
+                                                categories = categories.map {
+                                                    if (it.key == item.key) it.copy(text = updated) else it
+                                                }
+                                                saved = false
+                                                generateError = null
+                                                saveError = null
+                                            },
+                                            label = item.label,
+                                            placeholder = "",
+                                            minLines = 2,
+                                            maxLines = 5,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            enabled = !busyLocked,
+                                        )
+                                    }
+                                } else {
+                                    WbTextField(
+                                        value = output,
+                                        onValueChange = {
+                                            output = it
+                                            saved = false
+                                            generateError = null
+                                            saveError = null
+                                        },
+                                        label = "",
+                                        placeholder = "自动识别并扩写后的提示词会显示在这里",
+                                        minLines = 5,
+                                        maxLines = 10,
+                                        modifier = Modifier.fillMaxWidth(),
+                                        enabled = !busyLocked,
+                                    )
+                                }
+
+                                expandError?.let { message ->
+                                    Column(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(WbColors.RedSoft)
+                                            .border(1.dp, WbColors.Danger.copy(alpha = 0.28f), RoundedCornerShape(16.dp))
+                                            .padding(11.dp),
+                                    ) {
+                                        Text(
+                                            "扩写失败：$message",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                            color = WbColors.Danger,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        WbButton(
+                                            onClick = { retryExpand() },
+                                            enabled = !busyLocked,
+                                            modifier = Modifier.fillMaxWidth(),
+                                            contentPadding = PaddingValues(vertical = 10.dp),
+                                        ) {
+                                            WbIconView(WbIcon.Refresh, Modifier.size(15.dp), tint = WbColors.BlueDeep)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text(
+                                                "重试扩写",
+                                                color = WbColors.BlueDeep,
+                                                fontWeight = FontWeight.SemiBold,
+                                                style = MaterialTheme.typography.labelLarge,
+                                            )
+                                        }
+                                    }
+                                }
+                                saveError?.let { message ->
+                                    Text(
+                                        "保存失败：$message",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = WbColors.Danger,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+
+                                if (modelOptions.isNotEmpty()) {
+                                    Text(
+                                        "选择生成模型",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WbColors.InkSoft,
+                                        modifier = Modifier.padding(start = 2.dp),
+                                    )
+                                    val selectedModel = modelOptions.firstOrNull { it.id == selectedModelId }
+                                    Row(
+                                        Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 46.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(WbColors.Surface)
+                                            .border(1.dp, WbColors.Line, RoundedCornerShape(14.dp))
+                                            .clickable(enabled = !busyLocked) { modelSheet = true }
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            selectedModel?.name ?: "选择模型",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = WbColors.Ink,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                        )
+                                        WbIconView(WbIcon.ChevronDown, Modifier.size(15.dp), tint = WbColors.InkSoft)
+                                    }
+                                } else {
+                                    Text(
+                                        "没有可用于生成的工作流",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        color = WbColors.InkFaint,
+                                        modifier = Modifier.padding(start = 2.dp),
+                                    )
+                                }
+                                generateError?.let { message ->
+                                    Text(
+                                        message,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = WbColors.Danger,
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
-                generateError?.let { message ->
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        message,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WbColors.Danger,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                Spacer(Modifier.height(12.dp))
-                WbButton(
-                    onClick = { saveToLibrary() },
-                    enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving,
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 12.dp),
-                ) {
-                    if (saving) {
-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.BlueDeep)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "保存中…",
-                            color = WbColors.BlueDeep,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    } else {
-                        WbIconView(WbIcon.Book, Modifier.size(15.dp), tint = WbColors.BlueDeep)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "保存到词库",
-                            color = WbColors.BlueDeep,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    WbButton(
-                        onClick = {
-                            val prompt = currentPrompt()
-                            if (prompt.isNotBlank()) {
-                                clipboard.setText(AnnotatedString(prompt))
-                                Toast.makeText(context, "已复制提示词", Toast.LENGTH_SHORT).show()
+
+                // 底部玻璃 dock：存进词库 / 生成图片（对齐 V3 HTML）
+                if (hasImage && !busy && currentPrompt().isNotBlank()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                            .wbLiquidGlass(RoundedCornerShape(34.dp), elevation = 18.dp, strong = true)
+                            .padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        WbButton(
+                            onClick = { saveToLibrary() },
+                            enabled = !saved && !busyLocked && currentPrompt().isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            if (saving) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.BlueDeep)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "保存中…",
+                                    color = WbColors.BlueDeep,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            } else {
+                                WbIconView(
+                                    if (saved) WbIcon.Check else WbIcon.Book,
+                                    Modifier.size(15.dp),
+                                    tint = WbColors.BlueDeep,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (saved) "已存入词库" else "存进词库",
+                                    color = WbColors.BlueDeep,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
                             }
-                        },
-                        enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving,
-                        modifier = Modifier.weight(1f),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                    ) {
-                        WbIconView(WbIcon.Copy, Modifier.size(15.dp), tint = WbColors.BlueDeep)
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            "复制提示词",
-                            color = WbColors.BlueDeep,
-                            fontWeight = FontWeight.SemiBold,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
-                    WbButton(
-                        onClick = { generateWithModel() },
-                        enabled = currentPrompt().isNotBlank() && !busy && !generating && !saving && modelOptions.isNotEmpty(),
-                        filled = true,
-                        modifier = Modifier.weight(1.25f),
-                        contentPadding = PaddingValues(vertical = 12.dp),
-                    ) {
-                        if (generating) {
-                            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "提交中…",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        } else {
-                            WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "生成图片",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
-                                style = MaterialTheme.typography.labelLarge,
-                            )
+                        }
+                        WbButton(
+                            onClick = { generateWithModel() },
+                            enabled = !busyLocked && modelOptions.isNotEmpty() && currentPrompt().isNotBlank(),
+                            filled = true,
+                            modifier = Modifier.weight(1.15f),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                        ) {
+                            if (generating) {
+                                CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "提交中…",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            } else {
+                                WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "生成图片",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.labelLarge,
+                                )
+                            }
                         }
                     }
                 }
@@ -679,6 +1093,102 @@ fun ReverseTagSheet(
             onSelect = { image -> startFromGallery(image) },
             onDismiss = { gallerySheet = false },
         )
+    }
+
+    if (modelSheet) {
+        OptionSheet(
+            title = "选择生成模型",
+            options = modelOptions.map { it.name },
+            selected = modelOptions.firstOrNull { it.id == selectedModelId }?.name,
+            onSelect = { name ->
+                selectedModelId = modelOptions.firstOrNull { it.name == name }?.id.orEmpty()
+                generateError = null
+                modelSheet = false
+            },
+            onDismiss = { modelSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ReverseSourceCard(
+    icon: WbIcon,
+    tint: Color,
+    background: Color,
+    title: String,
+    sub: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier
+            .heightIn(min = 66.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(WbColors.Surface2)
+            .border(1.dp, WbColors.Line, RoundedCornerShape(16.dp))
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Box(
+            Modifier.size(34.dp).background(background, RoundedCornerShape(11.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            WbIconView(icon, Modifier.size(18.dp), tint = tint)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                fontWeight = FontWeight.Bold,
+                color = WbColors.Ink,
+                maxLines = 1,
+            )
+            Text(
+                sub,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = WbColors.InkSoft,
+                maxLines = 2,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ReverseErrorCard(
+    message: String,
+    retry: (() -> Unit)? = null,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(WbColors.RedSoft)
+            .border(1.dp, WbColors.Danger.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        WbIconView(WbIcon.Info, Modifier.size(15.dp), tint = WbColors.Danger)
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+            color = WbColors.Danger,
+            modifier = Modifier.weight(1f),
+        )
+        if (retry != null) {
+            Text(
+                "重试",
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                fontWeight = FontWeight.Bold,
+                color = WbColors.Blue,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = retry)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+            )
+        }
     }
 }
 

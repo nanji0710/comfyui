@@ -179,7 +179,7 @@ internal fun ChoiceField(
         Spacer(Modifier.width(10.dp))
         Text(
             current,
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
             color = WbColors.InkSoft,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -206,6 +206,7 @@ internal fun ChoiceField(
             selected = current,
             onSelect = onChange,
             onDismiss = { sheet = false },
+            optionNotes = spec.optionNotes,
         )
     }
 }
@@ -219,6 +220,7 @@ internal fun ParamField(
     isAdmin: Boolean,
     seedRandom: Boolean? = null,
     onToggleSeedRandom: (() -> Unit)? = null,
+    onRefStateChange: ((ReferenceFieldState) -> Unit)? = null,
     onChange: (Any?) -> Unit,
 ) {
     when (spec.type) {
@@ -264,7 +266,7 @@ internal fun ParamField(
                 )
                 Text(
                     (value as? String).orEmpty().ifBlank { "选择…" },
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.5.sp),
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                     color = WbColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -289,6 +291,7 @@ internal fun ParamField(
                     selected = value as? String,
                     onSelect = { onChange(it) },
                     onDismiss = { sheet = false },
+                    optionNotes = spec.optionNotes,
                 )
             }
         }
@@ -381,7 +384,7 @@ internal fun ParamField(
             }
         }
 
-        "image" -> ReferenceImageField(api, spec, value, onChange)
+        "image" -> ReferenceImageField(api, spec, value, onChange, onRefStateChange)
 
         else -> WbTextField(
             value = value?.toString().orEmpty(),
@@ -395,38 +398,74 @@ internal fun ParamField(
     }
 }
 
+internal data class ReferenceFieldState(
+    val uploading: Boolean = false,
+    val failed: Boolean = false,
+    val hasValue: Boolean = false,
+)
+
 @Composable
 internal fun ReferenceImageField(
     api: WorkbenchApi,
     spec: ParamSpec,
     value: Any?,
     onChange: (Any?) -> Unit,
+    onStateChange: ((ReferenceFieldState) -> Unit)? = null,
 ) {
     // 受控于表单值：草稿在首帧后才恢复、或切换模板时，参考图文件名都能同步显示。
     val name = (value as? String).orEmpty()
     var uploading by remember { mutableStateOf(false) }
+    var uploadProgress by remember { mutableStateOf(0) }
     var uploadError by remember { mutableStateOf<String?>(null) }
+    var failedPrepared by remember { mutableStateOf<com.nanji.comfyworkbench.data.UploadImage?>(null) }
     var sourceSheet by remember { mutableStateOf(false) }
     var gallerySheet by remember { mutableStateOf(false) }
     var galleryBusyKey by remember { mutableStateOf<String?>(null) }
     var galleryError by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+
+    fun uploadPrepared(prepared: com.nanji.comfyworkbench.data.UploadImage, prefix: String) {
+        uploading = true
+        uploadError = null
+        failedPrepared = null
+        scope.launch {
+            try {
+                val uploaded = api.uploadImage(
+                    prepared.bytes,
+                    "${prefix}_${System.currentTimeMillis()}.${prepared.extension}",
+                    prepared.mime,
+                )
+                uploadProgress = 100
+                onChange(uploaded)
+            } catch (e: Exception) {
+                failedPrepared = prepared
+                uploadError = e.message ?: "上传失败：未知错误"
+            } finally {
+                uploading = false
+            }
+        }
+    }
+
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         uploading = true
         uploadError = null
+        failedPrepared = null
         galleryError = null
         scope.launch {
+            var prepared: com.nanji.comfyworkbench.data.UploadImage? = null
             try {
-                val prepared = prepareImageForUpload(context, uri)
+                prepared = prepareImageForUpload(context, uri)
                 val uploaded = api.uploadImage(
                     prepared.bytes,
                     "wb_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
+                uploadProgress = 100
                 onChange(uploaded)
             } catch (e: Exception) {
+                failedPrepared = prepared
                 uploadError = e.message ?: "上传失败：未知错误"
             } finally {
                 uploading = false
@@ -441,15 +480,18 @@ internal fun ReferenceImageField(
         galleryBusyKey = key
         galleryError = null
         uploadError = null
+        failedPrepared = null
         scope.launch {
+            var prepared: com.nanji.comfyworkbench.data.UploadImage? = null
             try {
                 val bytes = api.download(image)
-                val prepared = prepareImageBytesForUpload(bytes, image.filename)
+                prepared = prepareImageBytesForUpload(bytes, image.filename)
                 val uploaded = api.uploadImage(
                     prepared.bytes,
                     "ref_${System.currentTimeMillis()}.${prepared.extension}",
                     prepared.mime,
                 )
+                uploadProgress = 100
                 onChange(uploaded)
                 gallerySheet = false
             } catch (e: CancellationException) {
@@ -458,6 +500,7 @@ internal fun ReferenceImageField(
                 val message = e.message ?: "处理选中的作品失败"
                 galleryError = message
                 uploadError = message
+                failedPrepared = prepared
             } finally {
                 uploading = false
                 galleryBusyKey = null
@@ -465,12 +508,26 @@ internal fun ReferenceImageField(
         }
     }
 
+    LaunchedEffect(uploading) {
+        if (!uploading) return@LaunchedEffect
+        uploadProgress = 0
+        while (true) {
+            kotlinx.coroutines.delay(140)
+            uploadProgress = (uploadProgress + 7).coerceAtMost(92)
+        }
+    }
+
+    val failed = uploadError != null && name.isBlank()
+    LaunchedEffect(uploading, failed, name) {
+        onStateChange?.invoke(ReferenceFieldState(uploading, failed, name.isNotBlank()))
+    }
+
     val fieldLabel = spec.label.trim()
     Column(Modifier.fillMaxWidth()) {
         if (fieldLabel.isNotEmpty() && fieldLabel != "参考图" && fieldLabel != "图片") {
             Text(
                 fieldLabel,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = WbColors.InkSoft,
                 maxLines = 1,
@@ -478,140 +535,252 @@ internal fun ReferenceImageField(
             )
             Spacer(Modifier.height(5.dp))
         }
-        if (name.isBlank()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(WbColors.Surface)
-                    .dashedBorder(WbColors.Blue.copy(alpha = 0.42f), 1.dp, 15.dp)
-                    .padding(8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
+        when {
+            uploading && name.isBlank() -> {
+                Column(
                     Modifier
-                        .weight(1f)
-                        .heightIn(min = 76.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
-                            launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }
-                        .padding(horizontal = 6.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(WbColors.Surface)
+                        .border(1.dp, WbColors.Line, RoundedCornerShape(15.dp))
+                        .padding(14.dp),
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Box(
-                            Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (uploading && galleryBusyKey == null) {
-                                CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = WbColors.Blue)
-                            } else {
-                                WbIconView(WbIcon.Upload, Modifier.size(18.dp), tint = WbColors.Blue)
-                            }
-                        }
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Text(
-                            if (uploading && galleryBusyKey == null) "上传中…" else "相册上传",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = WbColors.BlueInk,
-                            maxLines = 1,
+                            "正在上传参考图…",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = WbColors.Ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "${uploadProgress.coerceIn(0, 100)}%",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = WbColors.Blue,
                         )
                     }
-                }
-                Box(
-                    Modifier
-                        .weight(1f)
-                        .heightIn(min = 76.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
-                            galleryError = null
-                            uploadError = null
-                            gallerySheet = true
-                        }
-                        .padding(horizontal = 6.dp, vertical = 10.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    Spacer(Modifier.height(9.dp))
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(WbColors.Track),
                     ) {
                         Box(
-                            Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            WbIconView(WbIcon.Image, Modifier.size(18.dp), tint = WbColors.Blue)
-                        }
-                        Text(
-                            "从作品选择",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = WbColors.BlueInk,
-                            maxLines = 1,
+                            Modifier
+                                .fillMaxWidth(uploadProgress.coerceIn(0, 100) / 100f)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(WbColors.Blue),
                         )
                     }
-                }
-            }
-        } else {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(15.dp))
-                    .background(WbColors.Surface)
-                    .border(1.dp, WbColors.Line, RoundedCornerShape(15.dp))
-                    .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
-                        sourceSheet = true
-                    }
-                    .padding(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AuthedImage(
-                    api = api,
-                    image = ImageRef(name, "", "input"),
-                    width = 160,
-                    contentDescription = "参考图 $name",
-                    modifier = Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)),
-                )
-                Spacer(Modifier.width(11.dp))
-                Column(Modifier.weight(1f)) {
+                    Spacer(Modifier.height(6.dp))
                     Text(
-                        name,
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = WbColors.Ink,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.height(3.dp))
-                    Text(
-                        if (uploading) "上传中…" else "已上传 · 点击更换",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        "已上传 ${uploadProgress.coerceIn(0, 100)}%，请保持页面打开",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkSoft,
                     )
                 }
-                Box(
+            }
+            name.isBlank() && uploadError != null -> {
+                Column(
                     Modifier
-                        .size(44.dp)
-                        .clip(CircleShape)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
                         .background(WbColors.Surface)
-                        .clickable(role = Role.Button) {
-                            uploadError = null
-                            galleryError = null
-                            onChange("")
-                        }
-                        .semantics { contentDescription = "移除参考图" },
-                    contentAlignment = Alignment.Center,
+                        .border(1.dp, WbColors.Danger.copy(alpha = 0.4f), RoundedCornerShape(15.dp))
+                        .padding(12.dp),
                 ) {
-                    WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.Danger)
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WbIconView(WbIcon.Info, Modifier.size(18.dp), tint = WbColors.Danger)
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "参考图上传失败",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = WbColors.Ink,
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                uploadError.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                                color = WbColors.InkSoft,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(9.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val retryable = failedPrepared
+                        if (retryable != null) {
+                            MiniButton(
+                                label = "重试上传",
+                                color = WbColors.BlueDeep,
+                                background = WbColors.BlueSoft,
+                                onClick = { uploadPrepared(retryable, "wb") },
+                            )
+                        }
+                        MiniButton(
+                            label = "重新选择",
+                            color = WbColors.Ink,
+                            background = WbColors.Fill,
+                            onClick = {
+                                uploadError = null
+                                failedPrepared = null
+                                sourceSheet = true
+                            },
+                        )
+                    }
                 }
             }
-        }
-        uploadError?.let {
-            Spacer(Modifier.height(6.dp))
-            Text(it, color = WbColors.Danger, style = MaterialTheme.typography.labelSmall)
+            name.isBlank() -> {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(WbColors.Surface)
+                        .dashedBorder(WbColors.Blue.copy(alpha = 0.42f), 1.dp, 15.dp)
+                        .padding(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 76.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                                launcher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WbIconView(WbIcon.Upload, Modifier.size(18.dp), tint = WbColors.Blue)
+                            }
+                            Text(
+                                "相册上传",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = WbColors.BlueInk,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    Box(
+                        Modifier
+                            .weight(1f)
+                            .heightIn(min = 76.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                                galleryError = null
+                                uploadError = null
+                                gallerySheet = true
+                            }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                Modifier.size(34.dp).background(WbColors.BlueSoft, RoundedCornerShape(11.dp)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WbIconView(WbIcon.Image, Modifier.size(18.dp), tint = WbColors.Blue)
+                            }
+                            Text(
+                                "从作品选择",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = WbColors.BlueInk,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+            else -> {
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(WbColors.Surface)
+                        .border(1.dp, WbColors.Line, RoundedCornerShape(15.dp))
+                        .clickable(enabled = !uploading, interactionSource = null, indication = null, role = Role.Button) {
+                            sourceSheet = true
+                        }
+                        .padding(10.dp),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        AuthedImage(
+                            api = api,
+                            image = ImageRef(name, "", "input"),
+                            width = 160,
+                            contentDescription = "参考图 $name",
+                            modifier = Modifier.size(62.dp).clip(RoundedCornerShape(12.dp)),
+                        )
+                        Spacer(Modifier.width(11.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                name,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = WbColors.Ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                if (uploading) "上传中…" else "参考图已就绪",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = WbColors.InkSoft,
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MiniButton(
+                            label = "替换",
+                            color = WbColors.BlueDeep,
+                            background = WbColors.BlueSoft,
+                            onClick = {
+                                uploadError = null
+                                galleryError = null
+                                sourceSheet = true
+                            },
+                        )
+                        MiniButton(
+                            label = "移除",
+                            color = WbColors.DangerInk,
+                            background = WbColors.RedSoft,
+                            onClick = {
+                                uploadError = null
+                                galleryError = null
+                                failedPrepared = null
+                                onChange("")
+                            },
+                        )
+                    }
+                }
+            }
         }
     }
 

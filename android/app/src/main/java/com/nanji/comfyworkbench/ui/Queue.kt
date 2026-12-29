@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.GenerationIslandService
 import com.nanji.comfyworkbench.data.QueueRun
+import com.nanji.comfyworkbench.data.withoutSeeds
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
@@ -80,9 +81,9 @@ private fun statusLabel(status: String): String = when (status) {
 }
 
 private fun activeStatusText(run: QueueRun): String = when {
-    run.isActuallyGenerating -> "正在生成"
-    run.status == "running" -> "正在收尾"
-    run.status == "queued" -> "排队等待"
+    run.displayStatus == "queued" -> "排队等待"
+    run.isFinishing -> "正在收尾"
+    run.isActuallyGenerating || run.status == "running" -> "正在生成"
     else -> "等待前序任务"
 }
 
@@ -91,7 +92,7 @@ private data class StatusLook(val tint: Color, val bg: Color, val icon: WbIcon)
 private fun statusLook(status: String): StatusLook = when (status) {
     "running" -> StatusLook(WbColors.Blue, WbColors.BlueSoft, WbIcon.Sparkles)
     "queued" -> StatusLook(WbColors.Warn, WbColors.OrangeSoft, WbIcon.Clock)
-    "done" -> StatusLook(WbColors.OkInk, WbColors.GreenSoft, WbIcon.Check)
+    "done" -> StatusLook(WbColors.BlueDeep, WbColors.BlueSoft, WbIcon.Check)
     "partial" -> StatusLook(WbColors.Warn, WbColors.OrangeSoft, WbIcon.Check)
     "error" -> StatusLook(WbColors.Danger, WbColors.RedSoft, WbIcon.Info)
     "cancelled" -> StatusLook(WbColors.InkSoft, WbColors.Fill, WbIcon.Close)
@@ -100,7 +101,7 @@ private fun statusLook(status: String): StatusLook = when (status) {
 
 private fun statusPillBg(status: String): Color = when (status) {
     "running", "queued" -> WbColors.BlueSoft
-    "done" -> WbColors.GreenSoft
+    "done" -> WbColors.BlueSoft
     "partial" -> WbColors.OrangeSoft
     "error" -> WbColors.RedSoft
     else -> WbColors.Fill
@@ -108,7 +109,7 @@ private fun statusPillBg(status: String): Color = when (status) {
 
 private fun statusPillFg(status: String): Color = when (status) {
     "running", "queued" -> WbColors.BlueDeep
-    "done" -> WbColors.OkInk
+    "done" -> WbColors.BlueDeep
     "partial" -> WbColors.WarnInk
     "error" -> WbColors.DangerInk
     else -> WbColors.InkSoft
@@ -133,6 +134,8 @@ fun QueueScreen(
     var failed by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(false) }
     var pendingCancel by remember { mutableStateOf<QueueRun?>(null) }
+    var reusingId by remember { mutableStateOf<String?>(null) }
+    var againId by remember { mutableStateOf<String?>(null) }
     val updatedAt = monitorState?.updatedAt?.takeIf { it > 0 } ?: WorkbenchStore.queueAt
     var tick by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(QUEUE_PAGE) }
@@ -181,9 +184,73 @@ fun QueueScreen(
     }
     val visibleRuns = remember(filtered, visibleCount) { filtered.take(visibleCount) }
 
+    fun reuseParams(run: QueueRun) {
+        if (reusingId != null) return
+        if (run.templateId.isBlank()) {
+            Toast.makeText(context, "这个任务没有关联的工作流", Toast.LENGTH_SHORT).show()
+            return
+        }
+        reusingId = run.id
+        scope.launch {
+            try {
+                val info = api.run(run.id)
+                if (info.params.isEmpty()) {
+                    Toast.makeText(context, "这次任务没有保存可复用的参数", Toast.LENGTH_SHORT).show()
+                } else {
+                    WorkbenchStore.saveDraft(
+                        templateId = run.templateId,
+                        values = info.params,
+                        randomSeeds = emptyMap(),
+                        batch = 1,
+                        pro = false,
+                    )
+                    Toast.makeText(context, "已带入上次参数", Toast.LENGTH_SHORT).show()
+                    onOpenTemplate(run.templateId, run.templateName)
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "读取任务参数失败：${e.message ?: "网络错误"}", Toast.LENGTH_LONG).show()
+            } finally {
+                reusingId = null
+            }
+        }
+    }
+
+    fun againRun(run: QueueRun) {
+        if (againId != null) return
+        if (run.templateId.isBlank()) {
+            Toast.makeText(context, "这个任务没有关联的工作流", Toast.LENGTH_SHORT).show()
+            return
+        }
+        againId = run.id
+        scope.launch {
+            try {
+                val info = api.run(run.id)
+                if (info.params.isEmpty()) {
+                    Toast.makeText(context, "这次任务没有保存可复用的参数", Toast.LENGTH_SHORT).show()
+                } else {
+                    val startedAt = System.currentTimeMillis()
+                    val newRunId = api.generate(run.templateId, info.params.withoutSeeds(), 1, varySeed = true)
+                    WorkbenchStore.saveActiveRun(newRunId, run.templateId, startedAt, "")
+                    GenerationIslandService.startForRun(context, newRunId, run.templateName, startedAt, 1)
+                    runCatching { RunMonitor.refreshNow() }
+                    Toast.makeText(context, "已提交 1 张", Toast.LENGTH_SHORT).show()
+                    tick += 1
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "提交失败：${e.message ?: "网络错误"}", Toast.LENGTH_LONG).show()
+            } finally {
+                againId = null
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         if (list == null) {
-            Loading()
+            QueueSkeleton()
         } else {
             LazyColumn(
                 state = listState,
@@ -245,6 +312,10 @@ fun QueueScreen(
                             onCancel = { pendingCancel = run },
                             onOpenGallery = onOpenGallery,
                             onOpenTemplate = onOpenTemplate,
+                            onReuseParams = { reuseParams(run) },
+                            reuseBusy = reusingId == run.id,
+                            onAgain = { againRun(run) },
+                            againBusy = againId == run.id,
                         )
                     }
                     if (visibleRuns.size < filtered.size) {
@@ -305,6 +376,10 @@ private fun TaskCard(
     onCancel: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenTemplate: (String, String) -> Unit,
+    onReuseParams: () -> Unit,
+    reuseBusy: Boolean,
+    onAgain: () -> Unit,
+    againBusy: Boolean,
 ) {
     val displayStatus = run.displayStatus
     val look = statusLook(displayStatus)
@@ -351,7 +426,7 @@ private fun TaskCard(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         run.templateName.ifBlank { "未命名工作流" },
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                         fontWeight = FontWeight.Bold,
                         color = WbColors.Ink,
                         maxLines = 1,
@@ -364,7 +439,7 @@ private fun TaskCard(
                 Spacer(Modifier.height(3.dp))
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = if (run.status == "error") WbColors.Danger else WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -374,7 +449,7 @@ private fun TaskCard(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     durationText,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = WbColors.InkFaint,
                 )
             }
@@ -389,7 +464,7 @@ private fun TaskCard(
                     Spacer(Modifier.width(8.dp))
                     Text(
                         "${run.progress}%",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = WbColors.BlueDeep,
                     )
@@ -402,7 +477,7 @@ private fun TaskCard(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 meta,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                 color = WbColors.InkSoft,
                 modifier = Modifier.weight(1f),
             )
@@ -411,7 +486,7 @@ private fun TaskCard(
                 when {
                     active -> {
                         MiniButton(
-                            label = "查看",
+                            label = "查看进度",
                             color = WbColors.BlueDeep,
                             background = WbColors.BlueSoft,
                             onClick = { onOpenTemplate(run.templateId, run.templateName) },
@@ -430,10 +505,37 @@ private fun TaskCard(
                             background = WbColors.BlueSoft,
                             onClick = onOpenGallery,
                         )
+                        MiniButton(
+                            label = if (reuseBusy) "读取中…" else "复用参数",
+                            color = WbColors.Ink,
+                            background = WbColors.Fill,
+                            enabled = !reuseBusy && run.templateId.isNotBlank(),
+                            onClick = onReuseParams,
+                        )
+                        MiniButton(
+                            label = when {
+                                againBusy -> "提交中…"
+                                run.status == "partial" -> "重试"
+                                else -> "再来一张"
+                            },
+                            color = WbColors.BlueDeep,
+                            background = WbColors.BlueSoft,
+                            enabled = !againBusy && run.templateId.isNotBlank(),
+                            onClick = onAgain,
+                        )
                     }
                     else -> {
+                        if (run.templateId.isNotBlank() && run.status == "error") {
+                            MiniButton(
+                                label = if (reuseBusy) "读取中…" else "复用参数",
+                                color = WbColors.Ink,
+                                background = WbColors.Fill,
+                                enabled = !reuseBusy,
+                                onClick = onReuseParams,
+                            )
+                        }
                         MiniButton(
-                            label = if (run.status == "error") "调整参数" else "重新生成",
+                            label = if (run.status == "error") "调整后重试" else "重新生成",
                             color = WbColors.BlueDeep,
                             background = WbColors.BlueSoft,
                             onClick = { onOpenTemplate(run.templateId, run.templateName) },
@@ -497,6 +599,25 @@ private fun TaskProgressBar(progress: Int? = null) {
                     translationX = track.toPx() * (-0.38f + progress * 1.38f)
                 },
         )
+    }
+}
+
+@Composable
+private fun QueueSkeleton() {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                WbSkeleton(Modifier.width(100.dp).height(30.dp), RoundedCornerShape(10.dp))
+                WbSkeleton(Modifier.width(170.dp).height(13.dp), RoundedCornerShape(6.dp))
+            }
+            WbSkeleton(Modifier.size(40.dp), RoundedCornerShape(50))
+        }
+        WbSkeleton(Modifier.fillMaxWidth().height(40.dp), RoundedCornerShape(12.dp))
+        repeat(4) { WbSkeletonCard(height = 118.dp) }
     }
 }
 

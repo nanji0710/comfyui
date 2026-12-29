@@ -256,9 +256,8 @@ class GenerationIslandService : Service() {
         active: List<QueueRun>,
         reconnecting: Boolean = false,
     ): GenerationIsland.State {
-        val anyExecuting = active.any { it.isActuallyGenerating }
-        val primary = active.firstOrNull { it.isActuallyGenerating }
-            ?: active.firstOrNull { it.status == "running" }
+        val primary = active.firstOrNull { it.displayStatus == "running" }
+            ?: active.firstOrNull { it.isActive }
             ?: active.first()
         val total = primary.totalCount.coerceAtLeast(1)
         val remaining = primary.remainingCount.coerceIn(0, total)
@@ -272,10 +271,9 @@ class GenerationIslandService : Service() {
         val aggregate = active.sumOf { effectiveProgress(it) * it.totalCount.coerceAtLeast(1) } / weightSum
         val progress = if (multi) aggregate else (primaryReal ?: primaryFallback)
         val hasProgress = if (multi) anyRealProgress else primaryReal != null
-        // status=running 但 executing=false 且没有其他任务在跑，通常是 ComfyUI 已出图、
-        // workbench 还在收尾写 history 的 1~2 秒间隙：不能误报成「排队中」。
-        val busy = primary.isActuallyGenerating || (primary.status == "running" && !anyExecuting)
-        val anyBusy = busy || anyExecuting
+        // 阶段以服务端 phase 为准：running/finishing 都算忙碌，只有 phase=queued 才是排队中。
+        val busy = primary.displayStatus != "queued"
+        val anyBusy = active.any { it.displayStatus != "queued" }
         val elapsed = (System.currentTimeMillis() / 1000.0 - primary.createdAt).coerceAtLeast(0.0).toLong()
         val detail = (when {
             multi && anyBusy -> {

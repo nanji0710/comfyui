@@ -1,5 +1,7 @@
 package com.nanji.comfyworkbench.ui
-
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import android.widget.Toast
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,6 +11,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -103,6 +106,7 @@ internal fun HomeScreen(
     onOpenPrompts: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenTasks: () -> Unit,
+    onOpenConnection: () -> Unit = {},
     onOpenXhhFeed: () -> Unit = {},
     refreshKey: Int = 0,
 ) {
@@ -126,7 +130,8 @@ internal fun HomeScreen(
     var viewerItem by remember { mutableStateOf<GalleryItem?>(null) }
     var pendingCancel by remember { mutableStateOf<QueueRun?>(null) }
     var reversing by remember { mutableStateOf(false) }
-    var reverseSourceSheet by remember { mutableStateOf(false) }
+    var showStatusSheet by remember { mutableStateOf(false) }
+    val localNetRequester = rememberLocalNetworkPermissionRequester()
     var reverseAutoSource by remember { mutableStateOf<String?>(null) }
     val monitorState by RunMonitor.state.collectAsState()
     val cacheRevision by WorkbenchStore.cacheRevision.collectAsState()
@@ -403,6 +408,23 @@ internal fun HomeScreen(
         galleryItems.count { favKey(it.image) in favorites }
     }
     val recent = remember(galleryItems) { galleryItems.take(8) }
+    // 模板封面：优先取该工作流最近一次生成的作品图片；没有作品记录时退回本地占位封面。
+    val latestCovers = remember(galleryItems) {
+        val byId = HashMap<String, Pair<Double, ImageRef>>()
+        val byName = HashMap<String, Pair<Double, ImageRef>>()
+        fun take(map: HashMap<String, Pair<Double, ImageRef>>, key: String, run: GalleryRun, image: ImageRef) {
+            if (key.isBlank()) return
+            val current = map[key]
+            if (current == null || run.createdAt >= current.first) map[key] = run.createdAt to image
+        }
+        galleryItems.forEach { item ->
+            take(byId, item.run.templateId, item.run, item.image)
+            take(byName, item.run.templateName, item.run, item.image)
+        }
+        byId.mapValues { it.value.second } to byName.mapValues { it.value.second }
+    }
+    fun coverFor(tpl: TemplateInfo): ImageRef? =
+        latestCovers.first[tpl.id] ?: latestCovers.second[tpl.name]
 
     fun cancelRun(run: QueueRun) {
         scope.launch {
@@ -452,14 +474,97 @@ internal fun HomeScreen(
 
                 item(key = "home-service") {
                     ServiceCard(
-                        server = serverLabel.removePrefix("http://").removePrefix("https://"),
                         isAdmin = isAdmin,
                         accountIsAdmin = accountIsAdmin,
                         remaining = remainingNow,
+                        templateCount = items?.size ?: 0,
+                        healthy = failed == null && networkAvailable,
                         loading = loading,
                         lanHint = lanHint,
+                        onClick = { showStatusSheet = true },
                         onRefresh = { if (!loading) reload += 1 },
                     )
+                }
+
+                val latestDraftId = WorkbenchStore.latestDraftTemplateId()
+                val continueTemplate = list.firstOrNull { it.id == latestDraftId }
+                    ?: list.firstOrNull { it.id == WorkbenchStore.lastTemplate() }
+                if (continueTemplate != null) {
+                    val continueHasDraft = latestDraftId != null && continueTemplate.id == latestDraftId
+                    val continueThumb = coverFor(continueTemplate)
+                    item(key = "home-continue") {
+                        val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+                        Row(
+                            Modifier
+                                .padding(horizontal = 16.dp)
+                                .padding(top = 10.dp)
+                                .fillMaxWidth()
+                                .clip(shape)
+                                .background(WbColors.Surface)
+                                .border(1.dp, WbColors.Line, shape)
+                                .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                    onOpenTemplate(continueTemplate.id)
+                                }
+                                .padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            if (continueThumb != null) {
+                                AuthedImage(
+                                    api = api,
+                                    image = continueThumb,
+                                    width = 200,
+                                    contentDescription = continueTemplate.name,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)),
+                                )
+                            } else {
+                                Image(
+                                    painter = painterResource(templateFallbackCover(continueTemplate.id)),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(androidx.compose.foundation.shape.RoundedCornerShape(14.dp)),
+                                )
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    WbIconView(WbIcon.Clock, Modifier.size(13.dp), tint = WbColors.InkSoft)
+                                    Text(
+                                        "继续上次",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = WbColors.InkSoft,
+                                        maxLines = 1,
+                                    )
+                                }
+                                Spacer(Modifier.height(3.dp))
+                                Text(
+                                    continueTemplate.name,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = WbColors.Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    if (continueHasDraft) "有未提交草稿 · 继续编辑"
+                                    else "上次使用 · ${lookOf(continueTemplate).tag} · 从默认提示词开始",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = WbColors.InkSoft,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            WbIconView(WbIcon.ChevronRight, Modifier.size(18.dp), tint = WbColors.InkFaint)
+                        }
+                    }
                 }
 
                 if (activeRuns.isNotEmpty()) {
@@ -497,6 +602,12 @@ internal fun HomeScreen(
                     }
                 }
 
+                if (localNetRequester.missing) {
+                    item(key = "home-perm") {
+                        LocalNetworkPermissionBanner(onRequest = localNetRequester.request)
+                    }
+                }
+
                 item(key = "home-start") {
                     Column(Modifier.padding(horizontal = 16.dp)) {
                         SectionHead(title = "开始创作")
@@ -521,7 +632,9 @@ internal fun HomeScreen(
                             }
                         } else {
                             val featured = list.first()
-                            FeaturedTemplateCard(featured) { onOpenTemplate(featured.id) }
+                            FeaturedTemplateCard(featured, api = api, cover = coverFor(featured)) {
+                                onOpenTemplate(featured.id)
+                            }
                             val rest = list.filter { it.id != featured.id }
                             rest.chunked(gridColumns).forEach { row ->
                                 // 手机 2 列时最后单张铺满整行；平板 3 列保持按列宽对齐，避免出现过宽卡片。
@@ -536,6 +649,8 @@ internal fun HomeScreen(
                                     row.forEach { tpl ->
                                         TemplateCard(
                                             tpl = tpl,
+                                            api = api,
+                                            cover = coverFor(tpl),
                                             modifier = Modifier.weight(1f).fillMaxHeight(),
                                             onClick = { onOpenTemplate(tpl.id) },
                                         )
@@ -559,24 +674,21 @@ internal fun HomeScreen(
                     ) {
                         ToolBarButton(
                             icon = WbIcon.Book,
-                            iconTint = Color.White,
-                            iconBg = WbColors.Blue,
+                            iconTint = WbColors.Blue,
                             title = "提示词库",
                             onClick = onOpenPrompts,
                             modifier = Modifier.weight(1f),
                         )
                         ToolBarButton(
                             icon = WbIcon.Image,
-                            iconTint = Color.White,
-                            iconBg = WbColors.Purple,
-                            title = "提示词反推",
-                            onClick = { reverseSourceSheet = true },
+                            iconTint = WbColors.Purple,
+                            title = "图片反推",
+                            onClick = { reversing = true },
                             modifier = Modifier.weight(1f),
                         )
                         ToolBarButton(
                             icon = WbIcon.Sparkles,
-                            iconTint = Color.White,
-                            iconBg = WbColors.Warn,
+                            iconTint = WbColors.Warn,
                             title = "小黑盒",
                             onClick = onOpenXhhFeed,
                             modifier = Modifier.weight(1f),
@@ -632,17 +744,20 @@ internal fun HomeScreen(
             onClose = { viewerItem = null },
         )
     }
-    if (reverseSourceSheet) {
+    if (showStatusSheet) {
         OptionSheet(
-            title = "选择图片来源",
-            options = listOf("相册上传", "从作品选择"),
+            title = "工作站状态 · ${serverLabel.removePrefix("http://").removePrefix("https://")}",
+            options = listOf("切换线路", "刷新工作流与状态", "服务器与诊断"),
             selected = null,
             onSelect = { option ->
-                reverseSourceSheet = false
-                reverseAutoSource = option
-                reversing = true
+                showStatusSheet = false
+                when (option) {
+                    "切换线路" -> onOpenRoute()
+                    "刷新工作流与状态" -> if (!loading) reload += 1
+                    "服务器与诊断" -> onOpenConnection()
+                }
             },
-            onDismiss = { reverseSourceSheet = false },
+            onDismiss = { showStatusSheet = false },
         )
     }
     pendingCancel?.let { run ->
@@ -659,7 +774,7 @@ internal fun HomeScreen(
         )
     }
     if (reversing) {
-        ReverseTagSheet(
+        ReverseTagPage(
             api = api,
             templates = items.orEmpty(),
             autoSource = reverseAutoSource,

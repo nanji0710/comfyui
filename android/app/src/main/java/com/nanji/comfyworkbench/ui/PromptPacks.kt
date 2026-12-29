@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -66,20 +67,8 @@ fun PromptThemePackSheet(
     onManage: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
-    ) {
-        Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+    WbBottomSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -113,7 +102,7 @@ fun PromptThemePackSheet(
                     item(key = "themes-title") {
                         Text(
                             "词库主题",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.Bold,
                             color = WbColors.InkFaint,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp),
@@ -140,7 +129,7 @@ fun PromptThemePackSheet(
                     item(key = "packs-title") {
                         Text(
                             "搭配主题",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.Bold,
                             color = WbColors.InkFaint,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp),
@@ -223,7 +212,7 @@ private fun ThemePackOptionCard(
             Spacer(Modifier.height(3.dp))
             Text(
                 subtitle,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = WbColors.InkSoft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -233,7 +222,7 @@ private fun ThemePackOptionCard(
             Spacer(Modifier.height(4.dp))
             Text(
                 summary,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.InkFaint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -261,7 +250,15 @@ fun SavePromptPackDialog(
     var advanced by remember { mutableStateOf(false) }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    WbDialogSurface(onDismiss = { if (!saving) onDismiss() }) {
+    WbBottomSheet(onDismiss = { if (!saving) onDismiss() }) {
+      Column(
+          Modifier
+              .fillMaxWidth()
+              .imePadding()
+              .heightIn(max = 540.dp)
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 20.dp),
+      ) {
         Text(
             "存为搭配主题",
             style = MaterialTheme.typography.titleMedium,
@@ -281,14 +278,14 @@ fun SavePromptPackDialog(
         if (text.isBlank()) {
             Text(
                 "当前正向提示词为空：请先填写或先抽卡再保存。",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.Danger,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
         } else {
             Text(
                 "当前内容 ${text.length} 字",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -343,7 +340,7 @@ fun SavePromptPackDialog(
                         Text("共享给所有账号", style = MaterialTheme.typography.bodyMedium, color = WbColors.Ink)
                         Text(
                             "所有账号可见可用，只有管理员能改",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkFaint,
                         )
                     }
@@ -403,6 +400,8 @@ fun SavePromptPackDialog(
                 }
             }
         }
+        Spacer(Modifier.height(16.dp))
+      }
     }
 }
 
@@ -456,10 +455,12 @@ fun PromptPackManagerScreen(
     var editing by remember { mutableStateOf<PromptPack?>(null) }
     var deleting by remember { mutableStateOf<PromptPack?>(null) }
     var deletingBusy by remember { mutableStateOf(false) }
+    var tab by remember { mutableStateOf(0) }
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(reload) {
         loading = true
+        error = null
         try {
             val catalog = api.promptPacks()
             list = catalog.packs
@@ -469,9 +470,7 @@ fun PromptPackManagerScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (list.isEmpty() && themeOptions.isEmpty()) {
-                error = "读取抽卡主题失败：${e.message ?: "网络错误"}"
-            }
+            error = "读取抽卡主题失败：${e.message ?: "网络错误"}"
         }
         loading = false
     }
@@ -482,63 +481,80 @@ fun PromptPackManagerScreen(
             backLabel = "返回",
             onBack = onBack,
             trailing = {
-                NavTextButton(text = "新建", onClick = { creating = true })
+                if (tab == 0) NavTextButton(text = "新建", onClick = { creating = true })
             },
+        )
+        WbSegmented(
+            options = listOf("搭配主题 ${list.size}", "词库主题 ${themeOptions.size}"),
+            selectedIndex = tab,
+            onSelect = { tab = it },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 4.dp),
         )
         LazyColumn(
             Modifier.fillMaxSize().navigationBarsPadding(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 28.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            if (loading) {
-                item(key = "pack-manager-loading") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                    ) {
-                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = WbColors.Blue)
-                        Spacer(Modifier.width(10.dp))
-                        Text("正在读取抽卡主题…", style = MaterialTheme.typography.bodySmall, color = WbColors.InkSoft)
-                    }
+            if (loading && list.isEmpty() && themeOptions.isEmpty()) {
+                items(3, key = { "pack-manager-loading-$it" }) {
+                    WbSkeletonCard(height = 118.dp)
                 }
             }
             error?.let { message ->
                 item(key = "pack-manager-error") {
                     WbCard(Modifier.fillMaxWidth(), onClick = { reload += 1 }) {
-                        Text(message, style = MaterialTheme.typography.bodySmall, color = WbColors.Danger)
-                        Text("点一下重试", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            WbIconView(WbIcon.Info, Modifier.size(16.dp), tint = WbColors.Danger)
+                            Text(
+                                message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = WbColors.Danger,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                "重试",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = WbColors.Blue,
+                            )
+                        }
                     }
                 }
             }
-            if (themeOptions.isNotEmpty()) {
-                item(key = "manager-themes-title") {
-                    ManagerSectionTitle("词库主题")
+            if (tab == 0) {
+                if (list.isNotEmpty()) {
+                    items(list, key = { it.id }) { pack ->
+                        PromptPackManagerCard(
+                            pack = pack,
+                            canManage = pack.canManage != false,
+                            onEdit = { editing = pack },
+                            onDelete = { deleting = pack },
+                        )
+                    }
+                } else if (!loading && error == null) {
+                    item(key = "pack-manager-empty-packs") {
+                        EmptyState(
+                            icon = WbIcon.Sparkles,
+                            title = "还没有搭配主题",
+                            message = "把常用的一组提示词保存为搭配主题，抽卡时整套使用。",
+                            actionLabel = "新建搭配主题",
+                            onAction = { creating = true },
+                        )
+                    }
                 }
-                items(themeOptions, key = { "manager-theme-${it.label}" }) { theme ->
-                    PromptManagerThemeCard(theme)
-                }
-            }
-            if (list.isNotEmpty()) {
-                item(key = "manager-packs-title") {
-                    ManagerSectionTitle("搭配主题")
-                }
-                items(list, key = { it.id }) { pack ->
-                    PromptPackManagerCard(
-                        pack = pack,
-                        canManage = pack.canManage != false,
-                        onEdit = { editing = pack },
-                        onDelete = { deleting = pack },
-                    )
-                }
-            }
-            if (!loading && themeOptions.isEmpty() && list.isEmpty() && error == null) {
-                item(key = "pack-manager-empty") {
-                    EmptyState(
-                        icon = WbIcon.Sparkles,
-                        title = "还没有可用主题",
-                        tint = WbColors.Purple,
-                        background = WbColors.PurpleSoft,
-                    )
+            } else {
+                if (themeOptions.isNotEmpty()) {
+                    items(themeOptions, key = { "manager-theme-${it.label}" }) { theme ->
+                        PromptManagerThemeCard(theme)
+                    }
+                } else if (!loading && error == null) {
+                    item(key = "pack-manager-empty-themes") {
+                        EmptyState(
+                            icon = WbIcon.Book,
+                            title = "还没有词库主题",
+                            message = "保存正向提示词并完成自动分类后，这里会出现词库主题。",
+                        )
+                    }
                 }
             }
         }
@@ -639,14 +655,14 @@ private fun PromptManagerThemeCard(theme: PromptThemeOption) {
         Spacer(Modifier.height(5.dp))
         Text(
             "${theme.count} 条 · ${theme.categories.size} 个分类",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             color = WbColors.InkFaint,
         )
         if (theme.categories.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
             Text(
                 theme.categories.joinToString(" / "),
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = WbColors.InkSoft,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -678,7 +694,7 @@ private fun PromptPackManagerCard(
                 IosPill("共享", WbColors.WarnInk, WbColors.OrangeSoft)
             }
             Spacer(Modifier.width(5.dp))
-            IosPill(pack.template.ifBlank { "通用" }, WbColors.PurpleInk, WbColors.PurpleSoft)
+            IosPill(pack.template.ifBlank { "通用" }, WbColors.BlueInk, WbColors.BlueSoft)
         }
         if (pack.description.isNotBlank()) {
             Spacer(Modifier.height(4.dp))
@@ -695,7 +711,7 @@ private fun PromptPackManagerCard(
             pack.slots.take(4).forEach { slot ->
                 Text(
                     "${slot.label} · ${slot.items.size}：${slot.items.take(2).joinToString(" / ") { it.text }}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                     color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -705,7 +721,7 @@ private fun PromptPackManagerCard(
             if (pack.slots.size > 4) {
                 Text(
                     "还有 ${pack.slots.size - 4} 个分类…",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = WbColors.InkFaint,
                 )
             }
@@ -714,7 +730,7 @@ private fun PromptPackManagerCard(
             Spacer(Modifier.height(2.dp))
             Text(
                 "固定补充：${pack.supplements.joinToString("；").take(80)}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                 color = WbColors.InkFaint,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -727,7 +743,7 @@ private fun PromptPackManagerCard(
             if (canManage) {
                 Text(
                     "共 ${pack.slots.sumOf { it.items.size }} 条候选",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = WbColors.InkFaint,
                     modifier = Modifier.weight(1f),
                 )
@@ -743,7 +759,7 @@ private fun PromptPackManagerCard(
                     WbIconView(WbIcon.Lock, Modifier.size(12.dp), tint = WbColors.InkFaint)
                     Text(
                         "共享只读",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkFaint,
                     )
                 }
@@ -816,10 +832,15 @@ private fun PromptPackEditDialog(
         error = null
     }
 
-    WbDialogSurface(
-        onDismiss = { if (!saving) onDismiss() },
-        modifier = Modifier.heightIn(max = 620.dp).verticalScroll(rememberScrollState()),
-    ) {
+    WbBottomSheet(onDismiss = { if (!saving) onDismiss() }) {
+      Column(
+          Modifier
+              .fillMaxWidth()
+              .imePadding()
+              .heightIn(max = 540.dp)
+              .verticalScroll(rememberScrollState())
+              .padding(horizontal = 20.dp),
+      ) {
         Text(
             if (initial == null) "新建搭配主题" else "编辑搭配主题",
             style = MaterialTheme.typography.titleMedium,
@@ -863,7 +884,7 @@ private fun PromptPackEditDialog(
                     Text("共享给所有账号", style = MaterialTheme.typography.bodyMedium, color = WbColors.Ink)
                     Text(
                         "所有账号可见可用，只有管理员能改",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkFaint,
                     )
                 }
@@ -884,9 +905,9 @@ private fun PromptPackEditDialog(
                 Spacer(Modifier.height(8.dp))
                 Text(
                     "$label · ${items.size}",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.Bold,
-                    color = WbColors.PurpleInk,
+                    color = WbColors.BlueInk,
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
                 items.forEachIndexed { index, item ->
@@ -919,7 +940,7 @@ private fun PromptPackEditDialog(
         Spacer(Modifier.height(10.dp))
         Text(
             "添加候选片段",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = WbColors.InkSoft,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
@@ -962,7 +983,7 @@ private fun PromptPackEditDialog(
         Spacer(Modifier.height(12.dp))
         Text(
             "固定补充（可选，抽卡时原样放在末尾）",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = WbColors.InkSoft,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
@@ -1084,5 +1105,7 @@ private fun PromptPackEditDialog(
             }
         }
         Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(12.dp))
+      }
     }
 }

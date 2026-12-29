@@ -166,7 +166,9 @@ internal fun ViewerImage(
         contentDescription = contentDescription ?: image.filename,
         contentScale = ContentScale.Fit,
         modifier = modifier,
-        loading = {},
+        loading = {
+            WbSkeleton(Modifier.fillMaxSize(), androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+        },
         error = { state ->
             val reason = state.result.throwable?.message?.take(80) ?: "网络中断或解码失败"
             LaunchedEffect(state.result.throwable, attempt) {
@@ -214,8 +216,11 @@ internal fun lanHintNow(context: android.content.Context? = null): String? = whe
 /**
  * 保存图片到系统相册（MediaStore）。整段写盘在 IO 线程；失败抛带原因的中文异常。
  */
-internal suspend fun saveImageToGallery(context: android.content.Context, bytes: ByteArray, name: String) =
-    withContext(Dispatchers.IO) {
+internal suspend fun saveImageToGallery(
+    context: android.content.Context,
+    bytes: ByteArray,
+    name: String,
+): android.net.Uri = withContext(Dispatchers.IO) {
         val safeName = name
             .substringAfterLast('/')
             .substringAfterLast('\\')
@@ -251,6 +256,7 @@ internal suspend fun saveImageToGallery(context: android.content.Context, bytes:
         values.clear()
         values.put(MediaStore.Images.Media.IS_PENDING, 0)
         resolver.update(uri, values, null, null)
+        uri
     }
 
 // 这几个格式化只在主线程 UI 里用，复用同一份实例即可（非线程安全，别拿到 IO 线程并发用）。

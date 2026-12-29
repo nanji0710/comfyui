@@ -122,8 +122,11 @@ internal fun TemplateFormScreen(
     onOpenTasks: () -> Unit,
     onOpenGallery: () -> Unit,
     onOpenCreate: () -> Unit = {},
+    pendingResultRunId: String? = null,
+    onPendingResultHandled: () -> Unit = {},
 ) {
     val values = remember(template.id) { mutableStateMapOf<String, Any?>() }
+    val refStates = remember(template.id) { mutableStateMapOf<String, ReferenceFieldState>() }
     val randomSeeds = remember(template.id) { mutableStateMapOf<String, Boolean>() }
     val restored = remember(template.id) { WorkbenchStore.activeRun(template.id) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -137,6 +140,10 @@ internal fun TemplateFormScreen(
     var nowMs by remember { mutableStateOf(System.currentTimeMillis()) }
     var batch by remember { mutableStateOf(1) }
     var pro by remember { mutableStateOf(false) }
+    var showProSheet by remember(template.id) { mutableStateOf(false) }
+    var negativeExpanded by remember(template.id) { mutableStateOf(false) }
+    var focusSpec by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
+    var promptUndo by remember(template.id) { mutableStateOf<Triple<String, String, String>?>(null) }
     var picker by remember(template.id) { mutableStateOf<ParamSpec?>(null) }
     var drawingField by remember(template.id) { mutableStateOf<String?>(null) }
     val lastDrawnPrompts = remember(template.id) { mutableStateMapOf<String, String>() }
@@ -193,6 +200,26 @@ internal fun TemplateFormScreen(
     val images = template.params.filter { it.type == "image" }
     val extras = template.params.filter {
         it.type != "text" && it.type != "select" && it.type != "image"
+    }
+
+    // V3：生成按钮禁用原因（提示词/参考图/额度），在底部 dock 上方显示。
+    val promptMissingNow = prompts.isNotEmpty() && prompts.all { values[it.key]?.toString().orEmpty().isBlank() }
+    val refUploadingNow = images.any { refStates[it.key]?.uploading == true }
+    val refFailedNow = images.any { refStates[it.key]?.failed == true }
+    val refMissingNow = images.any { spec ->
+        values[spec.key]?.toString().orEmpty().isBlank() &&
+            refStates[spec.key]?.uploading != true &&
+            refStates[spec.key]?.failed != true
+    }
+    val quotaLeftNow = WorkbenchStore.me?.remaining
+    val quotaShortNow = quotaLeftNow != null && quotaLeftNow < batch
+    val dockReason = when {
+        promptMissingNow -> "填写提示词后可生成"
+        refUploadingNow -> "参考图上传中，完成后可生成"
+        refFailedNow -> "参考图上传失败，请重试或更换"
+        refMissingNow -> "添加参考图后可生成"
+        quotaShortNow -> "今日剩余额度不足，请减少数量或明天再试"
+        else -> null
     }
 
     fun promptFrom(source: (String) -> String): String {
@@ -344,9 +371,13 @@ internal fun TemplateFormScreen(
                             throw e
                         }
                     }
+                    val previousPrompt = values[spec.key]?.toString().orEmpty()
                     values[spec.key] = result.positive
                     lastDrawnPrompts[spec.key] = result.positive
                     lastDrawnPartTexts[spec.key] = result.items.map { it.text }
+                    if (previousPrompt != result.positive) {
+                        promptUndo = Triple(spec.key, result.positive, previousPrompt)
+                    }
                     return@launch
                 }
 
@@ -377,8 +408,12 @@ internal fun TemplateFormScreen(
                     candidates.filter { it.text.trim() != current }
                 }.ifEmpty { candidates }
                 val picked = pool.random()
+                val previousPrompt = values[spec.key]?.toString().orEmpty()
                 values[spec.key] = picked.text
                 lastDrawnPrompts[spec.key] = picked.text
+                if (previousPrompt != picked.text) {
+                    promptUndo = Triple(spec.key, picked.text, previousPrompt)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -757,6 +792,35 @@ internal fun TemplateFormScreen(
         }
     }
 
+    LaunchedEffect(pendingResultRunId, template.id) {
+        val runId = pendingResultRunId ?: return@LaunchedEffect
+        onPendingResultHandled()
+        busy = true
+        checking = false
+        error = null
+        try {
+            val info = api.run(runId)
+            run = info
+            currentRunId = runId
+            startedAt = (info.createdAt * 1000.0).toLong().takeIf { it > 0L } ?: System.currentTimeMillis()
+            draftSuspended = true
+            // 从胶囊「查看」进入结果页：返回时直接回上一页，而不是落到表单
+            enteredGeneratingFromForm = false
+            viewMode = FormView.Generating
+            if (info.status == "queued" || info.status == "running") {
+                busy = true
+                pollRun(runId, startedAt)
+            } else {
+                busy = false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            busy = false
+            error = "读取生成结果失败：${e.message ?: "网络错误"}"
+        }
+    }
+
     LaunchedEffect(busy) {
         if (!busy) {
             nowMs = System.currentTimeMillis()
@@ -865,7 +929,12 @@ internal fun TemplateFormScreen(
         FormView.Form -> {
             Box(Modifier.fillMaxSize()) {
                 Column(Modifier.fillMaxSize()) {
-                    FormTopBar(template.name, onBack)
+                    FormTopBar(
+                        name = template.name,
+                        model = template.source.orEmpty(),
+                        onBack = onBack,
+                        onOpenPro = { showProSheet = true },
+                    )
                     Box(
                         Modifier
                             .weight(1f)
@@ -890,20 +959,12 @@ internal fun TemplateFormScreen(
                                         append("${template.params.size} 个参数")
                                         remaining?.let { append(" · 剩 $it 张") }
                                     },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     color = if (remaining != null && remaining <= 0) WbColors.Danger else WbColors.InkSoft,
                                     modifier = Modifier.weight(1f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                if (extras.isNotEmpty()) {
-                                    WbSegmented(
-                                        options = listOf("普通", "专业"),
-                                        selectedIndex = if (pro) 1 else 0,
-                                        onSelect = { pro = it == 1 },
-                                        modifier = Modifier.width(112.dp),
-                                    )
-                                }
                             }
                         }
                         if (!isAdmin) {
@@ -919,7 +980,7 @@ internal fun TemplateFormScreen(
                                     WbIconView(WbIcon.Lock, Modifier.size(15.dp), tint = WbColors.WarnInk)
                                     Text(
                                         "普通账号：仅可修改提示词、参考图和随机种子",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                                         color = WbColors.WarnInk,
                                     )
                                 }
@@ -956,23 +1017,75 @@ internal fun TemplateFormScreen(
                                                     packSaveError = null
                                                     savePackSpec = spec
                                                 },
+                                                onExpand = { focusSpec = spec },
                                             )
                                         }
                                     }
-                                    negatives.forEachIndexed { index, spec ->
-                                        if (prompts.isNotEmpty() || index > 0) Spacer(Modifier.height(12.dp))
-                                        key(spec.key) {
-                                            PromptInputRow(
-                                                value = values[spec.key]?.toString().orEmpty(),
-                                                onValueChange = { values[spec.key] = it },
-                                                label = spec.label.ifBlank { "反向提示词" },
-                                                placeholder = "不想出现的画面…",
-                                                minLines = 2,
-                                                maxLines = 6,
-                                                onOpenPicker = { picker = spec },
-                                                onDraw = { drawRandomPrompt(spec, negative = true) },
-                                                drawing = drawingField == spec.key,
+                                    if (negatives.isNotEmpty()) {
+                                        if (prompts.isNotEmpty()) {
+                                            Spacer(Modifier.height(12.dp))
+                                            Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
+                                            Spacer(Modifier.height(10.dp))
+                                        }
+                                        val negativeText = negatives
+                                            .joinToString(" ") { values[it.key]?.toString().orEmpty().trim() }
+                                            .trim()
+                                        Row(
+                                            Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(12.dp))
+                                                .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                                    negativeExpanded = !negativeExpanded
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text(
+                                                    negatives.firstOrNull()?.label?.takeIf { it.isNotBlank() } ?: "反向提示词",
+                                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = WbColors.TextStrong,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Spacer(Modifier.height(2.dp))
+                                                Text(
+                                                    if (negativeText.isBlank()) "未填写 · 点击展开"
+                                                    else "已填 ${negativeText.length} 字 · ${negativeText.take(24)}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                    color = WbColors.InkSoft,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                if (negativeExpanded) "收起" else "展开",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = WbColors.BlueDeep,
+                                                maxLines = 1,
                                             )
+                                        }
+                                        if (negativeExpanded) {
+                                            negatives.forEachIndexed { index, spec ->
+                                                if (index > 0) Spacer(Modifier.height(12.dp)) else Spacer(Modifier.height(10.dp))
+                                                key(spec.key) {
+                                                    PromptInputRow(
+                                                        value = values[spec.key]?.toString().orEmpty(),
+                                                        onValueChange = { values[spec.key] = it },
+                                                        label = spec.label.ifBlank { "反向提示词" },
+                                                        placeholder = "不想出现的画面…",
+                                                        minLines = 2,
+                                                        maxLines = 6,
+                                                        onOpenPicker = { picker = spec },
+                                                        onDraw = { drawRandomPrompt(spec, negative = true) },
+                                                        drawing = drawingField == spec.key,
+                                                        onExpand = { focusSpec = spec },
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -989,11 +1102,16 @@ internal fun TemplateFormScreen(
                                             color = WbColors.TextStrong,
                                         )
                                         Spacer(Modifier.width(6.dp))
-                                        IosPill("可选", WbColors.BlueDeep, WbColors.BlueSoft)
+                                        val anyRefBlank = images.any { values[it.key]?.toString().orEmpty().isBlank() }
+                                        IosPill(
+                                            if (anyRefBlank) "必填" else "可选",
+                                            if (anyRefBlank) WbColors.WarnInk else WbColors.BlueDeep,
+                                            if (anyRefBlank) WbColors.OrangeSoft else WbColors.BlueSoft,
+                                        )
                                         Spacer(Modifier.weight(1f))
                                         Text(
                                             "长边 ≤ 1280",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                             color = WbColors.InkFaint,
                                         )
                                     }
@@ -1007,6 +1125,7 @@ internal fun TemplateFormScreen(
                                                 spec = spec,
                                                 value = values[spec.key],
                                                 isAdmin = isAdmin,
+                                                onRefStateChange = { state -> refStates[spec.key] = state },
                                             ) { values[spec.key] = it }
                                         }
                                     }
@@ -1055,66 +1174,38 @@ internal fun TemplateFormScreen(
                                 }
                             }
                         }
-                        if (pro && extras.isNotEmpty()) {
-                            item(key = "advanced-card") {
-                                WbCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(15.dp)) {
-                                    Text(
-                                        "专业参数",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                                        fontWeight = FontWeight.Bold,
-                                        color = WbColors.TextStrong,
-                                    )
-                                    Spacer(Modifier.height(10.dp))
-                                    extras.forEachIndexed { index, spec ->
-                                        if (index > 0) {
-                                            Spacer(Modifier.height(12.dp))
-                                            Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
-                                            Spacer(Modifier.height(12.dp))
-                                        }
-                                        ParamField(
-                                            api = api,
-                                            context = context,
-                                            spec = spec,
-                                            value = values[spec.key],
-                                            isAdmin = isAdmin,
-                                            seedRandom = if (spec.random) randomSeeds[spec.key] ?: true else null,
-                                            onToggleSeedRandom = {
-                                                randomSeeds[spec.key] = !(randomSeeds[spec.key] ?: true)
-                                            },
-                                        ) { values[spec.key] = it }
-                                    }
-                                }
-                            }
-                        } else if (extras.isNotEmpty()) {
-                            item(key = "pro-collapsed") {
+                        if (extras.isNotEmpty()) {
+                            item(key = "pro-entry") {
                                 Row(
                                     Modifier
                                         .fillMaxWidth()
-                                        .liquidGlass(RoundedCornerShape(17.dp), WbTone.Surface, elevation = 3.dp)
-                                        .clickable(interactionSource = null, indication = null, role = Role.Button) { pro = true }
+                                        .liquidGlass(RoundedCornerShape(20.dp), WbTone.Surface, elevation = 4.dp)
+                                        .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                            showProSheet = true
+                                        }
                                         .padding(horizontal = 14.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Box(
                                         Modifier
-                                            .size(36.dp)
-                                            .background(WbColors.Surface2, RoundedCornerShape(11.dp)),
+                                            .size(34.dp)
+                                            .background(WbColors.Surface2, RoundedCornerShape(10.dp)),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        WbIconView(WbIcon.Gear, Modifier.size(18.dp), tint = WbColors.InkSoft)
+                                        WbIconView(WbIcon.Gear, Modifier.size(17.dp), tint = WbColors.InkSoft)
                                     }
                                     Spacer(Modifier.width(10.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text(
-                                            "还有 ${extras.size} 个专业参数",
-                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                            "专业参数 · ${extras.size} 个",
+                                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                                             fontWeight = FontWeight.Bold,
                                             color = WbColors.Ink,
                                         )
                                         Spacer(Modifier.height(2.dp))
                                         Text(
                                             extras.take(3).joinToString("、") { it.label } + if (extras.size > 3) "…" else "",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                             color = WbColors.InkSoft,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
@@ -1127,12 +1218,32 @@ internal fun TemplateFormScreen(
                         error?.let { message ->
                             if (viewMode == FormView.Form) {
                                 item(key = "form-error") {
-                                    Text(
-                                        message,
-                                        color = WbColors.Danger,
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                        modifier = Modifier.padding(horizontal = 4.dp),
-                                    )
+                                    Row(
+                                        Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        Text(
+                                            message,
+                                            color = WbColors.Danger,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (message.startsWith("提交失败")) {
+                                            Text(
+                                                "重试",
+                                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = WbColors.BlueDeep,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(50))
+                                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                                        startGenerate()
+                                                    }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1194,11 +1305,60 @@ internal fun TemplateFormScreen(
                             run = run,
                             currentRunId = currentRunId,
                             batch = batch,
+                            reason = if (viewMode == FormView.Form) dockReason else null,
                             onBatchChange = { batch = it },
                             onGenerate = { startGenerate() },
                             onViewProgress = { showGeneratingFromForm() },
                             onCancel = { showCancelConfirm = true },
                         )
+                    }
+                }
+                promptUndo?.let { undo ->
+                    LaunchedEffect(undo) {
+                        delay(5000)
+                        if (promptUndo == undo) promptUndo = null
+                    }
+                    Box(
+                        Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .hideWhenImeVisible(imeInsets)
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 98.dp),
+                    ) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .liquidGlass(RoundedCornerShape(20.dp), WbTone.Surface, elevation = 10.dp)
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WbIconView(WbIcon.Check, Modifier.size(15.dp), tint = WbColors.Blue)
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "已抽卡并覆盖当前提示词",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                color = WbColors.Ink,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                "撤销",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = WbColors.BlueDeep,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                        values[undo.first] = undo.third
+                                        promptUndo = null
+                                        Toast.makeText(context, "已恢复之前的提示词", Toast.LENGTH_SHORT).show()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1325,6 +1485,122 @@ internal fun TemplateFormScreen(
         )
     }
 
+    if (showProSheet && extras.isNotEmpty()) {
+        WbBottomSheet(onDismiss = { showProSheet = false }) {
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp)
+                    .padding(bottom = 18.dp),
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "专业参数",
+                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 22.sp),
+                            fontWeight = FontWeight.ExtraBold,
+                            color = WbColors.Ink,
+                        )
+                        Text(
+                            if (isAdmin) "普通账号只能查看，管理员可修改" else "由管理员模板决定，普通账号只读",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = WbColors.InkSoft,
+                        )
+                    }
+                    WbIconButton(
+                        icon = WbIcon.Close,
+                        onClick = { showProSheet = false },
+                        size = 36.dp,
+                        contentDescription = "关闭专业参数",
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 460.dp)
+                        .verticalScroll(rememberScrollState()),
+                ) {
+                    extras.forEachIndexed { index, spec ->
+                        if (index > 0) {
+                            Spacer(Modifier.height(12.dp))
+                            Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        key(spec.key) {
+                            ParamField(
+                                api = api,
+                                context = context,
+                                spec = spec,
+                                value = values[spec.key],
+                                isAdmin = isAdmin,
+                                seedRandom = if (spec.random) randomSeeds[spec.key] ?: true else null,
+                                onToggleSeedRandom = {
+                                    randomSeeds[spec.key] = !(randomSeeds[spec.key] ?: true)
+                                },
+                            ) { values[spec.key] = it }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    WbButton(
+                        onClick = {
+                            extras.forEach { spec ->
+                                values[spec.key] = when (spec.type) {
+                                    "number" -> spec.default ?: 0
+                                    "bool" -> spec.default ?: false
+                                    "select" -> (spec.default as? String)?.takeIf { it.isNotBlank() }
+                                        ?: spec.options.firstOrNull().orEmpty()
+                                    "image" -> ""
+                                    else -> spec.default ?: ""
+                                }
+                                if (spec.random) randomSeeds[spec.key] = true
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        Text(
+                            "恢复默认",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = WbColors.InkSoft,
+                        )
+                    }
+                    WbButton(
+                        onClick = { showProSheet = false },
+                        filled = true,
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                    ) {
+                        Text(
+                            "完成",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    focusSpec?.let { spec ->
+        PromptFocusEditor(
+            spec = spec,
+            value = values[spec.key]?.toString().orEmpty(),
+            onValueChange = { values[spec.key] = it },
+            onDismiss = { focusSpec = null },
+        )
+    }
+
     if (showCancelConfirm) {
         WbDialog(
             title = "取消生成？",
@@ -1343,7 +1619,12 @@ internal fun TemplateFormScreen(
 /* ───────────────────────── 顶栏 / 底部操作条 ───────────────────────── */
 
 @Composable
-private fun FormTopBar(name: String, onBack: () -> Unit) {
+private fun FormTopBar(
+    name: String,
+    model: String,
+    onBack: () -> Unit,
+    onOpenPro: () -> Unit,
+) {
     val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     Box(
         Modifier
@@ -1386,18 +1667,39 @@ private fun FormTopBar(name: String, onBack: () -> Unit) {
                 Text(
                     name.trim().take(1).ifBlank { "?" },
                     color = Color.White,
-                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.Bold,
                 )
             }
-            Text(
-                name,
-                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
-                fontWeight = FontWeight.Bold,
-                color = WbColors.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    name,
+                    style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.5.sp),
+                    fontWeight = FontWeight.Bold,
+                    color = WbColors.Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (model.isNotBlank()) {
+                    Text(
+                        model,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = WbColors.InkSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .size(40.dp)
+                .wbLiquidGlass(CircleShape, elevation = 8.dp)
+                .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onOpenPro),
+            contentAlignment = Alignment.Center,
+        ) {
+            WbIconView(WbIcon.Gear, Modifier.size(18.dp), tint = WbColors.Ink)
         }
     }
 }
@@ -1449,11 +1751,36 @@ private fun FormBottomBar(
     run: RunInfo?,
     currentRunId: String?,
     batch: Int,
+    reason: String?,
     onBatchChange: (Int) -> Unit,
     onGenerate: () -> Unit,
     onViewProgress: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    Column(
+        Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+    reason?.let {
+        Row(
+            Modifier
+                .padding(bottom = 6.dp)
+                .clip(RoundedCornerShape(50))
+                .background(WbColors.Surface)
+                .border(1.dp, WbColors.Line, RoundedCornerShape(50))
+                .padding(horizontal = 11.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            WbIconView(WbIcon.Info, Modifier.size(13.dp), tint = WbColors.InkSoft)
+            Text(
+                it,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = WbColors.InkSoft,
+                maxLines = 1,
+            )
+        }
+    }
     Row(
         Modifier
             .fillMaxWidth()
@@ -1510,10 +1837,12 @@ private fun FormBottomBar(
                 BarPrimaryButton(
                     text = "生成 $batch 张",
                     onClick = onGenerate,
+                    enabled = reason == null,
                     modifier = Modifier.weight(1f),
                 )
             }
         }
+    }
     }
 }
 

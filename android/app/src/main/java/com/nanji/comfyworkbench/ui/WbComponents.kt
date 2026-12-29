@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,17 +23,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -145,7 +150,7 @@ fun WbIconButton(
             .then(highlight.gestureModifier),
         contentAlignment = Alignment.Center,
     ) {
-        WbIconView(icon, Modifier.size(size * 0.44f), tint = tint)
+        WbIconView(icon, Modifier.size(size * 0.5f), tint = tint)
     }
 }
 
@@ -160,7 +165,7 @@ fun CircleRefreshButton(
     val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     Box(
         modifier
-            .size(40.dp)
+            .size(44.dp)
             .wbPressScale(highlight, grow = true, amount = 0.05f)
             .wbLiquidGlass(CircleShape, elevation = 8.dp)
             .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
@@ -170,9 +175,9 @@ fun CircleRefreshButton(
         contentAlignment = Alignment.Center,
     ) {
         if (loading) {
-            CircularProgressIndicator(Modifier.size(17.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+            CircularProgressIndicator(Modifier.size(19.dp), strokeWidth = 2.dp, color = WbColors.Blue)
         } else {
-            WbIconView(WbIcon.Refresh, Modifier.size(19.dp), tint = WbColors.BlueDeep)
+            WbIconView(WbIcon.Refresh, Modifier.size(22.dp), tint = WbColors.BlueDeep)
         }
     }
 }
@@ -193,12 +198,12 @@ fun WbChip(
     val shape = RoundedCornerShape(12.dp)
     val base = if (selected) {
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .background(WbColors.BlueSoft, shape)
             .border(1.dp, WbColors.Blue.copy(alpha = 0.42f), shape)
     } else {
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .liquidGlass(shape = shape, tone = WbTone.Surface, elevation = 2.dp)
     }
     Row(
@@ -265,7 +270,7 @@ fun IosFilterChip(
     val shape = RoundedCornerShape(50)
     Row(
         modifier
-            .heightIn(min = 40.dp)
+            .heightIn(min = 44.dp)
             .then(
                 if (selected) {
                     Modifier.background(WbColors.ChipSelectedBg, shape)
@@ -317,8 +322,8 @@ fun WbSegmented(
 ) {
     if (options.isEmpty()) return
     val dark = WbColors.isDark
-    val containerShape = RoundedCornerShape(if (glass) 50.dp else 12.dp)
-    val pillShape = RoundedCornerShape(if (glass) 50.dp else 9.dp)
+    val containerShape = RoundedCornerShape(50.dp)
+    val pillShape = RoundedCornerShape(50.dp)
     val safeIndex = selectedIndex.coerceIn(0, options.lastIndex)
     val pillProgress by animateFloatAsState(
         targetValue = safeIndex.toFloat(),
@@ -343,7 +348,9 @@ fun WbSegmented(
                             containerShape,
                         )
                 } else {
-                    Modifier.background(WbColors.Surface3, containerShape)
+                    Modifier
+                        .background(WbColors.Surface, containerShape)
+                        .border(1.dp, WbColors.Line, containerShape)
                 }
             )
             .alpha(if (enabled) 1f else 0.55f)
@@ -356,7 +363,7 @@ fun WbSegmented(
                 .height(if (glass) 36.dp else 38.dp)
                 .graphicsLayer { translationX = cell.toPx() * pillProgress }
                 .shadow(
-                    1.dp,
+                    if (glass) 1.dp else 0.dp,
                     pillShape,
                     clip = false,
                     ambientColor = Color(0x29181E2A),
@@ -364,7 +371,7 @@ fun WbSegmented(
                 )
                 .background(
                     when {
-                        !glass -> WbColors.SegmentPill
+                        !glass -> WbColors.BlueSoft
                         // 深色玻璃分段：选中块用半透明白（与深色玻璃底同源），
                         // 不能用 92% 白实心圆，在深色底栏里会像一块突兀的白斑。
                         dark -> Color.White.copy(alpha = 0.18f)
@@ -373,10 +380,10 @@ fun WbSegmented(
                     pillShape,
                 )
                 .then(
-                    if (glass && dark) {
-                        Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), pillShape)
-                    } else {
-                        Modifier
+                    when {
+                        !glass -> Modifier.border(1.dp, WbColors.Blue.copy(alpha = 0.34f), pillShape)
+                        glass && dark -> Modifier.border(1.dp, Color.White.copy(alpha = 0.18f), pillShape)
+                        else -> Modifier
                     },
                 ),
         )
@@ -402,8 +409,7 @@ fun WbSegmented(
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                         color = when {
-                            selected && glass -> WbColors.BlueDeep
-                            selected -> WbColors.Ink
+                            selected -> WbColors.BlueDeep
                             glass && dark -> Color.White.copy(alpha = 0.86f)
                             else -> WbColors.InkSoft
                         },
@@ -462,16 +468,32 @@ fun RefreshChip(
 fun WbCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     tone: WbTone = WbTone.Surface,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    // V3 暗房：内容卡片一律实底 + 1dp 细描边，投影/玻璃只留给悬浮控件。
     val shape = RoundedCornerShape(20.dp)
+    val fill = if (tone == WbTone.Subtle) WbColors.Surface2 else WbColors.Surface
     Column(
         modifier
             .fillMaxWidth()
-            .liquidGlass(shape, tone, elevation = 5.dp)
-            .then(if (onClick != null) Modifier.clickable(interactionSource = null, indication = null, onClick = onClick) else Modifier)
+            .clip(shape)
+            .background(fill, shape)
+            .border(1.dp, WbColors.Line, shape)
+            .then(
+                if (onClick != null || onLongClick != null) {
+                    Modifier.combinedClickable(
+                        interactionSource = null,
+                        indication = null,
+                        onClick = { onClick?.invoke() },
+                        onLongClick = onLongClick,
+                    )
+                } else {
+                    Modifier
+                }
+            )
             .padding(contentPadding),
         content = content,
     )
@@ -616,7 +638,7 @@ fun WbSwitch(
             .width(50.dp)
             .height(31.dp)
             .clip(CircleShape)
-            .background(if (checked) WbColors.Green else WbColors.SwitchOff)
+            .background(if (checked) WbColors.Blue else WbColors.SwitchOff)
             .toggleable(
                 value = checked,
                 enabled = enabled,
@@ -722,7 +744,6 @@ fun WbSelectRow(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OptionSheet(
     title: String,
@@ -730,25 +751,28 @@ fun OptionSheet(
     selected: String?,
     onSelect: (String) -> Unit,
     onDismiss: () -> Unit,
+    optionNotes: Map<String, String> = emptyMap(),
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
-    val visible = remember(options, query) {
-        if (query.isBlank()) options else options.filter { it.contains(query, ignoreCase = true) }
+    val listState = rememberLazyListState()
+    val visible = remember(options, query, optionNotes) {
+        if (query.isBlank()) options else options.filter { option ->
+            option.contains(query, ignoreCase = true) ||
+                optionNotes[option]?.contains(query, ignoreCase = true) == true
+        }
     }
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = WbColors.Sheet,
-        scrimColor = WbColors.Scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(Modifier.padding(top = 10.dp, bottom = 4.dp)) {
-                Box(Modifier.width(37.dp).height(5.dp).clip(RoundedCornerShape(50)).background(WbColors.Handle))
-            }
-        },
-    ) {
-        Column(Modifier.fillMaxWidth()) {
+    // 再次打开弹层时定位到已选项；输入搜索词时回到结果顶部
+    LaunchedEffect(query, options, selected) {
+        if (query.isNotBlank()) {
+            listState.scrollToItem(0)
+        } else {
+            val selectedIndex = if (selected == null) -1 else options.indexOf(selected)
+            if (selectedIndex >= 0) listState.scrollToItem(selectedIndex)
+        }
+    }
+    // V3：选择类弹层统一走固定底部弹层，避免下滑误关；内部滚动只滚列表。
+    WbBottomSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth().imePadding()) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(horizontal = 20.dp),
@@ -760,7 +784,11 @@ fun OptionSheet(
                     color = WbColors.Ink,
                     modifier = Modifier.weight(1f),
                 )
-                Text("${options.size} 项", style = MaterialTheme.typography.labelSmall, color = WbColors.InkFaint)
+                Text(
+                    "${options.size} 项",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = WbColors.InkFaint,
+                )
             }
             if (options.size > 10) {
                 Spacer(Modifier.height(10.dp))
@@ -776,7 +804,8 @@ fun OptionSheet(
             }
             Spacer(Modifier.height(10.dp))
             LazyColumn(
-                Modifier.fillMaxWidth().heightIn(max = 460.dp),
+                state = listState,
+                modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
@@ -786,6 +815,7 @@ fun OptionSheet(
                         label = option,
                         selected = option == selected,
                         onClick = { onSelect(option); onDismiss() },
+                        supporting = optionNotes[option]?.takeIf { it.isNotBlank() },
                     )
                 }
                 if (visible.isEmpty()) {
@@ -798,7 +828,7 @@ fun OptionSheet(
                         )
                     }
                 }
-                item { Spacer(Modifier.height(24.dp)) }
+                item { Spacer(Modifier.height(16.dp)) }
             }
         }
     }
@@ -917,35 +947,40 @@ fun WbDialog(
     dismissLabel: String = "取消",
     danger: Boolean = false,
 ) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = true),
-    ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(24.dp), WbTone.Surface, elevation = 18.dp)
-                .padding(22.dp),
-        ) {
+    // V3：确认一律使用单层固定底部面板，不做居中弹窗；返回/遮罩/取消均可关闭。
+    WbBottomSheet(onDismiss = onDismiss) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             Text(
                 title,
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
+                fontWeight = FontWeight.Bold,
                 color = WbColors.Ink,
             )
             Spacer(Modifier.height(8.dp))
-            Text(message, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp), color = WbColors.InkSoft)
+            Text(
+                message,
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp),
+                color = WbColors.InkSoft,
+            )
             Spacer(Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                Spacer(Modifier.weight(1f))
-                WbButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                WbButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                ) {
                     Text(dismissLabel, color = WbColors.InkSoft, style = MaterialTheme.typography.labelLarge)
                 }
                 WbButton(
                     onClick = onConfirm,
                     filled = true,
                     danger = danger,
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.weight(1.15f),
+                    contentPadding = PaddingValues(vertical = 12.dp),
                 ) {
                     Text(
                         confirmLabel,
@@ -955,6 +990,7 @@ fun WbDialog(
                     )
                 }
             }
+            Spacer(Modifier.height(18.dp))
         }
     }
 }
@@ -965,14 +1001,18 @@ fun WbDialogSurface(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = true)) {
+    // 新建/编辑/重命名等轻量表单统一改成底部弹层，内部滚动不带动面板。
+    WbBottomSheet(onDismiss = onDismiss) {
         Column(
             modifier
                 .fillMaxWidth()
-                .liquidGlass(RoundedCornerShape(24.dp), WbTone.Surface, elevation = 18.dp)
-                .padding(16.dp),
-            content = content,
-        )
+                .heightIn(max = 560.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp),
+        ) {
+            content()
+            Spacer(Modifier.height(14.dp))
+        }
     }
 }
 
@@ -1013,12 +1053,57 @@ fun SelectAction(
         )
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = (if (danger) dangerColor else contentColor).copy(alpha = if (enabled) 1f else 0.35f),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/* ───────────────────────── 可撤销 Snackbar ───────────────────────── */
+
+/** V3 统一可撤销提示条：复制、收藏、保存等可逆操作在底部短暂展示，可点「撤销」恢复。 */
+@Composable
+fun WbSnackbar(
+    message: String,
+    modifier: Modifier = Modifier,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
+    val shape = RoundedCornerShape(20.dp)
+    Row(
+        modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .wbLiquidGlass(shape, elevation = 18.dp, strong = true)
+            .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            message,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp),
+            color = WbColors.Ink,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (actionLabel != null && onAction != null) {
+            Text(
+                actionLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                fontWeight = FontWeight.Bold,
+                color = WbColors.Blue,
+                maxLines = 1,
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onAction)
+                    .padding(horizontal = 10.dp),
+            )
+        }
     }
 }
 

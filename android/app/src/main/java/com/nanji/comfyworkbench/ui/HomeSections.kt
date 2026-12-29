@@ -1,5 +1,8 @@
 package com.nanji.comfyworkbench.ui
-
+import com.nanji.comfyworkbench.R
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.foundation.border
@@ -93,18 +96,25 @@ internal fun greetingText(): String {
     }
 }
 
-/** 连接状态：压缩为一行悬浮玻璃胶囊（状态点 + 服务器 + 角色/剩余张数 + 圆形刷新钮）。 */
+/** 顶部状态胶囊（对齐 V3 HTML）：工作站正常/离线 + 模板数 + 今日剩余，点击打开状态操作面板。 */
 @Composable
 internal fun ServiceCard(
-    server: String,
     isAdmin: Boolean,
     accountIsAdmin: Boolean,
     remaining: Int?,
+    templateCount: Int,
+    healthy: Boolean,
     loading: Boolean,
     lanHint: String?,
+    onClick: () -> Unit,
     onRefresh: () -> Unit,
 ) {
-    val refreshHighlight = rememberInteractiveHighlight(intensity = 0.7f)
+    val admin = isAdmin || accountIsAdmin
+    val dotColor = when {
+        !healthy -> WbColors.Danger
+        loading && templateCount == 0 -> WbColors.InkFaint
+        else -> WbColors.Ok
+    }
     Column(
         Modifier
             .fillMaxWidth()
@@ -112,49 +122,63 @@ internal fun ServiceCard(
             .padding(bottom = 2.dp),
     ) {
         Row(
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 46.dp)
-                .wbLiquidGlass(RoundedCornerShape(50), elevation = 10.dp)
-                .padding(start = 12.dp, end = 5.dp, top = 5.dp, bottom = 5.dp),
+            Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(WbColors.Surface)
+                    .border(1.dp, WbColors.Line, RoundedCornerShape(50))
+                    .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    Modifier
+                        .size(11.dp)
+                        .background(dotColor.copy(alpha = 0.18f), CircleShape)
+                        .padding(2.dp)
+                        .background(dotColor, CircleShape),
+                )
+                Text(
+                    if (!healthy) "工作站离线" else if (loading && templateCount == 0) "正在检查…" else "工作站正常",
+                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (!healthy) WbColors.DangerInk else WbColors.Ink,
+                    maxLines = 1,
+                )
+                Box(Modifier.width(1.dp).height(11.dp).background(WbColors.LineStrong))
+                Text(
+                    "$templateCount 个模板",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = WbColors.InkSoft,
+                    maxLines = 1,
+                )
+                Box(Modifier.width(1.dp).height(11.dp).background(WbColors.LineStrong))
+                Text(
+                    remaining?.let { "剩 $it 张" } ?: "不限张数",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = WbColors.InkSoft,
+                    maxLines = 1,
+                )
+                Spacer(Modifier.weight(1f))
+                WbIconView(WbIcon.ChevronRight, Modifier.size(13.dp), tint = WbColors.InkFaint)
+            }
+            IosPill(
+                if (admin) "管理员" else "普通账号",
+                if (admin) WbColors.BlueInk else WbColors.InkSoft,
+                if (admin) WbColors.BlueSoft else WbColors.Fill,
+            )
             Box(
                 Modifier
-                    .size(11.dp)
-                    .background(WbColors.Green.copy(alpha = 0.20f), CircleShape)
-                    .padding(2.dp)
-                    .background(WbColors.Green, CircleShape),
-            )
-            Text(
-                server,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = WbColors.Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IosPill(
-                if (isAdmin || accountIsAdmin) "管理员" else "普通账号",
-                if (isAdmin || accountIsAdmin) WbColors.OkInk else WbColors.InkSoft,
-                if (isAdmin || accountIsAdmin) WbColors.GreenSoft else WbColors.Fill,
-            )
-            IosPill(
-                remaining?.let { "剩 $it 张" } ?: "不限张数",
-                WbColors.InkSoft,
-                WbColors.Fill,
-            )
-            Box(
-                Modifier
-                    .size(34.dp)
-                    .wbPressScale(refreshHighlight, grow = true, amount = 0.07f)
+                    .size(44.dp)
                     .wbLiquidGlass(CircleShape, elevation = 6.dp, strong = true)
-                    .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onRefresh)
-                    .semantics { contentDescription = if (loading) "正在刷新" else "刷新工作流" }
-                    .then(refreshHighlight.modifier)
-                    .then(refreshHighlight.gestureModifier),
+                    .clickable(enabled = !loading, interactionSource = null, indication = null, role = Role.Button, onClick = onRefresh),
                 contentAlignment = Alignment.Center,
             ) {
                 if (loading) {
@@ -171,7 +195,7 @@ internal fun ServiceCard(
         if (lanHint != null) {
             Text(
                 lanHint,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.Warn,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -193,16 +217,17 @@ private fun HeroCardSurface(
         modifier
             .clip(shape)
             .background(
+                // V3 暗房主视觉：近黑蓝底 + 克制电光蓝辉光，不再使用高饱和亮蓝渐变。
                 Brush.linearGradient(
-                    0f to Color(0xFF12265A),
-                    0.55f to Color(0xFF0B5BD3),
-                    1f to WbColors.Blue,
+                    0f to Color(0xFF102033),
+                    0.58f to Color(0xFF0B0D12),
+                    1f to Color(0xFF08090C),
                 )
             )
             .border(
                 width = 1.dp,
                 brush = Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.06f)),
+                    listOf(Color.White.copy(alpha = 0.24f), Color.White.copy(alpha = 0.05f)),
                 ),
                 shape = shape,
             )
@@ -224,31 +249,21 @@ private fun HeroCardSurface(
             val h = size.height.coerceAtLeast(1f)
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color.White.copy(alpha = 0.18f), Color.Transparent),
-                    center = Offset(w * 0.88f, h * 0.04f),
-                    radius = w * 0.48f,
+                    colors = listOf(WbColors.Blue.copy(alpha = 0.18f), Color.Transparent),
+                    center = Offset(w * 0.86f, h * 0.06f),
+                    radius = w * 0.58f,
                 ),
-                radius = w * 0.48f,
-                center = Offset(w * 0.88f, h * 0.04f),
+                radius = w * 0.58f,
+                center = Offset(w * 0.86f, h * 0.06f),
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF7BE1FF).copy(alpha = 0.22f), Color.Transparent),
-                    center = Offset(w * 0.62f, h * 1.08f),
-                    radius = w * 0.50f,
+                    colors = listOf(Color(0xFF2F5BFF).copy(alpha = 0.12f), Color.Transparent),
+                    center = Offset(w * 0.34f, h * 1.12f),
+                    radius = w * 0.62f,
                 ),
-                radius = w * 0.50f,
-                center = Offset(w * 0.62f, h * 1.08f),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.06f),
-                radius = w * 0.22f,
-                center = Offset(w * 0.80f, h * 0.42f),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
-                radius = w * 0.11f,
-                center = Offset(w * 0.95f, h * 0.76f),
+                radius = w * 0.62f,
+                center = Offset(w * 0.34f, h * 1.12f),
             )
         }
         Column(
@@ -278,7 +293,7 @@ private fun HeroChip(
         }
         Text(
             text,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
@@ -294,15 +309,16 @@ internal fun LiveTaskCard(
     onOpenTasks: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    // status=running 即使 executing=false 也只是收尾/批次间隙，不能显示成「排队中」。
-    val generating = run.status == "running" || run.isActuallyGenerating
+    // 是否真的在等显卡由 QueueRun.displayStatus 判定：running 有进度/已出图/收尾都不再算排队。
+    val waiting = run.displayStatus == "queued"
+    val generating = run.isActive && !waiting
     val progressKnown = generating && run.progress in 0..100
-    val finishing = generating && run.remainingCount == 0
+    val finishing = generating && run.isFinishing
     val statusLine = when {
+        waiting && run.status == "queued" -> "准备提交到队列…"
+        waiting -> "排队中，等待前序任务完成…"
         finishing -> "正在保存生成结果…"
-        generating -> "正在生成…"
-        run.status == "queued" -> "准备提交到队列…"
-        else -> "排队中，等待前序任务完成…"
+        else -> "正在生成…"
     }
     HeroCardSurface(
         modifier = Modifier
@@ -328,8 +344,8 @@ internal fun LiveTaskCard(
                         .background(if (generating) Color(0xFF8FF2BA) else Color(0xFFFFD27A), CircleShape),
                 )
                 Text(
-                    if (generating) "实况 · 正在生成" else "实况 · 排队中",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    if (waiting) "实况 · 排队中" else "实况 · 正在生成",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                     maxLines = 1,
@@ -341,7 +357,7 @@ internal fun LiveTaskCard(
                     if (pageLabel != null) append(pageLabel).append(" · ")
                     append(formatElapsed(elapsedSeconds))
                 },
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = Color.White.copy(alpha = 0.82f),
                 maxLines = 1,
             )
@@ -381,7 +397,7 @@ internal fun LiveTaskCard(
                 Spacer(Modifier.height(3.dp))
                 Text(
                     "$statusLine · 共 ${run.totalCount} 张",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = Color.White.copy(alpha = 0.82f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -434,7 +450,7 @@ internal fun LiveTaskCard(
                 ) {
                     Text(
                         "取消",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                     )
@@ -450,7 +466,7 @@ internal fun LiveTaskCard(
                 ) {
                     Text(
                         "查看进度",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFF0A5FCC),
                     )
@@ -537,16 +553,16 @@ internal fun lookOf(tpl: TemplateInfo): TemplateLook {
             headline = "上传参考图，\n按描述修改",
             desc = "参考图编辑 · 保持主体",
             icon = WbIcon.Image,
-            tint = WbColors.PurpleInk,
-            bg = WbColors.PurpleSoft,
+            tint = WbColors.BlueInk,
+            bg = WbColors.BlueSoft,
         )
         tpl.hasImage -> TemplateLook(
             tag = "图片处理",
             headline = "上传图片，\n直接生成",
             desc = "图片处理 · 按模板处理",
             icon = WbIcon.Image,
-            tint = WbColors.PurpleInk,
-            bg = WbColors.PurpleSoft,
+            tint = WbColors.BlueInk,
+            bg = WbColors.BlueSoft,
         )
         tpl.hasText -> TemplateLook(
             tag = "文生图",
@@ -567,18 +583,6 @@ internal fun lookOf(tpl: TemplateInfo): TemplateLook {
     }
 }
 
-private data class TemplatePalette(val start: Color, val end: Color, val glow: Color)
-
-private fun templatePalette(tpl: TemplateInfo): TemplatePalette {
-    val seed = (tpl.id.ifBlank { tpl.name }).hashCode() and 0x7fffffff
-    return when (seed % 4) {
-        0 -> TemplatePalette(Color(0xFF4CA9FF), Color(0xFF0A7CFF), Color(0xFFB8E0FF))
-        1 -> TemplatePalette(Color(0xFF9B93FF), Color(0xFF5B54E8), Color(0xFFDAD6FF))
-        2 -> TemplatePalette(Color(0xFFFFB85C), Color(0xFFEE8620), Color(0xFFFFE4BC))
-        else -> TemplatePalette(Color(0xFF58D994), Color(0xFF1FA657), Color(0xFFC1F2D7))
-    }
-}
-
 /** 卡片副标题只按服务端模板能力生成，不绑定具体工作流名称。 */
 private fun templateMeta(tpl: TemplateInfo): String {
     val caps = buildList {
@@ -591,74 +595,126 @@ private fun templateMeta(tpl: TemplateInfo): String {
     }
 }
 
+/** 没有生成记录时的本地占位封面：按模板 id 稳定分配，首页模板卡与继续上次共用。 */
+internal fun templateFallbackCover(tplId: String): Int {
+    val covers = intArrayOf(
+        R.drawable.v3_tpl_1, R.drawable.v3_tpl_2, R.drawable.v3_tpl_3,
+        R.drawable.v3_tpl_4, R.drawable.v3_tpl_5, R.drawable.v3_tpl_6,
+    )
+    return covers[Math.abs(tplId.hashCode()) % covers.size]
+}
+
 @Composable
-internal fun FeaturedTemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
+internal fun FeaturedTemplateCard(
+    tpl: TemplateInfo,
+    api: WorkbenchApi,
+    cover: ImageRef?,
+    onClick: () -> Unit,
+) {
     val look = lookOf(tpl)
-    HeroCardSurface(
-        modifier = Modifier
+    val shape = RoundedCornerShape(24.dp)
+    Box(
+        Modifier
             .fillMaxWidth()
-            .heightIn(min = 136.dp),
-        onClick = onClick,
+            .heightIn(min = 200.dp)
+            .clip(shape)
+            .background(Color(0xFF0B0D11))
+            .border(1.dp, WbColors.Line, shape)
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
-        Row(
-            Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        if (cover != null) {
+            // 优先使用该工作流最近一次生成的作品作为封面
+            AuthedImage(
+                api = api,
+                image = cover,
+                width = 720,
+                contentDescription = null,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            Image(
+                painter = painterResource(R.drawable.v3_home_hero),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+        Box(
+            Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        0f to Color(0x33000000),
+                        0.45f to Color(0x99090B10),
+                        1f to Color(0xF208090C),
+                    )
+                ),
+        )
+        Column(
+            Modifier
+                .matchParentSize()
+                .padding(horizontal = 15.dp, vertical = 13.dp),
         ) {
             Row(
-                Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color.White.copy(alpha = 0.18f))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                WbIconView(WbIcon.Sparkles, Modifier.size(12.dp), tint = Color.White, filled = true)
-                Text(
-                    "推荐工作流",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                )
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color.White.copy(alpha = 0.18f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    WbIconView(WbIcon.Sparkles, Modifier.size(12.dp), tint = Color.White, filled = true)
+                    Text(
+                        "推荐工作流",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        maxLines = 1,
+                    )
+                }
+                Spacer(Modifier.weight(1f))
+                Box(
+                    Modifier
+                        .size(32.dp)
+                        .background(Color.White.copy(alpha = 0.16f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = Color.White)
+                }
             }
             Spacer(Modifier.weight(1f))
-            Box(
-                Modifier
-                    .size(32.dp)
-                    .background(Color.White.copy(alpha = 0.16f), CircleShape),
-                contentAlignment = Alignment.Center,
+            Text(
+                tpl.name,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 20.sp,
+                    lineHeight = 25.sp,
+                    letterSpacing = (-0.3).sp,
+                ),
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                look.tag,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = Color.White.copy(alpha = 0.84f),
+                maxLines = 1,
+            )
+            Spacer(Modifier.height(11.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = Color.White)
+                HeroChip("${tpl.paramCount} 个参数")
+                if (tpl.hasText) HeroChip("提示词", WbIcon.Edit)
+                if (tpl.hasImage) HeroChip("参考图", WbIcon.Image)
             }
-        }
-        Spacer(Modifier.height(14.dp))
-        Text(
-            tpl.name,
-            style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 20.sp,
-                lineHeight = 25.sp,
-                letterSpacing = (-0.3).sp,
-            ),
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Spacer(Modifier.height(4.dp))
-        Text(
-            look.tag,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-            color = Color.White.copy(alpha = 0.84f),
-            maxLines = 1,
-        )
-        Spacer(Modifier.height(13.dp))
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            HeroChip("${tpl.paramCount} 个参数")
-            if (tpl.hasText) HeroChip("提示词", WbIcon.Edit)
-            if (tpl.hasImage) HeroChip("参考图", WbIcon.Image)
         }
     }
 }
@@ -666,65 +722,62 @@ internal fun FeaturedTemplateCard(tpl: TemplateInfo, onClick: () -> Unit) {
 @Composable
 internal fun TemplateCard(
     tpl: TemplateInfo,
+    api: WorkbenchApi,
+    cover: ImageRef?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val palette = templatePalette(tpl)
+    // V3 暗房模板卡：优先使用该工作流最近作品封面，没有生成记录时退回本地摄影占位。
+    val look = lookOf(tpl)
     val shape = RoundedCornerShape(18.dp)
-    Box(
+    val fallbackCover = remember(tpl.id) { templateFallbackCover(tpl.id) }
+    Column(
         modifier
             .fillMaxWidth()
-            .heightIn(min = 118.dp)
             .clip(shape)
-            .background(Brush.linearGradient(listOf(palette.start, palette.end)))
+            .background(WbColors.Surface)
+            .border(1.dp, WbColors.Line, shape)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick),
     ) {
-        Canvas(Modifier.matchParentSize()) {
-            val w = size.width.coerceAtLeast(1f)
-            val h = size.height.coerceAtLeast(1f)
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.glow.copy(alpha = 0.36f), Color.Transparent),
-                    center = Offset(w * 0.88f, h * 0.16f),
-                    radius = w * 0.62f,
-                ),
-                radius = w * 0.62f,
-                center = Offset(w * 0.88f, h * 0.16f),
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = 0.08f),
-                radius = w * 0.30f,
-                center = Offset(w * 0.16f, h * 0.22f),
-            )
-            drawRect(
-                brush = Brush.verticalGradient(
-                    0f to Color.Transparent,
-                    0.55f to Color.Transparent,
-                    1f to Color.Black.copy(alpha = 0.20f),
-                ),
-            )
-        }
-        Column(
+        Box(
             Modifier
-                .align(Alignment.BottomStart)
                 .fillMaxWidth()
-                .padding(start = 13.dp, end = 13.dp, top = 12.dp, bottom = 12.dp),
+                .height(122.dp)
+                .background(WbColors.Surface2),
         ) {
+            if (cover != null) {
+                AuthedImage(
+                    api = api,
+                    image = cover,
+                    width = 320,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                )
+            } else {
+                Image(
+                    painter = painterResource(fallbackCover),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Text(
                 tpl.name,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp, lineHeight = 19.sp),
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 20.sp),
                 fontWeight = FontWeight.ExtraBold,
-                color = Color.White,
+                color = WbColors.Ink,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.fillMaxWidth().heightIn(min = 38.dp),
+                modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(4.dp))
+            Spacer(Modifier.height(3.dp))
             Text(
-                templateMeta(tpl),
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                color = Color.White.copy(alpha = 0.86f),
-                maxLines = 1,
+                "${look.tag} · ${templateMeta(tpl)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                color = WbColors.InkSoft,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -735,37 +788,31 @@ internal fun TemplateCard(
 internal fun ToolBarButton(
     icon: WbIcon,
     iconTint: Color,
-    iconBg: Color,
     title: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val highlight = rememberInteractiveHighlight(intensity = 0.7f)
-    val shape = RoundedCornerShape(50)
-    Row(
+    val shape = RoundedCornerShape(17.dp)
+    Column(
         modifier
-            .heightIn(min = 46.dp)
-            .wbPressScale(highlight, grow = true, amount = 0.055f)
-            .wbLiquidGlass(shape, elevation = 9.dp)
+            .height(66.dp)
+            .wbPressScale(highlight, grow = true, amount = 0.05f)
+            .clip(shape)
+            .background(WbColors.Surface)
+            .border(1.dp, WbColors.Line, shape)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
             .then(highlight.modifier)
             .then(highlight.gestureModifier)
-            .padding(start = 6.dp, end = 7.dp, top = 6.dp, bottom = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+            .padding(horizontal = 13.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.Start,
     ) {
-        Box(
-            Modifier
-                .size(28.dp)
-                .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(iconBg.copy(alpha = 0.72f), iconBg))),
-            contentAlignment = Alignment.Center,
-        ) {
-            WbIconView(icon, Modifier.size(14.dp), tint = iconTint)
-        }
+        WbIconView(icon, Modifier.size(20.dp), tint = iconTint)
+        Spacer(Modifier.height(5.dp))
         Text(
             title,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp, lineHeight = 16.sp),
             fontWeight = FontWeight.Bold,
             color = WbColors.Ink,
             maxLines = 1,
@@ -799,6 +846,7 @@ internal fun RecentTile(
             contentDescription = run.templateName.ifBlank { image.filename },
             modifier = Modifier.matchParentSize(),
         )
+        // App 保留项：时间角标与收藏心形（V3 HTML 没有）
         Box(
             Modifier
                 .matchParentSize()
@@ -812,7 +860,7 @@ internal fun RecentTile(
         )
         Text(
             formatTime(run.createdAt),
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.Bold,
             color = Color.White,
             maxLines = 1,
@@ -832,7 +880,6 @@ internal fun RecentTile(
         }
     }
 }
-
 
 @Composable
 internal fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) {

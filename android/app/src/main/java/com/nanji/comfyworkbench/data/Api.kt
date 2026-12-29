@@ -44,7 +44,22 @@ data class ParamSpec(
     val integer: Boolean,
     /** 种子类参数：每次生成应该换一个随机值（manifest 里的 random） */
     val random: Boolean = false,
+    /** 下拉选项的中文释义（manifest 里的 option_notes，键为选项原始值） */
+    val optionNotes: Map<String, String> = emptyMap(),
 )
+
+/** 解析 manifest 的 option_notes（选项 -> 中文释义），忽略空值。 */
+internal fun parseOptionNotes(json: JSONObject?): Map<String, String> {
+    if (json == null) return emptyMap()
+    val out = LinkedHashMap<String, String>()
+    val keys = json.keys()
+    while (keys.hasNext()) {
+        val key = keys.next()
+        val note = json.optString(key).trim()
+        if (key.isNotBlank() && note.isNotEmpty()) out[key] = note
+    }
+    return out
+}
 
 data class TemplateDetail(
     val id: String,
@@ -110,21 +125,47 @@ data class QueueRun(
     val executing: Boolean = true,
     /** ComfyUI 实际采样步数换算的整体进度 0~100；-1 表示暂无数据。 */
     val progress: Int = -1,
+    /**
+     * 服务端下发的精确阶段：queued（ComfyUI 队列等待）/ running（占用显卡或提交中）/
+     * finishing（本批跑完、正在保存结果落库）。旧服务端可能为空，客户端按兼容规则兜底。
+     */
+    val phase: String = "",
 ) {
     val isActive: Boolean
         get() = status == "queued" || status == "running"
 
+    private val serverPhase: String?
+        get() = phase.takeIf { it.isNotBlank() }
+
     /** 真正占用显卡执行中；多个工作流同时提交时只有其中一个为 true。 */
     val isActuallyGenerating: Boolean
-        get() = status == "running" && executing
+        get() = when (serverPhase) {
+            null -> status == "running" && executing
+            else -> serverPhase == "running"
+        }
 
-    /** 已提交/已排队但还没轮到执行。 */
+    /** 在排队等待显卡：服务端 phase=queued；旧服务端按 executing/progress 兼容推断。 */
     val isWaitingInQueue: Boolean
-        get() = isActive && !isActuallyGenerating
+        get() = when (serverPhase) {
+            null -> status == "queued" ||
+                (status == "running" && !executing && imageCount == 0 && progress !in 1..100)
+            else -> serverPhase == "queued"
+        }
 
-    /** 用于状态胶囊/图标：真正执行才是 running，其余进行中统一按 queued 展示。 */
+    /** 本批已跑完/进度 100，正在保存生成结果。 */
+    val isFinishing: Boolean
+        get() = when (serverPhase) {
+            null -> status == "running" && (remainingCount == 0 || progress >= 100)
+            else -> serverPhase == "finishing"
+        }
+
+    /** 用于状态胶囊/图标：running/finishing 统一按运行中展示，只有 phase=queued 才是排队中。 */
     val displayStatus: String
-        get() = if (isWaitingInQueue) "queued" else status
+        get() = when (serverPhase) {
+            null -> if (isWaitingInQueue) "queued" else status
+            "finishing" -> "running"
+            else -> serverPhase ?: status
+        }
 
     val totalCount: Int
         get() = if (isActive && batch > 0) batch else imageCount.coerceAtLeast(1)
@@ -631,6 +672,7 @@ class WorkbenchApi(private val settings: Settings) {
         val specs = (0 until params.length()).map { i ->
             val p = params.getJSONObject(i)
             val options = p.optJSONArray("options")?.let { arr -> (0 until arr.length()).map { arr.getString(it) } } ?: emptyList()
+            val optionNotes = parseOptionNotes(p.optJSONObject("option_notes"))
             ParamSpec(
                 key = p.optString("key"),
                 label = p.optString("label").ifBlank { p.optString("key") },
@@ -643,6 +685,7 @@ class WorkbenchApi(private val settings: Settings) {
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
                 random = inferParamRandom(p, p.optString("key"), p.optString("input")),
+                optionNotes = optionNotes,
             )
         }
         TemplateDetail(
@@ -774,6 +817,7 @@ class WorkbenchApi(private val settings: Settings) {
                 remaining = run.optInt("remaining", -1),
                 executing = run.optBoolean("executing", true),
                 progress = run.optInt("progress", -1),
+                phase = run.optString("phase"),
             )
         }
     }

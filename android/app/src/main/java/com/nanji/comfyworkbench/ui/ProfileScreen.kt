@@ -104,12 +104,7 @@ internal fun ProfileScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val localNetPermissionLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        LocalNetworkPermission.notifyChanged()
-        if (!granted) LocalNetworkPermission.openSettings(context)
-    }
+    val localNetRequester = rememberLocalNetworkPermissionRequester()
     val notifyForeground = rememberAppForeground()
     var notifyGranted by remember { mutableStateOf(Notifications.canNotify(context)) }
     fun openNotificationSettings() {
@@ -149,10 +144,22 @@ internal fun ProfileScreen(
     var showSwitch by remember { mutableStateOf(false) }
     var switchAccounts by remember { mutableStateOf<List<Triple<String, String, String>>?>(null) }
     var confirmLogout by remember { mutableStateOf(false) }
+    var confirmLogoutAll by remember { mutableStateOf(false) }
     var showThemeSheet by remember { mutableStateOf(false) }
     var themeMode by remember { mutableStateOf(ThemeState.mode) }
     var cacheSizeText by remember { mutableStateOf("…") }
     var clearingCache by remember { mutableStateOf(false) }
+    var clearProgress by remember { mutableStateOf(0) }
+    var showPackManager by remember { mutableStateOf(false) }
+    var showNotifyGuide by remember { mutableStateOf(false) }
+    LaunchedEffect(clearingCache) {
+        if (!clearingCache) return@LaunchedEffect
+        clearProgress = 0
+        while (true) {
+            kotlinx.coroutines.delay(90)
+            clearProgress = (clearProgress + 8).coerceAtMost(96)
+        }
+    }
     val username = settings.savedUsername
 
     LaunchedEffect(Unit) {
@@ -220,7 +227,6 @@ internal fun ProfileScreen(
     val templateCount = WorkbenchStore.templates?.size ?: 0
     val host = routeBase.removePrefix("http://").removePrefix("https://")
     val adminAccount = isAdmin || accountIsAdmin
-    val permissionMissing = LocalNetworkPermission.isRequired(context) && !LocalNetworkPermission.isGranted(context)
     val accountSubtitle = if (adminAccount) "管理员" else "普通账号"
 
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
@@ -247,41 +253,52 @@ internal fun ProfileScreen(
                 },
             )
 
-            if (permissionMissing) {
-                Row(
-                    Modifier
-                        .padding(horizontal = 16.dp)
-                        .padding(bottom = 4.dp)
-                        .fillMaxWidth()
-                        .background(WbColors.OrangeSoft, RoundedCornerShape(18.dp))
-                        .border(1.dp, WbColors.Warn.copy(alpha = 0.16f), RoundedCornerShape(18.dp))
-                        .padding(13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp),
-                ) {
-                    Column(Modifier.weight(1f)) {
+            Row(
+                Modifier
+                    .padding(horizontal = 16.dp)
+                    .padding(top = 2.dp, bottom = 4.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(WbColors.Surface)
+                    .border(1.dp, WbColors.Line, RoundedCornerShape(20.dp))
+                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                        switchAccounts = null
+                        showSwitch = true
+                    }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(11.dp),
+            ) {
+                GradientAvatar(username, size = 48.dp, guest = !adminAccount)
+                Column(Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
-                            "需要允许「本地网络」权限",
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            username.ifBlank { "未登录" },
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                             fontWeight = FontWeight.Bold,
-                            color = WbColors.WarnInk,
+                            color = WbColors.Ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            "未授权时无法访问局域网。",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
-                            color = WbColors.WarnInk,
+                        IosPill(
+                            if (adminAccount) "管理员" else "普通账号",
+                            if (adminAccount) WbColors.BlueInk else WbColors.InkSoft,
+                            if (adminAccount) WbColors.BlueSoft else WbColors.Fill,
                         )
                     }
-                    MiniButton(
-                        label = "允许本地网络",
-                        color = WbColors.WarnInk,
-                        background = WbColors.Surface.copy(alpha = 0.62f),
-                        onClick = {
-                            localNetPermissionLauncher.launch(LocalNetworkPermission.PERMISSION)
-                        },
+                    Spacer(Modifier.height(2.dp))
+                    Text(
+                        "@${username.ifBlank { "guest" }} · 像素光束 Studio",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = WbColors.InkSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
+                WbIconView(WbIcon.ChevronRight, Modifier.size(17.dp), tint = WbColors.InkFaint)
             }
 
             ProfileSectionLabel("内容")
@@ -300,13 +317,28 @@ internal fun ProfileScreen(
                 SettingsRow(
                     icon = WbIcon.Book,
                     title = "提示词库",
-                    iconTint = WbColors.Purple,
-                    iconBg = WbColors.PurpleSoft,
+                    iconTint = WbColors.Blue,
+                    iconBg = WbColors.BlueSoft,
                     onClick = onOpenPrompts,
                     trailing = {
                         Text(
                             "$promptCount 条",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = WbColors.InkSoft,
+                        )
+                    },
+                )
+                SettingsDivider()
+                SettingsRow(
+                    icon = WbIcon.Gear,
+                    title = "抽卡主题管理",
+                    iconTint = WbColors.BlueDeep,
+                    iconBg = WbColors.BlueSoft,
+                    onClick = { showPackManager = true },
+                    trailing = {
+                        Text(
+                            "管理",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     },
@@ -321,7 +353,7 @@ internal fun ProfileScreen(
                     trailing = {
                         Text(
                             "$galleryCount 张",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     },
@@ -329,7 +361,8 @@ internal fun ProfileScreen(
                 SettingsDivider()
                 SettingsRow(
                     icon = WbIcon.Trash,
-                    title = "清除图片缓存",
+                    title = if (clearingCache) "正在清除图片缓存…" else "清除图片缓存",
+                    subtitle = if (clearingCache) "正在释放缩略图与原图缓存" else "仅清理本机缓存，不影响云端作品",
                     iconTint = WbColors.Warn,
                     iconBg = WbColors.OrangeSoft,
                     onClick = {
@@ -345,25 +378,54 @@ internal fun ProfileScreen(
                                 cacheSizeText = formatBytes(withContext(Dispatchers.IO) {
                                     runCatching { context.imageLoader.diskCache?.size ?: 0L }.getOrDefault(0L)
                                 })
+                                clearProgress = 100
                                 clearingCache = false
                                 Toast.makeText(context, "图片缓存已清除", Toast.LENGTH_SHORT).show()
                             }
                         }
                     },
                     trailing = {
-                        Text(
-                            if (clearingCache) "清理中…" else cacheSizeText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = WbColors.InkSoft,
-                        )
+                        if (clearingCache) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Box(
+                                    Modifier
+                                        .width(42.dp)
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(WbColors.Track),
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .fillMaxWidth(clearProgress.coerceIn(0, 100) / 100f)
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .background(WbColors.Blue),
+                                    )
+                                }
+                                Text(
+                                    "${clearProgress.coerceIn(0, 100)}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    color = WbColors.InkSoft,
+                                )
+                            }
+                        } else {
+                            Text(
+                                cacheSizeText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = WbColors.InkSoft,
+                            )
+                        }
                     },
                 )
                 SettingsDivider()
                 SettingsRow(
                     icon = WbIcon.Moon,
                     title = "主题",
-                    iconTint = WbColors.OkInk,
-                    iconBg = WbColors.GreenSoft,
+                    iconTint = WbColors.BlueDeep,
+                    iconBg = WbColors.BlueSoft,
                     onClick = { showThemeSheet = true },
                     trailing = {
                         Text(
@@ -372,7 +434,7 @@ internal fun ProfileScreen(
                                 "dark" -> "深色"
                                 else -> "跟随系统"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     },
@@ -391,7 +453,7 @@ internal fun ProfileScreen(
                     trailing = {
                         Text(
                             if (liveLatency >= 0) "${liveLatency}ms" else "--",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = if (liveLatency >= 800) WbColors.Warn else WbColors.InkSoft,
                         )
                     },
@@ -404,7 +466,12 @@ internal fun ProfileScreen(
                     iconBg = WbColors.BlueSoft,
                     onClick = {
                         if (Tailscale.isInstalled(context)) {
-                            Tailscale.open(context)
+                            val opened = Tailscale.open(context)
+                            Toast.makeText(
+                                context,
+                                if (opened) "正在打开 Tailscale" else "打开 Tailscale 失败，已尝试跳转应用商店",
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         } else {
                             Toast.makeText(context, "本机未安装 Tailscale", Toast.LENGTH_SHORT).show()
                         }
@@ -417,12 +484,26 @@ internal fun ProfileScreen(
                         )
                     },
                 )
+                if (localNetRequester.missing) {
+                    SettingsDivider()
+                    SettingsRow(
+                        icon = WbIcon.Wifi,
+                        title = "本地网络权限未开启",
+                        subtitle = "无法自动发现同一 Wi-Fi 下的工作站",
+                        iconTint = WbColors.WarnInk,
+                        iconBg = WbColors.OrangeSoft,
+                        onClick = localNetRequester.request,
+                        trailing = {
+                            IosPill("去授权", WbColors.WarnInk, WbColors.OrangeSoft)
+                        },
+                    )
+                }
                 SettingsDivider()
                 val handleNotify = {
                     if (notifyGranted) {
                         openNotificationSettings()
                     } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        showNotifyGuide = true
                     } else {
                         openNotificationSettings()
                     }
@@ -430,8 +511,8 @@ internal fun ProfileScreen(
                 SettingsRow(
                     icon = WbIcon.Bell,
                     title = "生成完成通知",
-                    iconTint = WbColors.OkInk,
-                    iconBg = WbColors.GreenSoft,
+                    iconTint = WbColors.BlueDeep,
+                    iconBg = WbColors.BlueSoft,
                     showChevron = false,
                     onClick = handleNotify,
                     trailing = {
@@ -457,8 +538,8 @@ internal fun ProfileScreen(
                 SettingsRow(
                     icon = WbIcon.Users,
                     title = "切换账号",
-                    iconTint = WbColors.Purple,
-                    iconBg = WbColors.PurpleSoft,
+                    iconTint = WbColors.Blue,
+                    iconBg = WbColors.BlueSoft,
                     onClick = {
                         switchAccounts = null
                         showSwitch = true
@@ -466,7 +547,7 @@ internal fun ProfileScreen(
                     trailing = {
                         Text(
                             username.ifBlank { "未登录" },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     },
@@ -477,15 +558,7 @@ internal fun ProfileScreen(
                     title = "全部下线",
                     iconTint = WbColors.InkSoft,
                     iconBg = WbColors.Fill,
-                    onClick = {
-                        scope.launch {
-                            runCatching { api.logoutAll() }
-                                .onSuccess { n ->
-                                    Toast.makeText(context, "已让其它设备下线（$n 个会话）", Toast.LENGTH_SHORT).show()
-                                }
-                                .onFailure { Toast.makeText(context, "全部下线失败：${it.message}", Toast.LENGTH_LONG).show() }
-                        }
-                    },
+                    onClick = { confirmLogoutAll = true },
                 )
                 SettingsDivider()
                 SettingsRow(
@@ -500,7 +573,7 @@ internal fun ProfileScreen(
                         }
                         Text(
                             BuildConfig.VERSION_NAME,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     },
@@ -526,7 +599,7 @@ internal fun ProfileScreen(
             Spacer(Modifier.height(14.dp))
             Text(
                 "像素光束 · ${BuildConfig.VERSION_NAME}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = WbColors.InkFaint,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
@@ -589,6 +662,26 @@ internal fun ProfileScreen(
         )
     }
 
+    if (confirmLogoutAll) {
+        WbDialog(
+            title = "让其它设备全部下线？",
+            message = "其它设备上的会话会立即失效，当前设备保持登录。",
+            confirmLabel = "全部下线",
+            danger = true,
+            onConfirm = {
+                confirmLogoutAll = false
+                scope.launch {
+                    runCatching { api.logoutAll() }
+                        .onSuccess { n ->
+                            Toast.makeText(context, "已让其它设备下线（$n 个会话）", Toast.LENGTH_SHORT).show()
+                        }
+                        .onFailure { Toast.makeText(context, "全部下线失败：${it.message}", Toast.LENGTH_LONG).show() }
+                }
+            },
+            onDismiss = { confirmLogoutAll = false },
+        )
+    }
+
     if (confirmLogout) {
         WbDialog(
             title = "退出登录？",
@@ -600,6 +693,36 @@ internal fun ProfileScreen(
                 onLogout()
             },
             onDismiss = { confirmLogout = false },
+        )
+    }
+
+    if (showNotifyGuide) {
+        WbDialog(
+            title = "开启生成完成通知",
+            message = "系统需要允许「像素光束」发送通知，生成完成或失败时会提醒你。",
+            confirmLabel = "去开启",
+            dismissLabel = "暂不开启",
+            onConfirm = {
+                showNotifyGuide = false
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notifyPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    openNotificationSettings()
+                }
+            },
+            onDismiss = { showNotifyGuide = false },
+        )
+    }
+
+    if (showPackManager) {
+        PromptPackManagerOverlay(
+            api = api,
+            isAdmin = isAdmin,
+            packs = emptyList(),
+            themes = emptyList(),
+            currentTemplate = "",
+            onChanged = {},
+            onBack = { showPackManager = false },
         )
     }
 }
@@ -618,7 +741,7 @@ private fun formatBytes(bytes: Long): String {
 private fun ProfileSectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp, letterSpacing = 0.4.sp),
+        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp, letterSpacing = 0.4.sp),
         fontWeight = FontWeight.Bold,
         color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 19.dp, end = 19.dp, top = 18.dp, bottom = 7.dp),
@@ -633,7 +756,8 @@ private fun SwitchAccountSheet(
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    WbDialogSurface(onDismiss = onDismiss) {
+    WbBottomSheet(onDismiss = onDismiss) {
+      Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
         Text(
             "切换账号",
             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
@@ -698,7 +822,7 @@ private fun SwitchAccountSheet(
                             if (role == "admin") WbColors.BlueDeep else WbColors.InkSoft,
                             if (role == "admin") WbColors.BlueSoft else WbColors.Fill,
                         )
-                        if (isCurrent) IosPill("当前", WbColors.OkInk, WbColors.GreenSoft)
+                        if (isCurrent) IosPill("当前", WbColors.BlueDeep, WbColors.BlueSoft)
                     }
                 }
                 if (!isCurrent) WbChevron(Modifier.size(16.dp))
@@ -713,6 +837,8 @@ private fun SwitchAccountSheet(
         ) {
             Text("登录其他账号", color = Color.White, fontWeight = FontWeight.SemiBold)
         }
+        Spacer(Modifier.height(16.dp))
+      }
     }
 }
 
@@ -736,9 +862,13 @@ internal fun ConnectionScreen(
     var fallback by remember { mutableStateOf(settings.fallbackUrl) }
     var result by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
+    var dirty by remember { mutableStateOf(false) }
+    var confirmClearLogs by remember { mutableStateOf(false) }
     var routeInfo by remember { mutableStateOf("") }
+    var confirmResetTrust by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val localNetRequester = rememberLocalNetworkPermissionRequester()
     val clipboard = LocalClipboardManager.current
     var crashHistory by remember { mutableStateOf(CrashLog.history(context)) }
     var lanUrl by remember { mutableStateOf(settings.lanUrl) }
@@ -814,6 +944,63 @@ internal fun ConnectionScreen(
         }
     }
 
+    fun saveAndTest() {
+        if (busy) return
+        val normalized = normalizeUrl(url)
+        val normalizedFallback = normalizeUrl(fallback)
+        val normalizedLan = normalizeUrl(lanUrl)
+        when {
+            normalized.isBlank() -> {
+                result = "主地址必须是有效的 https:// 地址（不支持 http://）"
+                return
+            }
+            fallback.isNotBlank() && normalizedFallback.isBlank() -> {
+                result = "备用地址只支持 https://"
+                return
+            }
+            lanUrl.isNotBlank() && normalizedLan.isBlank() -> {
+                result = "局域网地址只支持 https://"
+                return
+            }
+        }
+        val (baseToSave, fallbackToSave, lanToSave) =
+            effectiveAddresses(normalized, normalizedFallback, normalizedLan)
+        url = baseToSave
+        fallback = fallbackToSave
+        lanUrl = lanToSave
+        busy = true
+        result = null
+        dirty = false
+        val bindingCleared = settings.updateServerAddresses(baseToSave, fallbackToSave, lanToSave)
+        settings.autoRoute = autoRoute
+        url = settings.baseUrl
+        fallback = settings.fallbackUrl
+        lanUrl = settings.lanUrl
+        onSave(settings.baseUrl, bindingCleared)
+        if (bindingCleared) {
+            busy = false
+            // 主地址变化已清掉旧服务器凭据与证书 pin：回登录页重新验证身份
+            onBindingCleared()
+            return
+        }
+        scope.launch {
+            Endpoints.resolve(context, settings)
+            lanUrl = settings.lanUrl
+            onRouteChanged()
+            routeInfo = routeText()
+            val t0 = System.currentTimeMillis()
+            val meResult = runCatching { api.me() }
+            val me = meResult.getOrNull()
+            val cost = System.currentTimeMillis() - t0
+            result = if (me != null) {
+                "连接成功 · 单程 ${cost}ms · 线路 ${Endpoints.activeLabel(settings)}"
+            } else {
+                "连接失败（${cost}ms）：${meResult.exceptionOrNull()?.message ?: "连不上 $normalized"}"
+            }
+            busy = false
+        }
+    }
+
     BackHandler(enabled = !busy) { handleBack() }
     Column(Modifier.fillMaxSize()) {
         IosNavBar(title = "服务器与诊断", backLabel = "我的", onBack = handleBack)
@@ -825,11 +1012,52 @@ internal fun ConnectionScreen(
                 .imePadding()
                 .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 24.dp),
         ) {
+            WbCard(Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "当前线路",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = WbColors.InkSoft,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            Endpoints.activeLabel(settings),
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = WbColors.Ink,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            Endpoints.displayBase(settings).removePrefix("http://").removePrefix("https://"),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = WbColors.InkSoft,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IosPill(
+                        if (routeMode == "fallback") "强制公网兜底" else "自动选路",
+                        if (routeMode == "fallback") WbColors.WarnInk else WbColors.BlueInk,
+                        if (routeMode == "fallback") WbColors.OrangeSoft else WbColors.BlueSoft,
+                    )
+                }
+                val heroLatency = Endpoints.activeLatencyMs
+                if (heroLatency >= 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        "${heroLatency} ms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = WbColors.InkSoft,
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
             WbSectionLabel("服务器地址")
             WbCard(Modifier.fillMaxWidth()) {
                 WbTextField(
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = { url = it; dirty = true },
                     label = "主地址",
                     placeholder = Settings.DEFAULT_BASE.ifBlank { "https://服务器地址:8189" },
                     singleLine = true,
@@ -838,7 +1066,7 @@ internal fun ConnectionScreen(
                 Spacer(Modifier.height(10.dp))
                 WbTextField(
                     value = fallback,
-                    onValueChange = { fallback = it },
+                    onValueChange = { fallback = it; dirty = true },
                     label = "备用地址",
                     placeholder = Settings.DEFAULT_FALLBACK.ifBlank { "https://xxx.ts.net" },
                     singleLine = true,
@@ -846,59 +1074,7 @@ internal fun ConnectionScreen(
                 )
                 Spacer(Modifier.height(14.dp))
                 WbButton(
-                    onClick = {
-                        val normalized = normalizeUrl(url)
-                        val normalizedFallback = normalizeUrl(fallback)
-                        val normalizedLan = normalizeUrl(lanUrl)
-                        when {
-                            normalized.isBlank() -> {
-                                result = "主地址必须是有效的 https:// 地址（不支持 http://）"
-                                return@WbButton
-                            }
-                            fallback.isNotBlank() && normalizedFallback.isBlank() -> {
-                                result = "备用地址只支持 https://"
-                                return@WbButton
-                            }
-                            lanUrl.isNotBlank() && normalizedLan.isBlank() -> {
-                                result = "局域网地址只支持 https://"
-                                return@WbButton
-                            }
-                        }
-                        val (baseToSave, fallbackToSave, lanToSave) =
-                            effectiveAddresses(normalized, normalizedFallback, normalizedLan)
-                        url = baseToSave
-                        fallback = fallbackToSave
-                        lanUrl = lanToSave
-                        busy = true
-                        result = null
-                        val bindingCleared = settings.updateServerAddresses(baseToSave, fallbackToSave, lanToSave)
-                        settings.autoRoute = autoRoute
-                        url = settings.baseUrl
-                        fallback = settings.fallbackUrl
-                        lanUrl = settings.lanUrl
-                        onSave(settings.baseUrl, bindingCleared)
-                        if (bindingCleared) {
-                            busy = false
-                            // 主地址变化已清掉旧服务器凭据与证书 pin：回登录页重新验证身份
-                            onBindingCleared()
-                            return@WbButton
-                        }
-                        scope.launch {
-                            Endpoints.resolve(context, settings)
-                            lanUrl = settings.lanUrl
-                            onRouteChanged()
-                            routeInfo = routeText()
-                            val t0 = System.currentTimeMillis()
-                            val me = runCatching { api.me() }.getOrNull()
-                            val cost = System.currentTimeMillis() - t0
-                            result = if (me != null) {
-                                "连接成功 · 单程 ${cost}ms · 线路 ${Endpoints.activeLabel(settings)}"
-                            } else {
-                                "连不上 $normalized（${cost}ms）"
-                            }
-                            busy = false
-                        }
-                    },
+                    onClick = { saveAndTest() },
                     enabled = !busy,
                     filled = true,
                     modifier = Modifier.fillMaxWidth(),
@@ -909,13 +1085,57 @@ internal fun ConnectionScreen(
                         fontWeight = FontWeight.SemiBold,
                     )
                 }
+                if (dirty && !busy) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "地址有改动，点击「保存并测试」后生效",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                        color = WbColors.InkSoft,
+                    )
+                }
                 result?.let {
                     Spacer(Modifier.height(10.dp))
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
-                        color = if (it.startsWith("连接成功")) WbColors.Ok else WbColors.Warn,
-                    )
+                    val ok = it.startsWith("连接成功")
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (ok) WbColors.GreenSoft else WbColors.RedSoft)
+                            .border(
+                                1.dp,
+                                if (ok) WbColors.Ok.copy(alpha = 0.28f) else WbColors.Danger.copy(alpha = 0.3f),
+                                RoundedCornerShape(14.dp),
+                            )
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        WbIconView(
+                            if (ok) WbIcon.Check else WbIcon.Info,
+                            Modifier.size(16.dp),
+                            tint = if (ok) WbColors.OkInk else WbColors.DangerInk,
+                        )
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = if (ok) WbColors.OkInk else WbColors.DangerInk,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!ok) {
+                            Text(
+                                "重试",
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = WbColors.DangerInk,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                        saveAndTest()
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
                 }
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -924,7 +1144,7 @@ internal fun ConnectionScreen(
                 ) {
                     Text(
                         "服务器更换证书身份后需重新固定",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkFaint,
                         modifier = Modifier.weight(1f),
                     )
@@ -933,10 +1153,7 @@ internal fun ConnectionScreen(
                         label = "重置证书信任",
                         color = WbColors.InkSoft,
                         background = WbColors.Surface3,
-                        onClick = {
-                            settings.resetCertPins()
-                            onBindingCleared()
-                        },
+                        onClick = { confirmResetTrust = true },
                     )
                 }
             }
@@ -948,7 +1165,7 @@ internal fun ConnectionScreen(
                         Text("自动选路", style = MaterialTheme.typography.bodyMedium, color = WbColors.Ink)
                         Text(
                             "同 Wi-Fi 优先局域网",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     }
@@ -970,7 +1187,7 @@ internal fun ConnectionScreen(
                         }
                     })
                 }
-                if (autoRoute && LocalNetworkPermission.isRequired(context) && !LocalNetworkPermission.isGranted(context)) {
+                if (localNetRequester.missing) {
                     Spacer(Modifier.height(10.dp))
                     Row(
                         Modifier
@@ -983,13 +1200,13 @@ internal fun ConnectionScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 "需要「本地网络」权限",
-                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                                 fontWeight = FontWeight.Bold,
                                 color = WbColors.WarnInk,
                             )
                             Text(
                                 "Android 17 需要此权限才能访问局域网。",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = WbColors.WarnInk,
                                 lineHeight = 14.sp,
                             )
@@ -998,7 +1215,7 @@ internal fun ConnectionScreen(
                             label = "去授权",
                             color = WbColors.WarnInk,
                             background = WbColors.Surface.copy(alpha = 0.65f),
-                            onClick = { LocalNetworkPermission.openSettings(context) },
+                            onClick = localNetRequester.request,
                         )
                     }
                 }
@@ -1006,7 +1223,7 @@ internal fun ConnectionScreen(
                     Spacer(Modifier.height(12.dp))
                     WbTextField(
                         value = lanUrl,
-                        onValueChange = { lanUrl = it },
+                        onValueChange = { lanUrl = it; dirty = true },
                         label = "局域网地址",
                         placeholder = "https://192.168.x.x:8189",
                         singleLine = true,
@@ -1049,7 +1266,7 @@ internal fun ConnectionScreen(
                         Column(Modifier.weight(1f)) {
                             Text(
                                 routeInfo,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = WbColors.InkSoft,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
@@ -1057,8 +1274,8 @@ internal fun ConnectionScreen(
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 lanDiagText(),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = if (Endpoints.lastLanProbeOk) WbColors.Ok else WbColors.InkFaint,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = if (Endpoints.lastLanProbeOk) WbColors.Blue else WbColors.InkFaint,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1080,8 +1297,8 @@ internal fun ConnectionScreen(
                         )
                         Text(
                             if (routeMode == "fallback") "强制公网兜底" else "自动选路",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            color = if (routeMode == "fallback") WbColors.Warn else WbColors.Ok,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = if (routeMode == "fallback") WbColors.Warn else WbColors.Blue,
                         )
                     }
                     if (routeMode == "fallback") {
@@ -1113,12 +1330,22 @@ internal fun ConnectionScreen(
                             label = "打开 Tailscale",
                             color = WbColors.BlueDeep,
                             background = WbColors.BlueSoft,
-                            onClick = { Tailscale.open(context) },
+                            onClick = {
+                                val opened = Tailscale.open(context)
+                                Toast.makeText(
+                                    context,
+                                    if (opened) "正在打开 Tailscale" else "打开 Tailscale 失败，已尝试跳转应用商店",
+                                    Toast.LENGTH_SHORT,
+                                ).show()
+                            },
                         )
                     }
                     MiniButton(
                         label = "系统 VPN 设置",
-                        onClick = { Tailscale.openVpnSettings(context) },
+                        onClick = {
+                            val opened = Tailscale.openVpnSettings(context)
+                            if (!opened) Toast.makeText(context, "无法打开系统 VPN 设置", Toast.LENGTH_SHORT).show()
+                        },
                     )
                 }
             }
@@ -1127,10 +1354,7 @@ internal fun ConnectionScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 MiniButton(
                     label = "清空崩溃日志",
-                    onClick = {
-                        CrashLog.clear(context)
-                        crashHistory = emptyList()
-                    },
+                    onClick = { confirmClearLogs = true },
                 )
             }
             if (crashHistory.isNotEmpty()) {
@@ -1157,7 +1381,7 @@ internal fun ConnectionScreen(
                         if (index > 0) Spacer(Modifier.height(8.dp))
                         Text(
                             "$name · " + log.lineSequence().take(3).joinToString(" / "),
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                             maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
@@ -1166,5 +1390,34 @@ internal fun ConnectionScreen(
                 }
             }
         }
+    }
+
+    if (confirmResetTrust) {
+        WbDialog(
+            title = "重置证书信任？",
+            message = "会清除已固定的服务器证书身份，并退出当前登录；需要重新输入密码验证服务器身份。",
+            confirmLabel = "重置并重新登录",
+            danger = true,
+            onConfirm = {
+                confirmResetTrust = false
+                settings.resetCertPins()
+                onBindingCleared()
+            },
+            onDismiss = { confirmResetTrust = false },
+        )
+    }
+    if (confirmClearLogs) {
+        WbDialog(
+            title = "清空崩溃记录？",
+            message = "将删除本机 ${crashHistory.size} 份崩溃记录，删除后无法恢复。",
+            confirmLabel = "清空",
+            danger = true,
+            onConfirm = {
+                confirmClearLogs = false
+                CrashLog.clear(context)
+                crashHistory = emptyList()
+            },
+            onDismiss = { confirmClearLogs = false },
+        )
     }
 }

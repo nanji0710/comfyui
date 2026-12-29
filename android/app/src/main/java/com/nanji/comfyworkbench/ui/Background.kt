@@ -22,22 +22,22 @@ import androidx.compose.ui.graphics.drawscope.translate
  * 颜色一律取自 [WbColors]，和 MaterialTheme 的 background 保持同一套，改色只改一处。
  */
 fun DrawScope.drawPageBackdrop(scale: Float = 1f, alpha: Float = 1f) {
-    // 方案 B：干净的系统分组底色，只在顶部留一层极淡的冷色过渡，
-    // 不再叠薄荷光斑/极光，让白色卡片和蓝色主操作成为唯一视觉重心。
+    // V3「暗房 DARKROOM」：近黑/浅灰画布，只在顶部保留克制的冷蓝环境光，
+    // 让内容卡片、作品图和单一蓝色操作成为视觉焦点；所有光斑边界都必须透明。
+    val dark = WbColors.isDark
     drawRect(
         brush = Brush.verticalGradient(
             0f to WbColors.PageTop,
-            0.22f to WbColors.Bg,
+            0.28f to WbColors.Bg,
             1f to WbColors.Bg,
         ),
         alpha = alpha,
     )
-    // 右上角一点非常轻的蓝色空气感（圆心在屏幕外，边界不可见）
-    val glowCenter = Offset(size.width * 0.92f, -size.height * 0.05f)
-    val glowRadius = size.width * 0.70f
+    val glowCenter = Offset(size.width * 0.86f, -size.height * 0.04f)
+    val glowRadius = size.width * 0.86f
     drawCircle(
         brush = Brush.radialGradient(
-            0f to WbColors.Blue.copy(alpha = 0.055f),
+            0f to WbColors.Blue.copy(alpha = if (dark) 0.075f else 0.055f),
             1f to Color.Transparent,
             center = glowCenter,
             radius = glowRadius,
@@ -46,33 +46,30 @@ fun DrawScope.drawPageBackdrop(scale: Float = 1f, alpha: Float = 1f) {
         center = glowCenter,
         alpha = alpha,
     )
-    // 底部柔和的暖/冷氛围色：让悬浮液态玻璃在空白区域也能折射出颜色层次（参考
-    // LootArchive 的暖色玻璃画布），圆心在屏幕下沿之外、边界完全透明。
-    val dark = WbColors.isDark
-    val warmCenter = Offset(size.width * 0.06f, size.height * 1.04f)
-    val warmRadius = size.width * 0.78f
+    val coolCenter = Offset(size.width * 0.08f, size.height * 1.02f)
+    val coolRadius = size.width * 0.82f
     drawCircle(
         brush = Brush.radialGradient(
-            0f to Color(0xFFFFB46B).copy(alpha = if (dark) 0.08f else 0.13f),
-            1f to Color.Transparent,
-            center = warmCenter,
-            radius = warmRadius,
-        ),
-        radius = warmRadius,
-        center = warmCenter,
-        alpha = alpha,
-    )
-    val coolCenter = Offset(size.width * 0.96f, size.height * 0.96f)
-    val coolRadius = size.width * 0.68f
-    drawCircle(
-        brush = Brush.radialGradient(
-            0f to Color(0xFF8AB4FF).copy(alpha = if (dark) 0.10f else 0.12f),
+            0f to Color(0xFF3D6BFF).copy(alpha = if (dark) 0.040f else 0.035f),
             1f to Color.Transparent,
             center = coolCenter,
             radius = coolRadius,
         ),
         radius = coolRadius,
         center = coolCenter,
+        alpha = alpha,
+    )
+    val warmCenter = Offset(size.width * 0.94f, size.height * 0.98f)
+    val warmRadius = size.width * 0.66f
+    drawCircle(
+        brush = Brush.radialGradient(
+            0f to Color(0xFFFFB46B).copy(alpha = if (dark) 0.010f else 0.03f),
+            1f to Color.Transparent,
+            center = warmCenter,
+            radius = warmRadius,
+        ),
+        radius = warmRadius,
+        center = warmCenter,
         alpha = alpha,
     )
 }

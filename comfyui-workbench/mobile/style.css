@@ -89,6 +89,7 @@ body {
 }
 
 .hint { font-size: 12px; color: var(--muted); }
+.param-option-note { margin-top: 6px; line-height: 1.45; }
 
 /* 顶栏的实时负载胶囊 */
 .perf-chip {

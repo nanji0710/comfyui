@@ -1,6 +1,8 @@
 package com.nanji.comfyworkbench.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,6 +12,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
 import com.nanji.comfyworkbench.data.WorkbenchApi
+import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.XhhPost
 import com.nanji.comfyworkbench.data.xhhFeedOrder
 import kotlinx.coroutines.CancellationException
@@ -52,9 +56,11 @@ internal fun XhhFeedScreen(
     api: WorkbenchApi,
     isAdmin: Boolean,
     onBack: () -> Unit,
+    onOpenTemplate: ((String, String) -> Unit)? = null,
 ) {
     var loggedIn by remember { mutableStateOf<Boolean?>(null) }
     var showLogin by remember { mutableStateOf(false) }
+    var sessionExpired by remember { mutableStateOf(false) }
     var posts by remember { mutableStateOf<List<XhhPost>>(emptyList()) }
     var cursor by remember { mutableStateOf("") }
     var hasMore by remember { mutableStateOf(true) }
@@ -115,11 +121,15 @@ internal fun XhhFeedScreen(
                 if (generation != requestGeneration) return@launch
                 val apiError = e as? ApiException
                 if (apiError?.errorCode == "need_login" || apiError?.errorCode == "captcha") {
-                    posts = emptyList()
-                    cursor = ""
-                    hasMore = true
-                    loggedIn = false
-                    showLogin = true
+                    // 登录过期时不丢已加载列表、不重置滚动位置：保留内容并显示内联重登提示；
+                    // 首次进入还没内容时才退回登录门禁。
+                    sessionExpired = true
+                    error = null
+                    errorFromReset = false
+                    if (posts.isEmpty()) {
+                        loggedIn = false
+                        showLogin = false
+                    }
                 } else {
                     error = e.message ?: "读取小黑盒推荐失败"
                     errorFromReset = reset
@@ -137,6 +147,7 @@ internal fun XhhFeedScreen(
         loggedIn = null
         showLogin = false
         error = null
+        sessionExpired = false
         val status = runCatching { api.xhhStatus() }
         status.onSuccess { ok ->
             loggedIn = ok
@@ -157,7 +168,7 @@ internal fun XhhFeedScreen(
         snapshotFlow { listState.layoutInfo }.collect { info ->
             val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
             if (
-                error == null && !loading && !loadingMore && hasMore &&
+                error == null && !sessionExpired && !loading && !loadingMore && hasMore &&
                 info.totalItemsCount > 0 && last >= info.totalItemsCount - 4
             ) {
                 loadFeed(false)
@@ -179,13 +190,7 @@ internal fun XhhFeedScreen(
                 },
             )
             when {
-                loggedIn == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp, color = WbColors.Blue)
-                        Spacer(Modifier.height(10.dp))
-                        Text("正在检查小黑盒登录状态…", style = MaterialTheme.typography.bodySmall, color = WbColors.InkSoft)
-                    }
-                }
+                loggedIn == null -> XhhFeedSkeleton()
                 loggedIn == false && posts.isEmpty() -> Column(Modifier.fillMaxSize()) {
                     if (error != null) {
                         EmptyState(
@@ -200,14 +205,14 @@ internal fun XhhFeedScreen(
                     } else {
                         EmptyState(
                             icon = WbIcon.Lock,
-                            title = "先登录小黑盒",
-                            message = "首次使用需要登录小黑盒账号，登录后即可浏览 AI 生图提示词推荐。",
-                            actionLabel = "登录小黑盒",
+                            title = if (sessionExpired) "小黑盒登录已失效" else "先登录小黑盒",
+                            message = if (sessionExpired) "登录后继续浏览 AI 生图提示词推荐。" else "首次使用需要登录小黑盒账号，登录后即可浏览 AI 生图提示词推荐。",
+                            actionLabel = if (sessionExpired) "重新登录" else "登录小黑盒",
                             onAction = { showLogin = true },
                         )
                     }
                 }
-                posts.isEmpty() && loading -> Loading()
+                posts.isEmpty() && loading -> XhhFeedSkeleton()
                 posts.isEmpty() && error != null -> EmptyState(
                     icon = WbIcon.Info,
                     title = "读取小黑盒推荐失败",
@@ -230,11 +235,48 @@ internal fun XhhFeedScreen(
                             WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = WbColors.Blue)
                             Text(
                                 "AI 生图提示词 · 点开帖子自动识别正反向提示词",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = WbColors.InkSoft,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                    }
+                    if (sessionExpired) {
+                        item(key = "xhh-feed-expired") {
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .background(WbColors.OrangeSoft, RoundedCornerShape(16.dp))
+                                    .border(1.dp, WbColors.Warn.copy(alpha = 0.18f), RoundedCornerShape(16.dp))
+                                    .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                WbIconView(WbIcon.Lock, Modifier.size(16.dp), tint = WbColors.WarnInk)
+                                Text(
+                                    "小黑盒登录已失效，已保留当前浏览位置",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = WbColors.WarnInk,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Row(
+                                    Modifier
+                                        .heightIn(min = 36.dp)
+                                        .background(WbColors.Surface.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                        .clickable(interactionSource = null, indication = null) { showLogin = true }
+                                        .padding(horizontal = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        "重新登录",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                        fontWeight = FontWeight.Bold,
+                                        color = WbColors.WarnInk,
+                                    )
+                                }
+                            }
                         }
                     }
                     items(posts, key = { it.id }) { post ->
@@ -276,10 +318,12 @@ internal fun XhhFeedScreen(
             api = api,
             post = post,
             isAdmin = isAdmin,
+            templates = WorkbenchStore.templates.orEmpty(),
+            onOpenTemplate = onOpenTemplate,
             onDismiss = { selectedPost = null },
             onNeedLogin = {
                 selectedPost = null
-                loggedIn = false
+                sessionExpired = true
                 showLogin = true
             },
         )
@@ -293,10 +337,24 @@ internal fun XhhFeedScreen(
                 showLogin = false
                 loggedIn = true
                 error = null
-                loadFeed(true)
+                sessionExpired = false
+                // 过期重登保留已加载内容与滚动位置，只续拉下一页；首次登录才从第一页开始。
+                if (posts.isEmpty()) loadFeed(true) else loadFeed(false)
             },
             onDismiss = { showLogin = false },
         )
+    }
+}
+
+@Composable
+private fun XhhFeedSkeleton() {
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Spacer(Modifier.height(10.dp))
+        WbSkeleton(Modifier.width(220.dp).height(13.dp), androidx.compose.foundation.shape.RoundedCornerShape(6.dp))
+        repeat(4) { WbSkeletonCard(height = 112.dp) }
     }
 }
 
@@ -331,7 +389,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
                     }
                     Text(
                         post.author.ifBlank { "小黑盒用户" },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkSoft,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -340,7 +398,7 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
                     if (post.createdAt > 0) {
                         Text(
                             timeAgo(post.createdAt.toDouble()),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkFaint,
                             maxLines = 1,
                         )
@@ -350,10 +408,10 @@ private fun XhhFeedCard(post: XhhPost, onClick: () -> Unit) {
             Box(
                 Modifier
                     .size(30.dp)
-                    .background(WbColors.PurpleSoft, RoundedCornerShape(10.dp)),
+                    .background(WbColors.BlueSoft, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                WbIconView(WbIcon.ChevronRight, Modifier.size(15.dp), tint = WbColors.Purple)
+                WbIconView(WbIcon.ChevronRight, Modifier.size(15.dp), tint = WbColors.Blue)
             }
         }
         if (post.description.isNotBlank()) {

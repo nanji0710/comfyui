@@ -85,6 +85,7 @@ import com.nanji.comfyworkbench.data.Me
 import com.nanji.comfyworkbench.WorkbenchApp
 import com.nanji.comfyworkbench.data.NotificationNav
 import com.nanji.comfyworkbench.data.RunInfo
+import com.nanji.comfyworkbench.data.QueueRun
 import com.nanji.comfyworkbench.data.RunMonitor
 import com.nanji.comfyworkbench.data.Settings
 import com.nanji.comfyworkbench.data.Tailscale
@@ -147,6 +148,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     var routeFallback by remember { mutableStateOf(Endpoints.activeIsFallback) }
     var routeLabel by remember { mutableStateOf(Endpoints.activeLabel(settings)) }
     var showRouteMenu by remember { mutableStateOf(false) }
+    var pendingResultRunId by remember { mutableStateOf<String?>(null) }
+    var capsuleCollapsed by remember { mutableStateOf(false) }
     var liveLatency by remember { mutableStateOf(-1L) }
     var routeVersion by remember { mutableStateOf(0) }
     var updateState by remember { mutableStateOf<UpdateUiState>(UpdateUiState.Idle) }
@@ -318,6 +321,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
     }
 
     fun openTemplate(id: String) {
+        WorkbenchStore.rememberLastTemplate(id)
         val cached = WorkbenchStore.detail(id)
         if (cached != null) {
             detail = cached
@@ -652,6 +656,26 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
             GenerationIslandService.ensureStarted(context)
         }
     }
+    // V3 全局生成胶囊：跨主 Tab 的活跃任务提示 + 完成后短暂「查看」提示。
+    val capsuleRuns = monitorSnapshot?.runs ?: WorkbenchStore.queue.orEmpty()
+    var dismissedCapsuleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var lastActiveCapsuleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var completedCapsuleRun by remember { mutableStateOf<QueueRun?>(null) }
+    val activeCapsuleRuns = capsuleRuns.filter { it.isActive && it.id !in dismissedCapsuleIds }
+    val activeCapsuleRun = activeCapsuleRuns.firstOrNull()
+    LaunchedEffect(capsuleRuns.map { it.id to it.status }) {
+        val activeIds = capsuleRuns.filter { it.isActive }.map { it.id }.toSet()
+        val justFinished = capsuleRuns.firstOrNull {
+            it.id in lastActiveCapsuleIds && it.id !in activeIds && !it.isActive
+        }
+        if (justFinished != null && completedCapsuleRun == null) completedCapsuleRun = justFinished
+        lastActiveCapsuleIds = activeIds
+    }
+    LaunchedEffect(completedCapsuleRun?.id) {
+        val done = completedCapsuleRun ?: return@LaunchedEffect
+        delay(8000)
+        if (completedCapsuleRun?.id == done.id) completedCapsuleRun = null
+    }
     // 后台轮询发现会话失效（401）：立即回登录页，不再等 15 秒一次的 /api/me 巡检。
     LaunchedEffect(monitorSnapshot?.sessionExpired) {
         if (monitorSnapshot?.sessionExpired == true && !pairGate) {
@@ -718,6 +742,8 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     subStack = emptyList()
                     tab = Tab.Create
                 },
+                pendingResultRunId = pendingResultRunId,
+                onPendingResultHandled = { pendingResultRunId = null },
             )
             else -> when (tab) {
                 Tab.Create -> HomeScreen(
@@ -748,6 +774,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         subStack = emptyList()
                         tab = Tab.Tasks
                     },
+                    onOpenConnection = { push(SubPage.Connection) },
                     onOpenXhhFeed = { push(SubPage.XhhFeed) },
                     refreshKey = routeVersion * 31 + subStack.hashCode(),
                 )
@@ -755,6 +782,7 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                     api = api,
                     onGoCreate = { tab = Tab.Create },
                     onSelectingChange = { gallerySelecting = it },
+                    onOpenTemplate = { id, name -> openTemplateRef(id, name) },
                 )
                 Tab.Tasks -> QueueScreen(
                     api = api,
@@ -900,6 +928,10 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         api = api,
                         isAdmin = isAdmin,
                         onBack = { pop() },
+                        onOpenTemplate = { id, name ->
+                            subStack = emptyList()
+                            openTemplateRef(id, name)
+                        },
                     )
                     SubPage.Connection -> ConnectionScreen(
                         api = api,
@@ -970,14 +1002,80 @@ fun AppRoot(api: WorkbenchApi, settings: Settings) {
                         .padding(horizontal = 14.dp)
                         .padding(bottom = 8.dp),
                 ) {
+                    val taskBadge = when {
+                        activeCapsuleRuns.isNotEmpty() -> WbColors.Danger
+                        completedCapsuleRun != null && completedCapsuleRun?.id !in dismissedCapsuleIds -> WbColors.Ok
+                        else -> null
+                    }
                     WbBottomBar(
-                        items = tabs.map { WbTab(it.icon, it.label) },
+                        items = tabs.map { tabItem ->
+                            WbTab(tabItem.icon, tabItem.label, if (tabItem == Tab.Tasks) taskBadge else null)
+                        },
                         selectedIndex = tabs.indexOf(tab),
                         onSelect = { i ->
                             tab = tabs[i]
                             closeDetail()
                             subStack = emptyList()
                             gallerySelecting = false
+                        },
+                    )
+                }
+            }
+        }
+
+        val capsuleRun = activeCapsuleRun ?: completedCapsuleRun?.takeIf { it.id !in dismissedCapsuleIds }
+        LaunchedEffect(capsuleRun?.id) { capsuleCollapsed = false }
+        if (detail == null && subStack.isEmpty() && capsuleRun != null) {
+            CompositionLocalProvider(LocalWbBackdrop provides pageBackdrop) {
+                Box(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .hideWhenImeVisible(imeInsets)
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp)
+                        .padding(bottom = 86.dp),
+                    contentAlignment = if (capsuleCollapsed) Alignment.CenterEnd else Alignment.Center,
+                ) {
+                    GenerationCapsule(
+                        run = capsuleRun,
+                        elapsedSeconds = (System.currentTimeMillis() / 1000L - capsuleRun.createdAt.toLong()).coerceAtLeast(0L),
+                        activeCount = if (capsuleRun.isActive) activeCapsuleRuns.size else 1,
+                        collapsed = capsuleCollapsed,
+                        onCollapse = { capsuleCollapsed = true },
+                        onExpand = { capsuleCollapsed = false },
+                        onClick = {
+                            if (capsuleRun.isActive) {
+                                val tid = capsuleRun.templateId
+                                if (tid.isBlank()) {
+                                    closeDetail()
+                                    subStack = emptyList()
+                                    tab = Tab.Tasks
+                                } else {
+                                    val started = (capsuleRun.createdAt * 1000.0).toLong()
+                                        .takeIf { it > 0L } ?: System.currentTimeMillis()
+                                    WorkbenchStore.saveActiveRun(capsuleRun.id, tid, started, "")
+                                    openTemplate(tid)
+                                }
+                            } else {
+                                val tid = capsuleRun.templateId
+                                completedCapsuleRun = null
+                                if (tid.isNotBlank()) {
+                                    pendingResultRunId = capsuleRun.id
+                                    openTemplate(tid)
+                                } else {
+                                    closeDetail()
+                                    subStack = emptyList()
+                                    tab = Tab.Tasks
+                                }
+                            }
+                        },
+                        onDismiss = {
+                            if (capsuleRun.isActive) {
+                                dismissedCapsuleIds = dismissedCapsuleIds + capsuleRun.id
+                            } else {
+                                completedCapsuleRun = null
+                            }
                         },
                     )
                 }

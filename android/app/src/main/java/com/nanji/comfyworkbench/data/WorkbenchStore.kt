@@ -107,6 +107,8 @@ object WorkbenchStore {
 
     /** 模板 id -> 表单草稿（参数值 / 随机种子开关 / 张数 / 专业模式），进程被杀后回来不丢输入。 */
     private val drafts = ConcurrentHashMap<String, JSONObject>()
+    @Volatile
+    private var lastTemplateId: String? = null
 
     @Volatile
     var me: Me? = null
@@ -194,6 +196,7 @@ object WorkbenchStore {
             epoch += 1
             return
         }
+        lastTemplateId = sp.getString("last_template", null)
         // 磁盘缓存只是上次运行的数据；本次进程仍需服务端确认后才能当作可用工作流。
         templatesConfirmed = false
         runCatching {
@@ -429,6 +432,18 @@ object WorkbenchStore {
 
     fun activeRun(templateId: String): ActiveRun? = activeRuns[templateId]
 
+    fun lastTemplate(): String? = lastTemplateId
+
+    @Synchronized
+    fun latestDraftTemplateId(): String? =
+        drafts.entries.maxByOrNull { it.value.optLong("at", 0L) }?.key
+
+    fun rememberLastTemplate(templateId: String) {
+        if (templateId.isBlank()) return
+        lastTemplateId = templateId
+        prefs?.edit()?.putString("last_template", templateId)?.apply()
+    }
+
     /* ───────────────── 表单草稿 ───────────────── */
 
     @Synchronized
@@ -536,6 +551,7 @@ object WorkbenchStore {
 
     @Synchronized
     private fun resetMemory() {
+        lastTemplateId = null
         templates = null
         templatesAdmin = false
         templatesConfirmed = false
@@ -714,6 +730,7 @@ object WorkbenchStore {
                 put("remaining", r.remaining)
                 put("executing", r.executing)
                 put("progress", r.progress)
+                put("phase", r.phase)
                 put("error", r.error ?: JSONObject.NULL)
                 put("addr", r.addr)
             })
@@ -736,6 +753,7 @@ object WorkbenchStore {
             remaining = o.optInt("remaining", -1),
             executing = o.optBoolean("executing", true),
             progress = o.optInt("progress", -1),
+            phase = o.optString("phase"),
         )
     }
 
@@ -754,6 +772,7 @@ object WorkbenchStore {
                     put("max", p.max ?: JSONObject.NULL)
                     put("step", p.step ?: JSONObject.NULL)
                     put("options", JSONArray(p.options))
+                    put("option_notes", JSONObject().apply { p.optionNotes.forEach { (k, v) -> put(k, v) } })
                     put("multiline", p.multiline)
                     put("integer", p.integer)
                     put("random", p.random)
@@ -775,6 +794,7 @@ object WorkbenchStore {
                 max = if (p.isNull("max")) null else p.optDouble("max"),
                 step = if (p.isNull("step")) null else p.optDouble("step"),
                 options = p.optJSONArray("options")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+                optionNotes = parseOptionNotes(p.optJSONObject("option_notes")),
                 multiline = p.optBoolean("multiline"),
                 integer = p.optBoolean("integer"),
                 random = inferParamRandom(p, p.optString("key"), p.optString("input")),

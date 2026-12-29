@@ -211,14 +211,14 @@ private fun UpdateMainPage(
                         Spacer(Modifier.height(3.dp))
                         Text(
                             "当前版本 ${BuildConfig.VERSION_NAME}（${BuildConfig.VERSION_CODE}）",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     }
                     when (state) {
                         UpdateUiState.Checking -> IosPill("检查中", WbColors.BlueDeep, WbColors.BlueSoft)
                         is UpdateUiState.Available -> IosPill("可更新", WbColors.BlueDeep, WbColors.BlueSoft)
-                        is UpdateUiState.UpToDate -> IosPill("已是最新", WbColors.OkInk, WbColors.GreenSoft)
+                        is UpdateUiState.UpToDate -> IosPill("已是最新", WbColors.BlueDeep, WbColors.BlueSoft)
                         is UpdateUiState.Failed -> IosPill("失败", WbColors.WarnInk, WbColors.OrangeSoft)
                         UpdateUiState.Idle -> Unit
                     }
@@ -271,13 +271,13 @@ private fun UpdateMainPage(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
                             "下载中 ${download.progress.percentText} · ${download.progress.sizeText}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                             modifier = Modifier.weight(1f),
                         )
                         Text(
                             download.progress.speedText,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkFaint,
                         )
                     }
@@ -366,7 +366,7 @@ private fun UpdateMainPage(
                         Spacer(Modifier.height(2.dp))
                         Text(
                             "打开 App 时自动检查新版本",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                     }
@@ -377,7 +377,7 @@ private fun UpdateMainPage(
             Spacer(Modifier.height(10.dp))
             Text(
                 "更新包只从 GitHub Releases 下载，并校验发布者为 nanji0710/comfyui。",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = WbColors.InkFaint,
                 modifier = Modifier.padding(horizontal = 6.dp),
             )
@@ -467,7 +467,7 @@ private fun ChangelogPage(
                                 if (release.date.isNotBlank()) {
                                     Text(
                                         release.date,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                         color = WbColors.InkFaint,
                                     )
                                 }

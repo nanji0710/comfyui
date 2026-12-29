@@ -198,6 +198,7 @@ fun AdminRoot(
                 loading = loading,
                 error = error,
                 onBack = { manageAccounts = false },
+                onRetry = { reload += 1 },
                 onCreate = { creatingAccount = true },
                 onPassword = { passwordAccount = it },
                 onPickTemplates = { pickingAccount = it },
@@ -209,10 +210,26 @@ fun AdminRoot(
                     ) { act("已让其它会话下线") { api.adminLogoutAll() } }
                 },
                 onToggleRole = { a ->
-                    act { api.updateAccount(a.id, role = if (a.role == "admin") "user" else "admin") }
+                    if (a.role == "admin") {
+                        confirm = PendingConfirm(
+                            title = "取消「${a.username}」的管理员权限？",
+                            message = "取消后该账号将失去管理中心和账号管理权限。",
+                            confirmLabel = "取消管理员",
+                        ) { act { api.updateAccount(a.id, role = "user") } }
+                    } else {
+                        act("已设为管理员") { api.updateAccount(a.id, role = "admin") }
+                    }
                 },
                 onToggleDisabled = { a ->
-                    act { api.updateAccount(a.id, disabled = !a.disabled) }
+                    if (a.disabled) {
+                        act("已启用账号") { api.updateAccount(a.id, disabled = false) }
+                    } else {
+                        confirm = PendingConfirm(
+                            title = "禁用账号「${a.username}」？",
+                            message = "禁用后该账号及其会话会立即退出登录，图片与数据保留。",
+                            confirmLabel = "禁用",
+                        ) { act { api.updateAccount(a.id, disabled = true) } }
+                    }
                 },
                 onKick = { a ->
                     confirm = PendingConfirm(
@@ -245,8 +262,18 @@ fun AdminRoot(
                 onToggleTemplates = { openTemplates = !openTemplates },
                 onToggleRemoteProvider = { remoteProvider = it },
                 onRemoteToggle = { on ->
-                    if (on) act("已开启公网试用") { api.remoteStart(remoteProvider) }
-                    else act("已关闭公网试用") { api.remoteStop() }
+                    confirm = PendingConfirm(
+                        title = if (on) "开启公网试用？" else "关闭公网试用？",
+                        message = if (on) {
+                            "会把当前工作台通过隧道暴露到公网地址，建议仅临时开启并在用完后关闭。"
+                        } else {
+                            "关闭后，公网地址将无法访问工作台；已连接设备会断开。"
+                        },
+                        confirmLabel = if (on) "开启公网试用" else "关闭公网试用",
+                    ) {
+                        if (on) act("已开启公网试用") { api.remoteStart(remoteProvider) }
+                        else act("已关闭公网试用") { api.remoteStop() }
+                    }
                 },
                 onApplyRemoteProvider = {
                     act("已切换公网线路") { api.remoteStart(remoteProvider) }
@@ -486,7 +513,7 @@ private fun AdminCenter(
                         trailing = {
                             Text(
                                 "${accounts.size} 个 · ${accounts.count { it.role == "admin" }} 管理员",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = WbColors.InkFaint,
                                 maxLines = 1,
                             )
@@ -515,14 +542,14 @@ private fun AdminCenter(
                     SettingsRow(
                         icon = WbIcon.Folder,
                         title = "模板管理",
-                        iconTint = WbColors.OkInk,
-                        iconBg = WbColors.GreenSoft,
+                        iconTint = WbColors.BlueDeep,
+                        iconBg = WbColors.BlueSoft,
                         showChevron = false,
                         trailing = {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     "${templates.size} 个工作流",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     color = WbColors.InkFaint,
                                     maxLines = 1,
                                 )
@@ -563,7 +590,7 @@ private fun AdminCenter(
                                     )
                                     Text(
                                         "${tpl.paramCount} 个参数 · ${formatTime(tpl.updatedAt)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                         color = WbColors.InkSoft,
                                     )
                                 }
@@ -612,7 +639,7 @@ private fun AdminCenter(
 private fun AdminSectionLabel(text: String) {
     Text(
         text,
-        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp, letterSpacing = 0.4.sp),
+        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp, letterSpacing = 0.4.sp),
         fontWeight = FontWeight.Bold,
         color = WbColors.InkSoft,
         modifier = Modifier.padding(start = 3.dp, top = 18.dp, bottom = 7.dp),
@@ -644,16 +671,16 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
                 modifier = Modifier.weight(1f),
             )
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                Box(Modifier.size(6.dp).background(if (status == null) WbColors.InkFaint else WbColors.Green, CircleShape))
+                Box(Modifier.size(6.dp).background(if (status == null) WbColors.InkFaint else WbColors.Blue, CircleShape))
                 Text(
                     if (status == null) "读取中…"
                     else buildString {
                         append("运行正常")
                         if (updatedAt > 0) append(" · ${formatClock(updatedAt)} 更新")
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = if (status == null) WbColors.InkSoft else WbColors.OkInk,
+                    color = if (status == null) WbColors.InkSoft else WbColors.BlueDeep,
                     maxLines = 1,
                 )
             }
@@ -666,7 +693,7 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
                 value = gpuUtil?.let { "$it%" } ?: "—",
                 suffix = gpuTemp?.let { "$it°C" } ?: "",
                 fraction = (gpuUtil ?: 0) / 100f,
-                barColor = WbColors.Green,
+                barColor = WbColors.Blue,
                 modifier = Modifier.weight(1f),
             )
             HealthMetric(
@@ -687,7 +714,7 @@ private fun AdminHealthCard(status: JSONObject?, updatedAt: Long) {
                 value = cpu?.let { "${it.toInt()}%" } ?: "—",
                 suffix = if (cpu != null) "正常" else "",
                 fraction = (cpu?.toFloat() ?: 0f) / 100f,
-                barColor = WbColors.Green,
+                barColor = WbColors.Blue,
                 modifier = Modifier.weight(1f),
             )
             HealthMetric(
@@ -722,7 +749,7 @@ private fun HealthMetric(
             WbIconView(icon, Modifier.size(12.dp), tint = WbColors.InkSoft)
             Text(
                 label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = WbColors.InkSoft,
                 maxLines = 1,
@@ -742,7 +769,7 @@ private fun HealthMetric(
                 Spacer(Modifier.width(4.dp))
                 Text(
                     suffix,
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = WbColors.InkFaint,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -803,7 +830,7 @@ private fun RemoteRow(
             Spacer(Modifier.height(2.dp))
             Text(
                 summary,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = if (status == "error") WbColors.Danger else WbColors.InkSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -855,7 +882,7 @@ private fun RemoteDetail(
             ) {
                 Text(
                     remote?.url.orEmpty(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     color = WbColors.InkSoft,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -871,7 +898,7 @@ private fun RemoteDetail(
         if (status == "error") {
             Text(
                 "开启失败：${remote?.error.orEmpty()}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.Danger,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
@@ -880,7 +907,7 @@ private fun RemoteDetail(
         if (enableUrl.isNotBlank() && !running) {
             Text(
                 "需要先去后台启用 Funnel：$enableUrl",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.Warn,
                 modifier = Modifier.padding(bottom = 8.dp),
             )
@@ -888,7 +915,7 @@ private fun RemoteDetail(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "线路",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = WbColors.InkSoft,
             )
@@ -949,6 +976,7 @@ private fun AccountManager(
     loading: Boolean,
     error: String?,
     onBack: () -> Unit,
+    onRetry: () -> Unit,
     onCreate: () -> Unit,
     onPassword: (AccountInfo) -> Unit,
     onPickTemplates: (AccountInfo) -> Unit,
@@ -986,8 +1014,8 @@ private fun AccountManager(
             }
             Spacer(Modifier.height(10.dp))
             if (loading && accounts.isEmpty()) {
-                Box(Modifier.fillMaxWidth().height(84.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(3) { WbSkeletonCard(height = 128.dp) }
                 }
             }
             accounts.forEach { account ->
@@ -1004,21 +1032,33 @@ private fun AccountManager(
                 )
                 Spacer(Modifier.height(10.dp))
             }
-            if (accounts.isEmpty() && !loading) {
-                Text(
-                    "还没有账号",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = WbColors.InkSoft,
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp),
+            if (accounts.isEmpty() && !loading && error == null) {
+                EmptyState(
+                    icon = WbIcon.Users,
+                    title = "还没有账号",
+                    actionLabel = "新建账号",
+                    onAction = onCreate,
                 )
             }
             error?.let {
-                Text(
-                    it,
-                    color = WbColors.Danger,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
-                )
+                Spacer(Modifier.height(4.dp))
+                WbCard(Modifier.fillMaxWidth(), onClick = onRetry, contentPadding = PaddingValues(13.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        WbIconView(WbIcon.Info, Modifier.size(16.dp), tint = WbColors.Danger)
+                        Text(
+                            it,
+                            color = WbColors.Danger,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            "重试",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = WbColors.Blue,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1070,13 +1110,13 @@ private fun AccountCard(
                         if (isAdmin) WbColors.BlueDeep else WbColors.InkSoft,
                         if (isAdmin) WbColors.BlueSoft else WbColors.Fill,
                     )
-                    if (isCurrent) IosPill("当前账号", WbColors.OkInk, WbColors.GreenSoft)
+                    if (isCurrent) IosPill("当前账号", WbColors.BlueDeep, WbColors.BlueSoft)
                     if (account.disabled) IosPill("已禁用", WbColors.DangerInk, WbColors.RedSoft)
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(
                     "$visibleText · ${account.sessions} 个会话",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
                     color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -1150,7 +1190,7 @@ private fun AccountAction(
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = when {
                 !enabled -> WbColors.InkFaint.copy(alpha = 0.55f)
@@ -1222,7 +1262,7 @@ private fun CreateAccountDialog(
             Spacer(Modifier.height(6.dp))
             Text(
                 problem,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.Warn,
                 modifier = Modifier.padding(horizontal = 4.dp),
             )
@@ -1271,7 +1311,7 @@ private fun PasswordDialog(
         Spacer(Modifier.height(4.dp))
         Text(
             "保存后该账号需用新密码重新登录。",
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 15.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 15.sp),
             color = WbColors.InkFaint,
             modifier = Modifier.padding(horizontal = 4.dp),
         )
@@ -1342,7 +1382,7 @@ private fun TemplatePickerSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 if (all) "全部工作流" else "已选 ${selected.size} / ${templates.size} 个",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.InkSoft,
             )
             Spacer(Modifier.height(10.dp))

@@ -137,6 +137,51 @@ class AppLogicTest {
     }
 
     @Test
+    fun queueRunPhaseDrivesStatusDisplay() {
+        fun run(
+            status: String = "running",
+            phase: String = "",
+            executing: Boolean = true,
+            progress: Int = -1,
+            remaining: Int = -1,
+            imageCount: Int = 0,
+        ) = QueueRun(
+            id = "r1",
+            templateName = "T",
+            status = status,
+            createdAt = 0.0,
+            duration = null,
+            imageCount = imageCount,
+            error = null,
+            remaining = remaining,
+            executing = executing,
+            progress = progress,
+            phase = phase,
+        )
+
+        val queued = run(phase = "queued", executing = false)
+        assertTrue(queued.isWaitingInQueue)
+        assertEquals("queued", queued.displayStatus)
+        assertFalse(queued.isFinishing)
+
+        val finishing = run(phase = "finishing", executing = false, progress = 100, remaining = 0, imageCount = 2)
+        assertTrue(finishing.isFinishing)
+        assertFalse(finishing.isWaitingInQueue)
+        assertEquals("running", finishing.displayStatus)
+
+        val generating = run(phase = "running", executing = true, progress = 50, remaining = 1)
+        assertFalse(generating.isWaitingInQueue)
+        assertFalse(generating.isFinishing)
+        assertEquals("running", generating.displayStatus)
+
+        // 旧服务端没有 phase 字段时，100%/收尾不能让 running 被误判成排队
+        val legacyFinishing = run(executing = false, progress = 100, remaining = 0, imageCount = 2)
+        assertTrue(legacyFinishing.isFinishing)
+        assertFalse(legacyFinishing.isWaitingInQueue)
+        assertEquals("running", legacyFinishing.displayStatus)
+    }
+
+    @Test
     fun promptThemes_matchBackendTaxonomy() {
         assertEquals(15, PromptThemes.labels.size)
         assertEquals("人像写真", PromptThemes.labels.first())

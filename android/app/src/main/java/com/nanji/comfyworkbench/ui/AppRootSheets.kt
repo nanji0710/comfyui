@@ -133,15 +133,15 @@ internal fun RouteSheet(
             Spacer(Modifier.height(4.dp))
             Text(
                 "当前：$currentLabel\n$currentBase",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = WbColors.InkSoft,
                 modifier = Modifier.padding(horizontal = 2.dp),
             )
             Spacer(Modifier.height(12.dp))
             RouteOption(
                 icon = WbIcon.Wifi,
-                iconTint = WbColors.OkInk,
-                iconBg = WbColors.GreenSoft,
+                iconTint = WbColors.BlueDeep,
+                iconBg = WbColors.BlueSoft,
                 title = "自动选路",
                 subtitle = "同 Wi-Fi 优先局域网",
                 selected = !forcedPublic,
@@ -206,7 +206,7 @@ private fun RouteOption(
             Spacer(Modifier.height(2.dp))
             Text(
                 subtitle,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 14.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 14.sp),
                 color = WbColors.InkSoft,
             )
         }

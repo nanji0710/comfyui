@@ -1524,11 +1524,18 @@ class XhhService:
         self._profiles_dir = os.path.join(data_dir, "xhh-profiles")
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="xhh")
         self._pw = None
+        # _contexts 只保存「正在登录流程中」的上下文（扫码等待确认 / 验证码待填写）；
+        # 抓取帖子、推荐流、状态检查都用临时上下文，请求返回前立刻关闭并杀掉浏览器。
         self._contexts: dict[str, Any] = {}
-        self._context_seen: dict[str, float] = {}
+        # id(ctx) -> profile_id / ctx，用于判断是否还有活着的浏览器；全关后停止 Playwright 驱动。
+        self._live_contexts: dict[int, str] = {}
+        self._live_context_objs: dict[int, Any] = {}
         self._login_pages: dict[str, Any] = {}
         self._qr_sessions: dict[str, dict[str, Any]] = {}
         self._feed_sessions: dict[str, dict[str, Any]] = {}
+        # owner -> 登录流程兜底清理定时器（用户关闭页面/不再轮询时也要关闭浏览器）
+        self._login_timers: dict[str, threading.Timer] = {}
+        self._login_timer_gen: dict[str, int] = {}
         self._closed = False
         self._queue_lock = threading.Lock()
         self._pending_total = 0
@@ -1714,20 +1721,13 @@ class XhhService:
         for key in [key for key in self._code_sessions if key[0] == owner_key]:
             self._code_sessions.pop(key, None)
         try:
-            self._close_login_page(owner_key)
+            self._close_active_login(owner_key)
         except Exception:
             pass
         try:
             self._close_feed_page(owner_key)
         except Exception:
             pass
-        self._context_seen.pop(owner_key, None)
-        ctx = self._contexts.pop(owner_key, None)
-        if ctx is not None:
-            try:
-                ctx.close()
-            except Exception:
-                pass
         self._remove_profile_dir(owner_key)
 
     def forget(self, owner_key: str) -> None:
@@ -1773,33 +1773,183 @@ class XhhService:
             args.append("--no-proxy-server")
         return args
 
-    def _evict_contexts_for(self, owner_key: str) -> None:
-        while len(self._contexts) >= self.MAX_CONTEXTS:
-            candidates = [key for key in self._contexts if key != owner_key]
-            if not candidates:
+    # ── 浏览器生命周期：临时操作即开即关，登录流程按会话限时保留 ──
+
+    def _open_context(self, owner_key: str):
+        """启动一个独立持久化上下文（使用该 owner 的 profile 目录），记录到活跃集合。"""
+        pw = self._ensure_pw()
+        profile_dir = self._profile_dir(owner_key)
+        os.makedirs(profile_dir, exist_ok=True)
+        last_error: Exception | None = None
+        ctx = None
+        for channel in ("msedge", "chrome"):
+            try:
+                ctx = pw.chromium.launch_persistent_context(
+                    profile_dir,
+                    channel=channel,
+                    headless=True,
+                    args=self._launch_args(),
+                    service_workers="block",
+                    viewport={"width": 1280, "height": 900},
+                    device_scale_factor=2,
+                    locale="zh-CN",
+                )
                 break
-            oldest = min(candidates, key=lambda key: self._context_seen.get(key, 0.0))
-            self._context_seen.pop(oldest, None)
-            ctx = self._contexts.pop(oldest, None)
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc
+        if ctx is None:
             try:
-                self._close_login_page(oldest)
+                ctx = pw.chromium.launch_persistent_context(
+                    profile_dir,
+                    headless=True,
+                    args=self._launch_args(),
+                    service_workers="block",
+                    viewport={"width": 1280, "height": 900},
+                    locale="zh-CN",
+                )
+            except Exception as exc:  # noqa: BLE001
+                last_error = exc if last_error is None else last_error
+        if ctx is None:
+            raise XhhError(
+                f"找不到可用浏览器（Edge / Chrome），无法读取小黑盒：{_short_err(last_error or '')}",
+                "browser",
+                503,
+            )
+        try:
+            _install_xhh_request_guard(ctx)
+        except Exception:
+            try:
+                ctx.close()
             except Exception:
                 pass
-            try:
-                self._close_feed_page(oldest)
-            except Exception:
-                pass
-            if ctx is not None:
+            raise
+        self._live_contexts[id(ctx)] = self.profile_id(owner_key)
+        self._live_context_objs[id(ctx)] = ctx
+        self._touch_profile(owner_key)
+        return ctx
+
+    def _close_context(self, ctx: Any) -> None:
+        """关闭浏览器上下文；全部关闭后连同 Playwright/Node 驱动一起停掉，不留后台 IO。"""
+        if ctx is None:
+            return
+        try:
+            ctx.close()
+        except Exception:
+            pass
+        self._live_contexts.pop(id(ctx), None)
+        self._live_context_objs.pop(id(ctx), None)
+        if not self._live_contexts:
+            pw = self._pw
+            self._pw = None
+            if pw is not None:
                 try:
-                    ctx.close()
+                    pw.stop()
                 except Exception:
                     pass
+            try:
+                self._prune_profiles()
+            except Exception:
+                pass
+
+    def _login_marker(self, owner_key: str, name: str) -> str:
+        return os.path.join(self._profile_dir(owner_key), name)
+
+    def _has_login_marker(self, owner_key: str) -> bool:
+        return os.path.isfile(self._login_marker(owner_key, ".workbench-login-ok"))
+
+    def _mark_logged_in(self, owner_key: str) -> None:
+        profile_dir = self._profile_dir(owner_key)
+        try:
+            os.makedirs(profile_dir, exist_ok=True)
+            with open(os.path.join(profile_dir, ".workbench-login-ok"), "w", encoding="utf-8") as fh:
+                fh.write(str(time.time()))
+            try:
+                os.remove(os.path.join(profile_dir, ".workbench-logged-out"))
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+    def _mark_logged_out(self, owner_key: str) -> None:
+        profile_dir = self._profile_dir(owner_key)
+        if not os.path.isdir(profile_dir):
+            return
+        try:
+            with open(os.path.join(profile_dir, ".workbench-logged-out"), "w", encoding="utf-8") as fh:
+                fh.write(str(time.time()))
+            try:
+                os.remove(os.path.join(profile_dir, ".workbench-login-ok"))
+            except OSError:
+                pass
+        except OSError:
+            pass
+
+    def _cancel_login_timer(self, owner_key: str) -> None:
+        self._login_timer_gen[owner_key] = int(self._login_timer_gen.get(owner_key, 0)) + 1
+        timer = self._login_timers.pop(owner_key, None)
+        if timer is not None:
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+
+    def _schedule_login_timeout(self, owner_key: str, seconds: float) -> None:
+        """登录流程（扫码/验证码）最多保持这么久；客户端不再轮询也会自动关掉浏览器。"""
+        self._cancel_login_timer(owner_key)
+        gen = int(self._login_timer_gen.get(owner_key, 0))
+        closed = self._closed
+
+        def fire() -> None:
+            if closed or self._closed:
+                return
+            try:
+                self._pool.submit(self._login_timeout_worker, owner_key, gen)
+            except Exception:
+                pass
+
+        timer = threading.Timer(max(5.0, float(seconds)), fire)
+        timer.daemon = True
+        self._login_timers[owner_key] = timer
+        timer.start()
+
+    def _login_timeout_worker(self, owner_key: str, gen: int) -> None:
+        if int(self._login_timer_gen.get(owner_key, 0)) != int(gen):
+            return
+        if owner_key not in self._contexts:
+            return
+        self._mark_logged_out(owner_key)
+        self._close_active_login(owner_key)
+
+    def _close_active_login(self, owner_key: str) -> None:
+        """结束当前 owner 的登录会话：关页面、关上下文（从而杀掉 msedge）、取消定时器。"""
+        self._cancel_login_timer(owner_key)
+        self._qr_sessions.pop(owner_key, None)
+        page = self._login_pages.pop(owner_key, None)
+        if page is not None:
+            try:
+                page.close()
+            except Exception:
+                pass
+        ctx = self._contexts.pop(owner_key, None)
+        if ctx is not None:
+            self._close_context(ctx)
+
+    def _active_login_context(self, owner_key: str):
+        ctx = self._contexts.get(owner_key)
+        if ctx is None:
+            return None
+        try:
+            ctx.cookies()
+            return ctx
+        except Exception:
+            self._close_active_login(owner_key)
+            return None
 
     def _prune_profiles(self) -> None:
         try:
             if not os.path.isdir(self._profiles_dir):
                 return
-            active = {self.profile_id(key) for key in self._contexts}
+            active = set(self._live_contexts.values())
             entries = []
             for name in os.listdir(self._profiles_dir):
                 full = os.path.join(self._profiles_dir, name)
@@ -1823,82 +1973,6 @@ class XhhService:
             os.utime(self._profile_dir(owner_key), None)
         except OSError:
             pass
-
-    def _register_context(self, owner_key: str, ctx: Any) -> Any:
-        self._context_seen[owner_key] = time.time()
-        self._touch_profile(owner_key)
-        try:
-            _install_xhh_request_guard(ctx)
-        except Exception:
-            try:
-                ctx.close()
-            except Exception:
-                pass
-            raise
-        self._evict_contexts_for(owner_key)
-        self._contexts[owner_key] = ctx
-        self._prune_profiles()
-        return ctx
-
-    def _ensure_context(self, owner_key: str):
-        ctx = self._contexts.get(owner_key)
-        if ctx is not None:
-            try:
-                ctx.cookies()
-                self._context_seen[owner_key] = time.time()
-                self._touch_profile(owner_key)
-                return ctx
-            except Exception:
-                stale = self._contexts.pop(owner_key, None)
-                self._context_seen.pop(owner_key, None)
-                for close in (self._close_login_page, self._close_feed_page):
-                    try:
-                        close(owner_key)
-                    except Exception:
-                        pass
-                self._login_pages.pop(owner_key, None)
-                self._feed_sessions.pop(owner_key, None)
-                if stale is not None:
-                    try:
-                        stale.close()
-                    except Exception:
-                        pass
-        pw = self._ensure_pw()
-        profile_dir = self._profile_dir(owner_key)
-        os.makedirs(profile_dir, exist_ok=True)
-        last_error: Exception | None = None
-        for channel in ("msedge", "chrome"):
-            try:
-                ctx = pw.chromium.launch_persistent_context(
-                    profile_dir,
-                    channel=channel,
-                    headless=True,
-                    args=self._launch_args(),
-                    service_workers="block",
-                    viewport={"width": 1280, "height": 900},
-                    device_scale_factor=2,
-                    locale="zh-CN",
-                )
-                return self._register_context(owner_key, ctx)
-            except Exception as exc:  # noqa: BLE001
-                last_error = exc
-        try:
-            ctx = pw.chromium.launch_persistent_context(
-                profile_dir,
-                headless=True,
-                args=self._launch_args(),
-                service_workers="block",
-                viewport={"width": 1280, "height": 900},
-                locale="zh-CN",
-            )
-            return self._register_context(owner_key, ctx)
-        except Exception as exc:  # noqa: BLE001
-            last_error = exc if last_error is None else last_error
-        raise XhhError(
-            f"找不到可用浏览器（Edge / Chrome），无法读取小黑盒：{_short_err(last_error or '')}",
-            "browser",
-            503,
-        )
 
     @staticmethod
     def _is_logged_in(ctx: Any) -> bool:
@@ -1926,34 +2000,18 @@ class XhhService:
             pass
         return False
 
-    def _reset_context(self, owner_key: str) -> Any:
-        """切换小黑盒账号：关闭上下文并删除 profile，彻底清掉 Cookie、localStorage 与 IndexedDB。"""
-        self._close_login_page(owner_key)
+    def _reset_profile(self, owner_key: str) -> None:
+        """切换小黑盒账号：关闭当前登录上下文并删除 profile，彻底清掉 Cookie/存储。"""
+        self._close_active_login(owner_key)
         self._close_feed_page(owner_key)
-        self._context_seen.pop(owner_key, None)
-        ctx = self._contexts.pop(owner_key, None)
-        if ctx is not None:
-            try:
-                ctx.close()
-            except Exception:
-                pass
         self._remove_profile_dir(owner_key)
-        return self._ensure_context(owner_key)
 
     def _invalidate_login_owner(self, owner_key: str) -> None:
         """接口已判定登录态/人机验证失效时清掉旧档案，避免后续登录流程仍拿着陈旧 Cookie 误判已登录。"""
-        self._close_login_page(owner_key)
-        self._close_feed_page(owner_key)
-        self._context_seen.pop(owner_key, None)
-        ctx = self._contexts.pop(owner_key, None)
-        if ctx is not None:
-            try:
-                ctx.close()
-            except Exception:
-                pass
-        self._remove_profile_dir(owner_key)
+        self._reset_profile(owner_key)
 
     def _close_login_page(self, owner_key: str) -> None:
+        """只关登录页，不关上下文（登录上下文由 _close_active_login 统一收尾）。"""
         page = self._login_pages.pop(owner_key, None)
         if page is not None:
             try:
@@ -1971,24 +2029,54 @@ class XhhService:
                     page.close()
                 except Exception:
                     pass
+                session["page"] = None
+
+    def _detach_feed_page(self, owner_key: str) -> None:
+        """一轮推荐流请求结束后关掉页面，但保留分页会话（水位/缓冲/查询轮次）。"""
+        session = self._feed_sessions.get(owner_key)
+        if isinstance(session, dict):
+            page = session.get("page")
+            if page is not None:
+                try:
+                    page.close()
+                except Exception:
+                    pass
+                session["page"] = None
 
     # ── 各操作（都在工作线程里执行） ──────────────────────────────────
 
     def _status_worker(self, owner_key: str) -> bool:
         ctx = self._contexts.get(owner_key)
         if ctx is not None:
-            self._context_seen[owner_key] = time.time()
-            self._touch_profile(owner_key)
-            return self._is_logged_in(ctx)
-        # 没缓存上下文时：没有配置目录 → 肯定没登录过，不用启动浏览器
-        if not os.path.isdir(self._profile_dir(owner_key)):
+            try:
+                if self._is_logged_in(ctx):
+                    self._mark_logged_in(owner_key)
+                    return True
+            except Exception:
+                pass
             return False
-        # 有历史配置目录（可能登录过）：启动一下检查 Cookie 是否还有效
+        # 登录成功标记直接判断，不启动浏览器（避免每次打开推荐流就拉起 msedge 做磁盘 IO）。
+        if self._has_login_marker(owner_key):
+            return True
+        profile_dir = self._profile_dir(owner_key)
+        if not os.path.isdir(profile_dir):
+            return False
+        if os.path.isfile(os.path.join(profile_dir, ".workbench-logged-out")):
+            return False
+        # 旧版本留下的 profile 没有标记：只首次开一次浏览器确认登录态，确认完立刻关闭。
+        ctx = None
         try:
-            ctx = self._ensure_context(owner_key)
-            return self._is_logged_in(ctx)
+            ctx = self._open_context(owner_key)
+            ok = self._is_logged_in(ctx)
+            if ok:
+                self._mark_logged_in(owner_key)
+            else:
+                self._mark_logged_out(owner_key)
+            return ok
         except XhhError:
             return False
+        finally:
+            self._close_context(ctx)
 
     def _extract_worker(self, owner_key: str, url: str) -> dict[str, Any]:
         try:
@@ -1999,9 +2087,16 @@ class XhhService:
             raise
 
     def _extract_worker_inner(self, owner_key: str, url: str) -> dict[str, Any]:
-        ctx = self._ensure_context(owner_key)
+        # 临时浏览器：抓完这篇帖子立刻关闭上下文并杀掉 msedge/node，不在后台常驻。
+        ctx = self._open_context(owner_key)
+        try:
+            return self._extract_with_context(owner_key, url, ctx)
+        finally:
+            self._close_context(ctx)
+
+    def _extract_with_context(self, owner_key: str, url: str, ctx: Any) -> dict[str, Any]:
         if not self._is_logged_in(ctx):
-            raise XhhError("需要先登录小黑盒", "need_login", 401)
+            raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
         page = ctx.new_page()
         captured: list[tuple[int, str]] = []
 
@@ -2222,10 +2317,18 @@ class XhhService:
             raise
 
     def _feed_worker_inner(self, owner_key: str, cursor: str, limit: int) -> dict[str, Any]:
-        ctx = self._ensure_context(owner_key)
+        # 每轮推荐流请求临时启动浏览器，返回前关页面并关闭上下文，不留后台进程。
+        ctx = self._open_context(owner_key)
+        try:
+            return self._feed_with_context(owner_key, cursor, limit, ctx)
+        finally:
+            self._detach_feed_page(owner_key)
+            self._close_context(ctx)
+
+    def _feed_with_context(self, owner_key: str, cursor: str, limit: int, ctx: Any) -> dict[str, Any]:
         if not self._is_logged_in(ctx):
             self._close_feed_page(owner_key)
-            raise XhhError("需要先登录小黑盒", "need_login", 401)
+            raise XhhError("需要先登录小黑盒", "need_login", 401, invalidate=True)
         try:
             wanted = max(4, min(int(limit or 12), 30))
         except (TypeError, ValueError):
@@ -2311,13 +2414,23 @@ class XhhService:
             raise XhhError(f"打开小黑盒登录页失败：{_short_err(exc)}", "login_failed", 502) from exc
 
     def _qr_start_worker(self, owner_key: str, force: bool = False) -> dict[str, Any]:
-        ctx = self._ensure_context(owner_key)
-        self._close_login_page(owner_key)
+        # 扫码登录需要页面持续存活等待扫码/确认；先关掉该 owner 之前遗留的登录会话。
+        self._close_active_login(owner_key)
         if force:
             # 切换账号：关闭并重建 profile，连本地存储一起清掉，避免旧账号状态残留。
-            ctx = self._reset_context(owner_key)
-        elif self._is_logged_in(ctx):
+            self._reset_profile(owner_key)
+        elif self._has_login_marker(owner_key):
             return {"logged_in": True}
+        ctx = self._open_context(owner_key)
+        try:
+            if not force and self._is_logged_in(ctx):
+                self._mark_logged_in(owner_key)
+                self._close_context(ctx)
+                return {"logged_in": True}
+        except Exception:
+            self._close_context(ctx)
+            raise
+        self._contexts[owner_key] = ctx
         try:
             page = ctx.new_page()
             self._login_pages[owner_key] = page
@@ -2348,12 +2461,16 @@ class XhhService:
                 raise XhhError("获取小黑盒登录二维码失败，请重试", "qr_failed", 502)
             qr_id = uuid.uuid4().hex
             self._qr_sessions[owner_key] = {"id": qr_id, "started": time.time()}
+            # 客户端不再轮询/页面被关时，到点自动关掉扫码浏览器，不让 msedge 常驻。
+            self._schedule_login_timeout(owner_key, 135.0)
             return {"logged_in": False, "image": data_url, "qr_id": qr_id, "expires_in": 120}
         except XhhError:
-            self._close_login_page(owner_key)
+            self._mark_logged_out(owner_key)
+            self._close_active_login(owner_key)
             raise
         except Exception as exc:  # noqa: BLE001
-            self._close_login_page(owner_key)
+            self._mark_logged_out(owner_key)
+            self._close_active_login(owner_key)
             raise XhhError(f"获取登录二维码失败：{_short_err(exc)}", "qr_failed", 502) from exc
 
     def _qr_poll_worker(self, owner_key: str, qr_id: str) -> dict[str, Any]:
@@ -2362,17 +2479,22 @@ class XhhService:
             return {"status": "expired"}
         ctx = self._contexts.get(owner_key)
         if ctx is not None and self._is_logged_in(ctx):
-            self._close_login_page(owner_key)
+            self._mark_logged_in(owner_key)
+            self._close_active_login(owner_key)
             return {"status": "confirmed"}
         page = self._login_pages.get(owner_key)
         if page is None:
+            self._mark_logged_out(owner_key)
+            self._close_active_login(owner_key)
             return {"status": "expired"}
         try:
             if page.is_closed():
-                self._close_login_page(owner_key)
+                self._mark_logged_out(owner_key)
+                self._close_active_login(owner_key)
                 return {"status": "expired"}
         except Exception:
-            self._close_login_page(owner_key)
+            self._mark_logged_out(owner_key)
+            self._close_active_login(owner_key)
             return {"status": "expired"}
         status = "waiting"
         try:
@@ -2399,13 +2521,15 @@ class XhhService:
                 except Exception:
                     break
             if ctx is not None and self._is_logged_in(ctx):
-                self._close_login_page(owner_key)
+                self._mark_logged_in(owner_key)
+                self._close_active_login(owner_key)
                 return {"status": "confirmed"}
             status = "scanned"
         if time.time() - float(session.get("started") or 0) > 125 and status in ("waiting", "scanned"):
             status = "expired"
         if status in ("expired", "cancelled", "error"):
-            self._close_login_page(owner_key)
+            self._mark_logged_out(owner_key)
+            self._close_active_login(owner_key)
         out = {"status": status}
         if status == "error":
             out["error"] = "二维码加载失败，请刷新重试"
@@ -2464,10 +2588,14 @@ class XhhService:
 
     def _send_code_worker(self, owner_key: str, phone: str, force: bool = False) -> dict[str, Any]:
         phone = self._normalize_phone(phone)
-        cached_ctx = None if force else self._contexts.get(owner_key)
-        if cached_ctx is not None and self._is_logged_in(cached_ctx):
-            self._close_login_page(owner_key)
+        if not force and self._has_login_marker(owner_key):
             return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
+        if not force:
+            cached = self._contexts.get(owner_key)
+            if cached is not None and self._is_logged_in(cached):
+                self._mark_logged_in(owner_key)
+                self._close_active_login(owner_key)
+                return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
         # 限速必须在启动浏览器/重置 profile 之前消耗，否则被限流的请求仍会拉起 Chromium
         # 甚至清空持久化登录档案；手机号桶带上 owner，别的账号无法消耗目标手机号额度。
         self._rate_hit(
@@ -2479,15 +2607,18 @@ class XhhService:
             3,
             600.0,
         )
+        # 手机验证码和扫码是两个互斥的登录流程；切到验证码前关掉可能还活着的扫码浏览器。
+        self._close_active_login(owner_key)
         if force:
-            ctx = self._reset_context(owner_key)
-        else:
-            ctx = self._ensure_context(owner_key)
-            if self._is_logged_in(ctx):
-                self._close_login_page(owner_key)
-                return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
-        page = self._login_page_for_phone(owner_key, ctx)
+            self._reset_profile(owner_key)
+        ctx = self._open_context(owner_key)
+        self._contexts[owner_key] = ctx
         try:
+            if not force and self._is_logged_in(ctx):
+                self._mark_logged_in(owner_key)
+                self._close_active_login(owner_key)
+                return {"logged_in": True, "remain_seconds": 0, "message": "已登录"}
+            page = self._login_page_for_phone(owner_key, ctx)
             phone_input = page.locator(".website-login__input[placeholder='请输入手机号码']")
             phone_input.first.click(timeout=4000)
             phone_input.first.fill(phone)
@@ -2512,11 +2643,15 @@ class XhhService:
                     oldest = min(self._code_sessions, key=lambda key: self._code_sessions.get(key, 0.0))
                     self._code_sessions.pop(oldest, None)
                 self._code_sessions[(owner_key, phone)] = now_ts
+                # 登录流程进行中，页面需要留给 verify_code 继续提交；限时保留，超时自动关掉。
+                self._schedule_login_timeout(owner_key, 180.0)
                 return {"logged_in": False, "remain_seconds": remain, "message": "验证码已发送"}
             raise XhhError(self._api_error(data, "验证码发送失败，请稍后重试或改用扫码登录"), "login_failed", 400)
         except XhhError:
+            self._close_active_login(owner_key)
             raise
         except Exception as exc:  # noqa: BLE001
+            self._close_active_login(owner_key)
             raise XhhError(
                 f"发送验证码失败：{_short_err(exc) or '请稍后重试或改用扫码登录'}",
                 "login_failed",
@@ -2528,10 +2663,14 @@ class XhhService:
         code = re.sub(r"\D", "", code or "")
         if not re.fullmatch(r"\d{4,6}", code):
             raise XhhError("请输入验证码", "bad_input", 400)
-        cached_ctx = None if force else self._contexts.get(owner_key)
-        if cached_ctx is not None and self._is_logged_in(cached_ctx):
-            self._close_login_page(owner_key)
+        if not force and self._has_login_marker(owner_key):
             return {"logged_in": True, "fresh_login": False, "message": "已登录"}
+        if not force:
+            cached = self._contexts.get(owner_key)
+            if cached is not None and self._is_logged_in(cached):
+                self._mark_logged_in(owner_key)
+                self._close_active_login(owner_key)
+                return {"logged_in": True, "fresh_login": False, "message": "已登录"}
         # 必须由同一个 owner 最近成功请求过该手机号的验证码，防止别的账号直接拿手机号刷校验。
         sent_at = self._code_sessions.get((owner_key, phone), 0.0)
         if time.time() - sent_at > 600.0:
@@ -2548,15 +2687,19 @@ class XhhService:
             5,
             600.0,
         )
+        ctx = None if force else self._active_login_context(owner_key)
         if force:
-            ctx = self._reset_context(owner_key)
-        else:
-            ctx = self._ensure_context(owner_key)
-            if self._is_logged_in(ctx):
-                self._close_login_page(owner_key)
-                return {"logged_in": True, "fresh_login": False, "message": "已登录"}
-        page = self._login_page_for_phone(owner_key, ctx)
+            self._reset_profile(owner_key)
+        if ctx is None:
+            ctx = self._open_context(owner_key)
+        if self._contexts.get(owner_key) is None:
+            self._contexts[owner_key] = ctx
         try:
+            if not force and self._is_logged_in(ctx):
+                self._mark_logged_in(owner_key)
+                self._close_active_login(owner_key)
+                return {"logged_in": True, "fresh_login": False, "message": "已登录"}
+            page = self._login_page_for_phone(owner_key, ctx)
             phone_input = page.locator(".website-login__input[placeholder='请输入手机号码']")
             phone_input.first.click(timeout=4000)
             phone_input.first.fill(phone)
@@ -2583,8 +2726,9 @@ class XhhService:
                     except Exception:
                         break
                 if self._is_logged_in(ctx):
-                    self._close_login_page(owner_key)
+                    self._mark_logged_in(owner_key)
                     self._code_sessions.pop((owner_key, phone), None)
+                    self._close_active_login(owner_key)
                     return {"logged_in": True, "fresh_login": True, "message": "登录成功"}
                 raise XhhError("登录响应异常，请重试或改用扫码登录", "login_failed", 502)
             msg = self._api_error(data, "验证码登录失败")
@@ -2592,11 +2736,20 @@ class XhhService:
                 msg = "该账号需要谷歌验证，请改用扫码登录"
             raise XhhError(msg, "login_failed", 400)
         except XhhError:
+            if owner_key in self._contexts:
+                self._schedule_login_timeout(owner_key, 180.0)
             raise
         except Exception as exc:  # noqa: BLE001
+            if owner_key in self._contexts:
+                self._schedule_login_timeout(owner_key, 180.0)
             raise XhhError(f"验证码登录失败：{_short_err(exc)}", "login_failed", 502) from exc
 
     def _close_worker(self) -> None:
+        for key in list(self._contexts):
+            try:
+                self._close_active_login(key)
+            except Exception:
+                pass
         for key in list(self._login_pages):
             try:
                 self._close_login_page(key)
@@ -2607,6 +2760,20 @@ class XhhService:
                 self._close_feed_page(key)
             except Exception:
                 pass
+        for timer in list(self._login_timers.values()):
+            try:
+                timer.cancel()
+            except Exception:
+                pass
+        self._login_timers.clear()
+        self._qr_sessions.clear()
+        for ctx in list(self._live_context_objs.values()):
+            try:
+                ctx.close()
+            except Exception:
+                pass
+        self._live_context_objs.clear()
+        self._live_contexts.clear()
         for ctx in list(self._contexts.values()):
             try:
                 ctx.close()

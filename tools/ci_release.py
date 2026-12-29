@@ -9,6 +9,9 @@
 - 每次 push 到 main 默认递增 patch（可通过 workflow_dispatch 的 bump 输入指定 minor/major）。
 - 版本基准取以下两者的较大值：仓库里的 versionName、已有的最新 v* tag，
   防止重跑或漏改时生成重复/倒退的版本号。
+- 如果仓库里的 versionName 已经高于最新已发布 tag（人工预先指定了版本号），
+  则直接按该版本发布、不再递增，并保留 version.json 里已有的 updateLog；
+  发布并打上该 tag 后，后续 push 恢复正常的 patch 递增。
 - versionCode 取 build.gradle.kts 与 version.json 的较大值再加 1，保证 App 能收到更新提示。
 - 更新日志取上一个版本 tag 之后到当前 HEAD 的非合并提交（排除 release 提交）：
   优先读取提交正文里的 `- ` / `* ` 分点作为更新日志；没有分点正文时，再把提交标题按
@@ -216,24 +219,45 @@ def main():
     tagged = latest_version_tag()
     base = current
     base_tag = None
+    tag_ver = None
     if tagged:
         base_tag, tag_ver = tagged
         if tag_ver > base:
             base = tag_ver
 
-    version_tuple = bump(base, bump_kind)
-    version = fmt_version(version_tuple)
-    code = max(code_json, code_gradle) + 1
-    tag = f"v{version}"
-    date = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    # 人工预定版本：仓库版本号领先于最新已发布 tag，直接按仓库版本发布，不自动 +1。
+    preset_version = tag_ver is not None and current > tag_ver
+    today = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    if preset_version:
+        version = name_json
+        code = code_json
+        tag = f"v{version}"
+        date = str(version_obj.get("updateDate") or "").strip() or today
+        existing_log = str(version_obj.get("updateLog") or "").strip()
+        first_line = existing_log.splitlines()[0].strip() if existing_log else ""
+        if existing_log and first_line.startswith(f"v{version}"):
+            update_log = existing_log
+        else:
+            bullets = collect_changelog(base_tag)
+            bullets = [b for b in bullets if not re.match(r"^(Merge |chore\(release\)|Release \d)", b)]
+            if not bullets:
+                bullets = ["常规更新与稳定性优化"]
+            update_log = f"v{version} 更新\n" + "\n".join(f"- {b}" for b in bullets)
+        print(f"检测到人工指定版本 {version}（高于最新 tag {base_tag}）：直接发布，不再递增版本号")
+    else:
+        version_tuple = bump(base, bump_kind)
+        version = fmt_version(version_tuple)
+        code = max(code_json, code_gradle) + 1
+        tag = f"v{version}"
+        date = today
 
-    bullets = collect_changelog(base_tag)
-    # 明确列出应排除的 release/合并提交后，仍过滤一遍常见噪音
-    bullets = [b for b in bullets if not re.match(r"^(Merge |chore\(release\)|Release \d)", b)]
-    if not bullets:
-        bullets = ["常规更新与稳定性优化"]
+        bullets = collect_changelog(base_tag)
+        # 明确列出应排除的 release/合并提交后，仍过滤一遍常见噪音
+        bullets = [b for b in bullets if not re.match(r"^(Merge |chore\(release\)|Release \d)", b)]
+        if not bullets:
+            bullets = ["常规更新与稳定性优化"]
 
-    update_log = f"v{version} 更新\n" + "\n".join(f"- {b}" for b in bullets)
+        update_log = f"v{version} 更新\n" + "\n".join(f"- {b}" for b in bullets)
     apk_url = f"{REPO_URL}/releases/download/{tag}/ComfyWorkbench-{version}.apk"
 
     version_obj.pop("apkSha256", None)

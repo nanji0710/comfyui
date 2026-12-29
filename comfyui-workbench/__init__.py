@@ -1664,6 +1664,7 @@ def _list_runs(
     limit: int = 20,
     owner: str | None = None,
     running_prompts: set[str] | None = None,
+    pending_prompts: set[str] | None = None,
     before: float | None = None,
     before_id: str | None = None,
 ) -> list[dict]:
@@ -1697,17 +1698,37 @@ def _list_runs(
             if row["status"] in ("queued", "running")
             else 0
         )
+        progress = _run_progress(row["status"], items)
         if row["status"] == "running":
+            running_items = [item for item in items if item.get("status") == "running"]
+            pending_ids = [
+                str(item.get("prompt_id") or "") for item in running_items if item.get("prompt_id")
+            ]
             if running_prompts is None:
+                # 队列接口读不到时按运行中兜底，不能误报排队
                 executing = True
+                phase = "running"
+            elif any(pid in running_prompts for pid in pending_ids):
+                executing = True
+                phase = "running"
+            elif pending_prompts is not None and any(pid in pending_prompts for pid in pending_ids):
+                # 本任务 prompt 还在 ComfyUI queue_pending 里等显卡
+                executing = False
+                phase = "queued"
+            elif remaining == 0 or (progress is not None and progress >= 100):
+                # 本批已跑完 / 进度到 100，正在保存结果与落库
+                executing = False
+                phase = "finishing"
             else:
-                executing = any(
-                    item.get("status") == "running"
-                    and str(item.get("prompt_id") or "") in running_prompts
-                    for item in items
-                )
+                # prompt 刚离开队列、下一次轮询尚未拿到 history 的短暂间隙，仍按生成中展示
+                executing = False
+                phase = "running"
+        elif row["status"] == "queued":
+            executing = False
+            phase = "queued"
         else:
             executing = False
+            phase = row["status"]
         error = next((str(item.get("error")) for item in items if item.get("error")), None)
         created = row["created_at"]
         finished = row["finished_at"]
@@ -1730,7 +1751,8 @@ def _list_runs(
             "batch": len(items),
             "remaining": remaining,
             "executing": executing,
-            "progress": _run_progress(row["status"], items),
+            "progress": progress,
+            "phase": phase,
             "error": (error or "")[:200] or None,
             "owner": run_owner,
             "owner_name": owner_name,
@@ -2255,8 +2277,15 @@ def _parse_theme_response(raw: str) -> list[str]:
     return _normalize_theme_labels(values)
 
 
-async def _ollama_theme_classify(items: list[tuple[str, str]]) -> dict[str, list[str]]:
-    """本地 Ollama 逐条给提示词/搭配分组打主题标签（小模型逐条比多项 JSON 稳）。"""
+async def _ollama_theme_classify(
+    items: list[tuple[str, str]],
+    unload_after: bool = True,
+) -> dict[str, list[str]]:
+    """本地 Ollama 逐条给提示词/搭配分组打主题标签（小模型逐条比多项 JSON 稳）。
+
+    主题分类一次可能连续推理多条，批内用 keep_alive="5m" 避免反复加载模型；
+    批处理结束（含异常/取消）后释放显存，不让模型在无请求时继续常驻。
+    """
     payload_items: list[tuple[str, str]] = []
     seen_keys: set[str] = set()
     for key, text in items:
@@ -2272,45 +2301,55 @@ async def _ollama_theme_classify(items: list[tuple[str, str]]) -> dict[str, list
         raise RuntimeError("本地 Ollama 未启动")
     system_prompt = _theme_system_prompt()
     out: dict[str, list[str]] = {}
-    for key, text in payload_items:
-        labels: list[str] = []
-        last_error = ""
-        for attempt in range(2):
-            messages = [
-                {"role": "system", "content": system_prompt},
-                {
-                    "role": "user",
-                    "content": (
-                        "请重新输出：只能原样使用固定主题标签，格式 {\"themes\":[\"标签1\"]}。\n\n"
-                        if attempt
-                        else ""
-                    ) + "提示词：\n" + text,
-                },
-            ]
-            try:
-                async with _EXPAND_LOCK:
-                    raw = await asyncio.wait_for(
-                        _ollama_chat(messages, num_predict=80, temperature=0.1, json_format=True),
-                        timeout=45.0,
-                    )
-                labels = _parse_theme_response(raw)
-                if labels:
+    try:
+        for key, text in payload_items:
+            labels: list[str] = []
+            last_error = ""
+            for attempt in range(2):
+                messages = [
+                    {"role": "system", "content": system_prompt},
+                    {
+                        "role": "user",
+                        "content": (
+                            "请重新输出：只能原样使用固定主题标签，格式 {\"themes\":[\"标签1\"]}。\n\n"
+                            if attempt
+                            else ""
+                        ) + "提示词：\n" + text,
+                    },
+                ]
+                try:
+                    async with _EXPAND_LOCK:
+                        raw = await asyncio.wait_for(
+                            _ollama_chat(
+                                messages,
+                                num_predict=80,
+                                temperature=0.1,
+                                json_format=True,
+                                keep_alive="5m",
+                            ),
+                            timeout=45.0,
+                        )
+                    labels = _parse_theme_response(raw)
+                    if labels:
+                        break
+                    last_error = "主题分类结果为空"
+                except asyncio.TimeoutError:
+                    last_error = "主题分类超时"
                     break
-                last_error = "主题分类结果为空"
-            except asyncio.TimeoutError:
-                last_error = "主题分类超时"
-                break
-            except Exception as exc:  # noqa: BLE001
-                last_error = str(exc)
-                if "未启动" in last_error:
-                    raise
-        if labels:
-            out[key] = labels
-        else:
-            LOGGER.info("workbench: theme classify empty key=%s error=%s", key, last_error[:120])
-    if payload_items and not out:
-        raise RuntimeError("主题分类结果为空")
-    return out
+                except Exception as exc:  # noqa: BLE001
+                    last_error = str(exc)
+                    if "未启动" in last_error:
+                        raise
+            if labels:
+                out[key] = labels
+            else:
+                LOGGER.info("workbench: theme classify empty key=%s error=%s", key, last_error[:120])
+        if payload_items and not out:
+            raise RuntimeError("主题分类结果为空")
+        return out
+    finally:
+        if unload_after:
+            await _ollama_unload(wait_seconds=2.0)
 
 
 def _mark_prompts_generic(ids: list[str]) -> None:
@@ -2531,7 +2570,7 @@ async def _run_theme_backfill(force: bool = False) -> bool:
             last_error = ""
             for attempt in range(2):
                 try:
-                    mapping = await _ollama_theme_classify(payload)
+                    mapping = await _ollama_theme_classify(payload, unload_after=False)
                     break
                 except Exception as exc:  # noqa: BLE001
                     last_error = str(exc)
@@ -2600,6 +2639,8 @@ async def _run_theme_backfill(force: bool = False) -> bool:
         _theme_job_update(running=False, error=str(exc)[:200])
         LOGGER.warning("workbench: 提示词主题分类任务异常：%s", exc, exc_info=True)
         return False
+    finally:
+        await _ollama_unload(wait_seconds=2.0)
 
 
 def _pending_theme_count() -> int:
@@ -5681,6 +5722,7 @@ async def api_template(request: web.Request) -> web.Response:
         manifest = json.loads(row["manifest_json"])
     except (TypeError, ValueError):
         return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    _apply_option_catalog_notes(manifest)
     return web.json_response({
         "ok": True,
         "template": {
@@ -5900,6 +5942,7 @@ async def api_template_sync(request: web.Request) -> web.Response:
         manifest = _sanitize_manifest(json.loads(row["manifest_json"]))
     except (TypeError, ValueError):
         return _json_error("模板数据损坏，请重新发布这个工作流", 500)
+    _apply_option_catalog_notes(manifest)
     # 画布上的提示词/参考图不写进模板：手机上每次打开都是空白
     _blank_text_params(prompt, manifest.get("params") or [])
 
@@ -6031,9 +6074,32 @@ def _sanitize_manifest(manifest: Any) -> dict:
             item["type"] = "image"
             item["default"] = ""
             item["options"] = None
+            item.pop("option_notes", None)
         elif item.get("type") == "image":
             item["default"] = ""
             item["options"] = None
+            item.pop("option_notes", None)
+        options = item.get("options")
+        notes = item.get("option_notes")
+        if item.get("type") == "select" and isinstance(options, list) and isinstance(notes, dict):
+            valid = {
+                str(value) for value in options
+                if isinstance(value, (str, int, float, bool)) and not (isinstance(value, float) and not math.isfinite(value))
+            }
+            clean_notes: dict[str, str] = {}
+            for key, value in list(notes.items())[:500]:
+                if not isinstance(key, str) or not isinstance(value, str):
+                    continue
+                clean_key = key.strip()[:120]
+                clean_value = value.strip()[:160]
+                if clean_key in valid and clean_key not in clean_notes and clean_value:
+                    clean_notes[clean_key] = clean_value
+            if clean_notes:
+                item["option_notes"] = clean_notes
+            else:
+                item.pop("option_notes", None)
+        else:
+            item.pop("option_notes", None)
         for field in ("min", "max", "step"):
             value = item.get(field)
             if field == "step" and isinstance(value, str) and value.strip().lower() == "any":
@@ -6059,6 +6125,67 @@ def _sanitize_manifest(manifest: Any) -> dict:
     result["params"] = cleaned
     result.setdefault("version", 1)
     return result
+
+
+_LORA_NOTES_CACHE: dict[str, Any] = {"sig": None, "notes": {}}
+
+
+def _lora_notes_catalog() -> dict[str, str]:
+    """通用选项释义目录（workbench/lora_notes.json：文件名 -> 中文释义）。
+
+    不绑定具体工作流；任何模板的 select 选项只要命中目录里的文件名就会自动带中文释义。
+    """
+    path = os.path.join(_DATA_DIR, "lora_notes.json")
+    try:
+        st = os.stat(path)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {}
+    if _LORA_NOTES_CACHE.get("sig") == sig:
+        return _LORA_NOTES_CACHE.get("notes") or {}
+    notes: dict[str, str] = {}
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        if isinstance(raw, dict):
+            for key, value in raw.items():
+                if isinstance(key, str) and isinstance(value, str):
+                    clean_key = key.strip()
+                    clean_value = value.strip()[:160]
+                    if clean_key and clean_value:
+                        notes[clean_key] = clean_value
+    except (OSError, ValueError):
+        notes = {}
+    _LORA_NOTES_CACHE["sig"] = sig
+    _LORA_NOTES_CACHE["notes"] = notes
+    return notes
+
+
+def _apply_option_catalog_notes(manifest: dict) -> None:
+    """给任意模板的 select 参数补充目录中的中文释义；模板里已有显式释义优先保留。"""
+    if not isinstance(manifest, dict):
+        return
+    catalog = _lora_notes_catalog()
+    if not catalog:
+        return
+    for spec in manifest.get("params") or []:
+        if not isinstance(spec, dict) or spec.get("type") != "select":
+            continue
+        options = spec.get("options")
+        if not isinstance(options, list) or not options:
+            continue
+        existing = spec.get("option_notes")
+        existing_map = existing if isinstance(existing, dict) else {}
+        merged: dict[str, str] = {}
+        for option in options:
+            key = str(option)
+            note = existing_map.get(key)
+            if not (isinstance(note, str) and note.strip()):
+                note = catalog.get(key)
+            if isinstance(note, str) and note.strip():
+                merged[key] = note.strip()[:160]
+        if merged:
+            spec["option_notes"] = merged
 
 
 def _clean_manifest_params(prompt: dict, raw_params: Any) -> list[dict]:
@@ -6114,6 +6241,7 @@ def _clean_manifest_params(prompt: dict, raw_params: Any) -> list[dict]:
             "type": kind,
             "default": spec.get("default"),
             "options": options,
+            "option_notes": spec.get("option_notes"),
             "min": spec.get("min"),
             "max": spec.get("max"),
             "step": spec.get("step"),
@@ -6159,6 +6287,7 @@ async def api_publish(request: web.Request) -> web.Response:
 
     source = str(data.get("source") or "").strip()[:200] or None
     _normalize_param_labels(prompt, cleaned)
+    _apply_option_catalog_notes({"params": cleaned})
     # 发布时也不带画布里的提示词，手机打开就是空白
     _blank_text_params(prompt, cleaned)
     tid, created = _save_template(
@@ -7293,23 +7422,33 @@ async def api_status(request: web.Request) -> web.Response:
     return web.json_response(status)
 
 
-async def _queue_running_prompts() -> set[str] | None:
-    """当前 ComfyUI 真正在执行（queue_running）的 prompt_id；读不到返回 None 走兼容兜底。"""
+async def _queue_prompt_sets() -> tuple[set[str] | None, set[str] | None]:
+    """读取 ComfyUI 当前 queue_running / queue_pending 的 prompt_id；读不到返回 (None, None) 走兼容兜底。"""
     timeout = aiohttp.ClientTimeout(total=3, connect=2, sock_read=2)
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(f"{_base_url()}/queue") as resp:
                 if resp.status != 200:
-                    return None
+                    return None, None
                 data = await resp.json()
     except Exception:  # noqa: BLE001 - 队列读取失败不能拖垮任务列表
-        LOGGER.debug("workbench: read queue running failed", exc_info=True)
-        return None
-    out: set[str] = set()
-    for entry in data.get("queue_running") or []:
-        if isinstance(entry, (list, tuple)) and len(entry) > 1 and entry[1]:
-            out.add(str(entry[1]))
-    return out
+        LOGGER.debug("workbench: read queue state failed", exc_info=True)
+        return None, None
+
+    def ids(key: str) -> set[str]:
+        out: set[str] = set()
+        for entry in data.get(key) or []:
+            if isinstance(entry, (list, tuple)) and len(entry) > 1 and entry[1]:
+                out.add(str(entry[1]))
+        return out
+
+    return ids("queue_running"), ids("queue_pending")
+
+
+async def _queue_running_prompts() -> set[str] | None:
+    """兼容旧调用：只返回 queue_running 中的 prompt_id。"""
+    running, _ = await _queue_prompt_sets()
+    return running
 
 
 @routes.get("/workbench/api/runs")
@@ -7327,8 +7466,11 @@ async def api_runs(request: web.Request) -> web.Response:
         except ValueError:
             return _json_error("before 参数不合法")
     before_id = str(request.rel_url.query.get("before_id") or "").strip() or None
-    running_prompts = await _queue_running_prompts()
-    runs = _list_runs(limit, _view_owner(request), running_prompts, before=before, before_id=before_id)
+    running_prompts, pending_prompts = await _queue_prompt_sets()
+    runs = _list_runs(
+        limit, _view_owner(request), running_prompts,
+        pending_prompts=pending_prompts, before=before, before_id=before_id,
+    )
     next_before = runs[-1]["created_at"] if len(runs) >= limit and runs else None
     next_before_id = runs[-1]["id"] if len(runs) >= limit and runs else None
     return web.json_response({
@@ -8226,14 +8368,19 @@ async def _ollama_chat(
     num_predict: int,
     temperature: float,
     json_format: bool = False,
+    keep_alive: str | int = 0,
 ) -> str:
-    """单次 Ollama 对话请求，限制生成长度，避免长时间占用本机显存与算力。"""
+    """单次 Ollama 对话请求，限制生成长度，避免长时间占用本机显存与算力。
+
+    默认 keep_alive=0：单次请求（扩写 / 标题）结束后立即释放显存，不把模型留在卡上。
+    只有主题分类这类需要连续多次推理的批处理才显式传 keep_alive="5m" 并在批末卸载。
+    """
     global _OLLAMA_LOADED_UNTIL
     payload = {
         "model": _ollama_model(),
         "messages": messages,
         "stream": False,
-        "keep_alive": "5m",
+        "keep_alive": keep_alive,
         "options": {
             "num_ctx": 4096,
             "num_predict": num_predict,
@@ -8244,6 +8391,8 @@ async def _ollama_chat(
     }
     if json_format:
         payload["format"] = "json"
+    # 请求进行期间先标记为已占用：若客户端超时/取消，后续收尾仍能发送 keep_alive=0 清理。
+    _OLLAMA_LOADED_UNTIL = time.time() + 300
     timeout = aiohttp.ClientTimeout(total=210, connect=5)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.post(f"{_ollama_base()}/api/chat", json=payload) as resp:
@@ -8256,9 +8405,10 @@ async def _ollama_chat(
                 raise RuntimeError("Ollama 返回格式异常") from exc
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else data.get("response")
-    # 所有经过 _ollama_chat 的调用（扩写 / 标题 / 主题分类）都会让模型驻留 5 分钟，
-    # 统一记录加载状态，提交生成前 _ollama_unload 才能可靠释放显存。
-    _OLLAMA_LOADED_UNTIL = time.time() + 300
+    # keep_alive=0 的请求返回时 Ollama 已卸载模型；非 0 才记录驻留窗口供后续兜底卸载。
+    keep_text = str(keep_alive).strip().lower()
+    retains_model = keep_alive not in (0, 0.0) and keep_text not in ("", "0", "0s", "0m", "0h")
+    _OLLAMA_LOADED_UNTIL = time.time() + 300 if retains_model else 0.0
     return str(content or "").strip()
 
 
@@ -8329,7 +8479,13 @@ async def _ollama_expand(tags: str) -> dict:
         *_EXPAND_FEW_SHOT,
         {"role": "user", "content": f"图片反推标签：\n{tags}\n\n请按九个分类扩写并只输出 JSON。"},
     ]
-    raw = await _ollama_chat(messages, num_predict=900, temperature=0.65, json_format=True)
+    raw = await _ollama_chat(
+        messages,
+        num_predict=900,
+        temperature=0.65,
+        json_format=True,
+        keep_alive=0,
+    )
     data = _extract_expand_json(raw)
     if str(data.get("error") or "").strip() == "无法扩写":
         raise ValueError("无法扩写")
@@ -8425,8 +8581,10 @@ async def api_expand(request: web.Request) -> web.Response:
             "本地扩写服务 Ollama 未启动：请运行 D 盘 ollama 目录的 start-ollama.bat（ComfyUI 同级的 ollama 目录）",
             502,
         )
+    locked = False
     try:
         async with _TimedExpandLock():
+            locked = True
             result = await _ollama_expand(tags)
     except LocalModelBusy:
         return _json_error("本地模型繁忙，请稍后重试", 503)
@@ -8443,6 +8601,9 @@ async def api_expand(request: web.Request) -> web.Response:
             return _json_error(f"本地扩写模型未安装：{_ollama_model()}", 502)
         LOGGER.warning("workbench: ollama expand failed: %s", detail)
         return _json_error("本地扩写失败，请确认 Ollama 已启动并已导入模型", 502)
+    finally:
+        if locked:
+            await _ollama_unload(wait_seconds=2.0)
     prompt = str(result.get("prompt") or "").strip()[:4000]
     categories = result.get("categories") or []
     if not prompt or not categories:
@@ -8493,7 +8654,7 @@ async def _ollama_title(text: str, kind: str = "positive") -> str:
         {"role": "user", "content": f"类型：{kind_label}\n内容：\n{text[:1800]}\n\n请生成标题。"},
     ]
     raw = await asyncio.wait_for(
-        _ollama_chat(messages, num_predict=48, temperature=0.35),
+        _ollama_chat(messages, num_predict=48, temperature=0.35, keep_alive=0),
         timeout=60.0,
     )
     title = _sanitize_generated_title(raw)
@@ -8521,8 +8682,10 @@ async def api_title(request: web.Request) -> web.Response:
         return _json_error("本地模型调用过于频繁，请稍后再试", 429)
     if not await _ensure_ollama():
         return _json_error("本地 Ollama 未启动，无法生成标题", 502)
+    locked = False
     try:
         async with _TimedExpandLock():
+            locked = True
             title = await _ollama_title(text, str(data.get("kind") or "positive"))
     except LocalModelBusy:
         return _json_error("本地模型繁忙，请稍后重试", 503)
@@ -8537,6 +8700,9 @@ async def api_title(request: web.Request) -> web.Response:
             return _json_error(f"本地模型未安装：{_ollama_model()}", 502)
         LOGGER.warning("workbench: ollama title failed: %s", detail)
         return _json_error("本地标题生成失败", 502)
+    finally:
+        if locked:
+            await _ollama_unload(wait_seconds=2.0)
     return web.json_response({
         "ok": True,
         "title": title,

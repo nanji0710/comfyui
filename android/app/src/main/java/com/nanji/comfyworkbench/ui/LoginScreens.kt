@@ -1,5 +1,8 @@
 package com.nanji.comfyworkbench.ui
-
+import com.nanji.comfyworkbench.R
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.foundation.Image
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -120,6 +123,12 @@ internal fun LoginScreen(
     var vpnOn by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
     var showPassword by remember { mutableStateOf(false) }
+    var urlError by remember { mutableStateOf<String?>(null) }
+    var usernameError by remember { mutableStateOf<String?>(null) }
+    var passwordError by remember { mutableStateOf<String?>(null) }
+    var lanError by remember { mutableStateOf<String?>(null) }
+    var fallbackError by remember { mutableStateOf<String?>(null) }
+    var confirmResetTrust by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val tailscaleInstalled = remember { Tailscale.isInstalled(context) }
@@ -140,23 +149,16 @@ internal fun LoginScreen(
 
     fun submit() {
         if (busy) return
-        if (username.isBlank() || password.isBlank()) {
-            status = "先填用户名和密码"
-            return
-        }
         val normalizedBase = normalizeUrl(url)
-        if (normalizedBase.isBlank()) {
-            status = "主地址必须是有效的 https:// 地址（不支持 http://）"
-            return
-        }
         val normalizedFallback = normalizeUrl(fallback)
-        if (fallback.isNotBlank() && normalizedFallback.isBlank()) {
-            status = "备用地址只支持 https://"
-            return
-        }
         val normalizedLan = normalizeUrl(lanUrl)
-        if (lanUrl.isNotBlank() && normalizedLan.isBlank()) {
-            status = "局域网地址只支持 https://"
+        urlError = if (normalizedBase.isBlank()) "主地址必须是有效的 https:// 地址" else null
+        usernameError = if (username.isBlank()) "请输入用户名" else null
+        passwordError = if (password.isBlank()) "请输入密码" else null
+        fallbackError = if (fallback.isNotBlank() && normalizedFallback.isBlank()) "备用地址只支持 https://" else null
+        lanError = if (lanUrl.isNotBlank() && normalizedLan.isBlank()) "局域网地址只支持 https://" else null
+        if (urlError != null || usernameError != null || passwordError != null || fallbackError != null || lanError != null) {
+            status = null
             return
         }
         busy = true
@@ -261,7 +263,7 @@ internal fun LoginScreen(
                 status = null
                 onDone(loginRole)
             } catch (e: Exception) {
-                status = e.message ?: "登录失败"
+                status = loginErrorText(e)
             } finally {
                 busy = false
             }
@@ -317,18 +319,63 @@ internal fun LoginScreen(
                 .imePadding()
                 .padding(horizontal = 22.dp),
         ) {
-            Spacer(Modifier.height(42.dp))
+            Spacer(Modifier.height(30.dp))
             Box(
                 Modifier
-                    .size(64.dp)
-                    .shadow(14.dp, RoundedCornerShape(20.dp), clip = false, ambientColor = Color(0x400A7CFF), spotColor = Color(0x550A7CFF))
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF65BEFF), WbColors.Blue, Color(0xFF5559EA)))),
-                contentAlignment = Alignment.Center,
+                    .fillMaxWidth()
+                    .height(210.dp)
+                    .clip(RoundedCornerShape(26.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.10f), RoundedCornerShape(26.dp)),
             ) {
-                WbIconView(WbIcon.Sparkles, Modifier.size(34.dp), tint = Color.White)
+                Image(
+                    painter = painterResource(R.drawable.v3_login_hero),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Transparent,
+                                0.5f to Color(0x4008090C),
+                                1f to Color(0xD908090C),
+                            )
+                        ),
+                )
+                Row(
+                    Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "像素光束",
+                            style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                        Text(
+                            "PIXEL BEAM · WORKBENCH",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 1.2.sp),
+                            color = Color.White.copy(alpha = 0.72f),
+                        )
+                    }
+                    Box(
+                        Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(Color.White.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WbIconView(WbIcon.Sparkles, Modifier.size(19.dp), tint = Color.White)
+                    }
+                }
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(18.dp))
             Text(
                 "连接你的\n创作工作站",
                 style = MaterialTheme.typography.headlineLarge.copy(
@@ -339,45 +386,57 @@ internal fun LoginScreen(
                 fontWeight = FontWeight.Bold,
                 color = WbColors.Ink,
             )
-            Spacer(Modifier.height(22.dp))
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "DARKROOM · PIXEL BEAM WORKBENCH",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 1.2.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = WbColors.Blue,
+                modifier = Modifier.padding(bottom = 16.dp),
+            )
 
             // 登录卡片：账号 / 密码 / 高级地址
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .liquidGlass(RoundedCornerShape(23.dp), WbTone.Surface, elevation = 10.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(WbColors.Surface)
+                    .border(1.dp, WbColors.Line, RoundedCornerShape(24.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 LoginField(
                     label = "服务器地址",
                     icon = WbIcon.Globe,
                     value = url,
-                    onValueChange = { url = it },
+                    onValueChange = { url = it; urlError = null; status = null },
                     placeholder = Settings.DEFAULT_BASE.ifBlank { "https://服务器地址:8189" },
                     keyboardType = KeyboardType.Uri,
+                    error = urlError,
                 )
                 LoginDivider()
                 LoginField(
                     label = "用户名",
                     icon = WbIcon.User,
                     value = username,
-                    onValueChange = { username = it },
+                    onValueChange = { username = it; usernameError = null; status = null },
                     placeholder = "用户名",
                     keyboardType = KeyboardType.Text,
+                    error = usernameError,
                 )
                 LoginDivider()
                 LoginField(
                     label = "密码",
                     icon = WbIcon.Lock,
                     value = password,
-                    onValueChange = { password = it },
+                    onValueChange = { password = it; passwordError = null; status = null },
                     placeholder = "密码",
                     keyboardType = KeyboardType.Password,
+                    error = passwordError,
                     visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
                     trailing = {
                         Box(
                             Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .clickable(interactionSource = null, indication = null, role = Role.Button) {
                                     showPassword = !showPassword
@@ -422,18 +481,20 @@ internal fun LoginScreen(
                         label = "局域网地址（可留空）",
                         icon = WbIcon.Wifi,
                         value = lanUrl,
-                        onValueChange = { lanUrl = it },
+                        onValueChange = { lanUrl = it; lanError = null },
                         placeholder = "自动探测，如 https://192.168.x.x:8189",
                         keyboardType = KeyboardType.Uri,
+                        error = lanError,
                     )
                     LoginDivider()
                     LoginField(
                         label = "备用公网地址",
                         icon = WbIcon.Link,
                         value = fallback,
-                        onValueChange = { fallback = it },
+                        onValueChange = { fallback = it; fallbackError = null },
                         placeholder = Settings.DEFAULT_FALLBACK.ifBlank { "https://xxx.ts.net" },
                         keyboardType = KeyboardType.Uri,
+                        error = fallbackError,
                     )
                     LoginDivider()
                     Row(
@@ -442,7 +503,7 @@ internal fun LoginScreen(
                     ) {
                         Text(
                             "服务器更换证书私钥/身份后，需要重置证书信任再登录",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkFaint,
                             modifier = Modifier.weight(1f),
                         )
@@ -451,11 +512,7 @@ internal fun LoginScreen(
                             label = "重置证书信任",
                             color = WbColors.InkSoft,
                             background = WbColors.Surface3,
-                            onClick = {
-                                settings.resetCertPins()
-                                Endpoints.resetVerification()
-                                status = "证书信任已重置，请重新登录"
-                            },
+                            onClick = { confirmResetTrust = true },
                         )
                     }
                 }
@@ -493,14 +550,14 @@ internal fun LoginScreen(
                     WbIconView(
                         WbIcon.Wifi,
                         Modifier.size(18.dp),
-                        tint = if (vpnOn) WbColors.OkInk else WbColors.InkSoft,
+                        tint = if (vpnOn) WbColors.BlueDeep else WbColors.InkSoft,
                     )
                     Spacer(Modifier.width(9.dp))
                     Text(
                         if (vpnOn) "Tailscale 已连接" else "Tailscale 未连接",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = if (vpnOn) WbColors.OkInk else WbColors.InkSoft,
+                        color = if (vpnOn) WbColors.BlueDeep else WbColors.InkSoft,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
@@ -508,7 +565,7 @@ internal fun LoginScreen(
                         Modifier
                             .heightIn(min = 40.dp)
                             .clip(RoundedCornerShape(11.dp))
-                            .background(if (vpnOn) WbColors.Surface3 else WbColors.GreenSoft)
+                            .background(if (vpnOn) WbColors.Surface3 else WbColors.BlueSoft)
                             .clickable(enabled = !vpnOn, interactionSource = null, indication = null, role = Role.Button) {
                                 if (!vpnOn) Tailscale.open(context)
                             }
@@ -517,26 +574,75 @@ internal fun LoginScreen(
                     ) {
                         Text(
                             if (vpnOn) "已连接" else "打开",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = if (vpnOn) WbColors.InkSoft else WbColors.OkInk,
+                            color = if (vpnOn) WbColors.InkSoft else WbColors.BlueDeep,
                         )
                     }
                 }
             }
 
-            status?.let {
+            status?.let { message ->
                 Spacer(Modifier.height(12.dp))
-                Text(
-                    it,
-                    color = WbColors.Warn,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                )
+                val certIssue = message.contains("证书") || message.contains("身份")
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(WbColors.RedSoft)
+                        .border(1.dp, WbColors.Danger.copy(alpha = 0.3f), RoundedCornerShape(16.dp))
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(9.dp),
+                ) {
+                    WbIconView(WbIcon.Info, Modifier.size(17.dp), tint = WbColors.DangerInk)
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            if (certIssue) "服务器证书身份不匹配" else "无法连接服务器",
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = WbColors.Ink,
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            message,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                            color = WbColors.InkSoft,
+                        )
+                    }
+                    Text(
+                        "重试",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = WbColors.DangerInk,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                if (!busy) submit()
+                            }
+                            .padding(horizontal = 9.dp, vertical = 6.dp),
+                    )
+                }
             }
 
             Spacer(Modifier.height(18.dp))
         }
+    }
+
+    if (confirmResetTrust) {
+        WbDialog(
+            title = "重置证书信任？",
+            message = "会清除已固定的服务器证书身份；下次登录将重新确认服务器身份。",
+            confirmLabel = "重置证书信任",
+            danger = true,
+            onConfirm = {
+                confirmResetTrust = false
+                settings.resetCertPins()
+                Endpoints.resetVerification()
+                status = "证书信任已重置，请重新登录"
+            },
+            onDismiss = { confirmResetTrust = false },
+        )
     }
 }
 
@@ -625,7 +731,9 @@ internal fun ChangePasswordScreen(
             Column(
                 Modifier
                     .fillMaxWidth()
-                    .liquidGlass(RoundedCornerShape(23.dp), WbTone.Surface, elevation = 10.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(WbColors.Surface)
+                    .border(1.dp, WbColors.Line, RoundedCornerShape(24.dp))
                     .padding(horizontal = 14.dp, vertical = 8.dp),
             ) {
                 LoginField(
@@ -639,7 +747,7 @@ internal fun ChangePasswordScreen(
                     trailing = {
                         Box(
                             Modifier
-                                .size(40.dp)
+                                .size(44.dp)
                                 .clip(CircleShape)
                                 .clickable(interactionSource = null, indication = null, role = Role.Button) {
                                     showPassword = !showPassword
@@ -710,6 +818,7 @@ private fun LoginField(
     placeholder: String,
     keyboardType: KeyboardType,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    error: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
@@ -726,9 +835,13 @@ private fun LoginField(
     Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
-            color = if (focused) WbColors.BlueDeep else WbColors.InkSoft,
+            color = when {
+                error != null -> WbColors.Danger
+                focused -> WbColors.BlueDeep
+                else -> WbColors.InkSoft
+            },
         )
         Spacer(Modifier.height(4.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -785,5 +898,40 @@ private fun LoginField(
                 trailing()
             }
         }
+        if (error != null) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                error,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = WbColors.Danger,
+                modifier = Modifier.padding(start = 26.dp),
+            )
+        }
+    }
+}
+
+/** 把登录失败分成账号、证书、网络三类，给出可执行的下一步。 */
+private fun loginErrorText(error: Exception): String {
+    if (error is ApiException) {
+        return when (error.code) {
+            401 -> "用户名或密码错误"
+            403 -> error.message?.takeIf { it.isNotBlank() } ?: "账号被禁用或没有权限"
+            400 -> error.message?.takeIf { it.isNotBlank() } ?: "登录信息不完整"
+            else -> error.message?.takeIf { it.isNotBlank() } ?: "登录失败"
+        }
+    }
+    val raw = error.message.orEmpty()
+    val lower = raw.lowercase()
+    return when {
+        lower.contains("certificate") || lower.contains("cert") || lower.contains("ssl") ||
+            lower.contains("tls") || lower.contains("pin") || raw.contains("证书") ||
+            raw.contains("身份校验") || lower.contains("server_id") ->
+            "服务器证书校验失败：请确认服务器地址，或展开高级地址重置证书信任后重试"
+        error is java.net.UnknownHostException || error is java.net.ConnectException ||
+            error is java.net.SocketTimeoutException || lower.contains("timeout") ||
+            lower.contains("failed to connect") || lower.contains("unable to resolve host") ||
+            lower.contains("network") || lower.contains("connect") ->
+            "无法连接服务器：请检查网络、地址和端口是否可访问"
+        else -> raw.takeIf { it.isNotBlank() } ?: "登录失败"
     }
 }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -55,6 +58,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.nanji.comfyworkbench.data.ApiException
+import com.nanji.comfyworkbench.data.ParamSpec
+import com.nanji.comfyworkbench.data.TemplateInfo
 import com.nanji.comfyworkbench.data.WorkbenchApi
 import com.nanji.comfyworkbench.data.WorkbenchStore
 import com.nanji.comfyworkbench.data.XhhExtractResult
@@ -109,6 +114,8 @@ fun XhhImportSheet(
     var saveNegativeChecked by remember { mutableStateOf(true) }
     var savePositiveName by remember { mutableStateOf("") }
     var saveNegativeName by remember { mutableStateOf("") }
+    var savePositiveDefault by remember { mutableStateOf("") }
+    var saveNegativeDefault by remember { mutableStateOf("") }
     var share by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
@@ -132,31 +139,13 @@ fun XhhImportSheet(
         saveNegativeChecked = negativeChecked && negativeText.isNotBlank()
         savePositiveName = defaultLabel("positive", title)
         saveNegativeName = defaultLabel("negative", title)
+        savePositiveDefault = savePositiveName
+        saveNegativeDefault = saveNegativeName
         share = false
         saveError = null
         savedKinds = emptySet()
         step = XhhStep.Save
-        // 后台让 Ollama 根据内容生成标题；生成失败或用户抢先保存时沿用原命名策略兜底。
-        val fallbackPositive = savePositiveName
-        val fallbackNegative = saveNegativeName
-        val positiveSnapshot = positiveText.trim()
-        val negativeSnapshot = negativeText.trim()
-        scope.launch {
-            if (positiveSnapshot.isNotBlank()) {
-                val generated = runCatching { api.generatePromptTitle(positiveSnapshot, "positive") }
-                    .getOrNull()?.trim().orEmpty()
-                if (generated.isNotBlank() && savePositiveName == fallbackPositive) {
-                    savePositiveName = "${generated.take(28)} · 正向"
-                }
-            }
-            if (negativeSnapshot.isNotBlank()) {
-                val generated = runCatching { api.generatePromptTitle(negativeSnapshot, "negative") }
-                    .getOrNull()?.trim().orEmpty()
-                if (generated.isNotBlank() && saveNegativeName == fallbackNegative) {
-                    saveNegativeName = "${generated.take(28)} · 反向"
-                }
-            }
-        }
+        // 标题生成延迟到真正点「保存」时再做，只浏览识别结果不会唤醒本地 Ollama 占用显存。
     }
 
     fun startExtract() {
@@ -245,6 +234,8 @@ fun XhhImportSheet(
             saveError = "请至少勾选一条提示词"
             return
         }
+        val positiveDefaultSnapshot = savePositiveDefault
+        val negativeDefaultSnapshot = saveNegativeDefault
         saving = true
         saveError = null
         scope.launch {
@@ -252,8 +243,25 @@ fun XhhImportSheet(
             var savedFragments = 0
             var skippedFragments = 0
             var nextSaved = savedKinds
-            for ((kind, text, label) in jobs) {
+            for ((kind, text, snapshotName) in jobs) {
                 try {
+                    val defaultName = if (kind == "positive") positiveDefaultSnapshot else negativeDefaultSnapshot
+                    val label = if (snapshotName == defaultName) {
+                        val generated = try {
+                            api.generatePromptTitle(text, kind).trim()
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            ""
+                        }
+                        if (generated.isNotBlank()) {
+                            "${generated.take(28)} · ${if (kind == "positive") "正向" else "反向"}"
+                        } else {
+                            snapshotName
+                        }
+                    } else {
+                        snapshotName
+                    }
                     val result = api.createPrompt(
                         text = text,
                         label = label.take(60),
@@ -339,7 +347,7 @@ fun XhhImportSheet(
                                 .size(7.dp)
                                 .background(
                                     when (status) {
-                                        true -> WbColors.Green
+                                        true -> WbColors.Blue
                                         false -> WbColors.Warn
                                         null -> WbColors.InkFaint
                                     },
@@ -353,7 +361,7 @@ fun XhhImportSheet(
                                 false -> "未登录小黑盒"
                                 null -> "正在检查登录状态…"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                             modifier = Modifier.weight(1f),
                         )
@@ -426,7 +434,7 @@ fun XhhImportSheet(
                     Spacer(Modifier.height(6.dp))
                     Text(
                         loadingUrl.replace(Regex("^https?://"), "").take(64),
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = WbColors.InkFaint,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
@@ -472,14 +480,14 @@ fun XhhImportSheet(
                             Box(
                                 Modifier
                                     .size(38.dp)
-                                    .background(WbColors.PurpleSoft, RoundedCornerShape(12.dp)),
+                                    .background(WbColors.BlueSoft, RoundedCornerShape(12.dp)),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
                                     (post?.author?.trim()?.take(1).orEmpty().ifBlank { "黑" }),
                                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                                     fontWeight = FontWeight.Bold,
-                                    color = WbColors.Purple,
+                                    color = WbColors.Blue,
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
@@ -499,7 +507,7 @@ fun XhhImportSheet(
                                         if (!post?.author.isNullOrBlank()) append(" · ").append(post?.author)
                                         if (dateText.isNotBlank()) append(" · ").append(dateText)
                                     },
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     color = WbColors.InkFaint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -513,8 +521,8 @@ fun XhhImportSheet(
                             XhhResultCard(
                                 title = "正向提示词",
                                 pill = "正向",
-                                pillColor = WbColors.Purple,
-                                pillBackground = WbColors.PurpleSoft,
+                                pillColor = WbColors.Blue,
+                                pillBackground = WbColors.BlueSoft,
                                 checked = positiveChecked,
                                 onCheckedChange = { positiveChecked = it },
                                 value = positiveText,
@@ -633,7 +641,7 @@ fun XhhImportSheet(
                         Spacer(Modifier.height(8.dp))
                         Text(
                             "来源：小黑盒 · ${post?.title?.trim().orEmpty().ifBlank { "帖子" }}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, lineHeight = 16.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                             color = WbColors.InkSoft,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -642,8 +650,8 @@ fun XhhImportSheet(
                         if (hasPositive) {
                             XhhSaveRow(
                                 pill = "正向",
-                                pillColor = WbColors.Purple,
-                                pillBackground = WbColors.PurpleSoft,
+                                pillColor = WbColors.Blue,
+                                pillBackground = WbColors.BlueSoft,
                                 checked = savePositiveChecked && "positive" !in savedKinds,
                                 enabled = "positive" !in savedKinds,
                                 onCheckedChange = { savePositiveChecked = it; saveError = null },
@@ -688,7 +696,7 @@ fun XhhImportSheet(
                                     Spacer(Modifier.height(2.dp))
                                     Text(
                                         "所有账号可见，不可修改",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                         color = WbColors.InkFaint,
                                     )
                                 }
@@ -772,12 +780,15 @@ fun XhhPostExtractSheet(
     api: WorkbenchApi,
     post: XhhPost,
     isAdmin: Boolean,
+    templates: List<TemplateInfo> = emptyList(),
+    onOpenTemplate: ((String, String) -> Unit)? = null,
     onDismiss: () -> Unit,
     onSaved: () -> Unit = {},
     onNeedLogin: () -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
+    val clipboard = LocalClipboardManager.current
     var loading by remember(post.id) { mutableStateOf(true) }
     var error by remember(post.id) { mutableStateOf<String?>(null) }
     var result by remember(post.id) { mutableStateOf<XhhExtractResult?>(null) }
@@ -787,16 +798,14 @@ fun XhhPostExtractSheet(
     var negativeChecked by remember(post.id) { mutableStateOf(true) }
     var saving by remember(post.id) { mutableStateOf(false) }
     var saveError by remember(post.id) { mutableStateOf<String?>(null) }
-    var positiveTitle by remember(post.id) { mutableStateOf("") }
-    var negativeTitle by remember(post.id) { mutableStateOf("") }
+    var pickModel by remember(post.id) { mutableStateOf(false) }
+    var openingModel by remember(post.id) { mutableStateOf(false) }
 
     fun extract() {
         if (loading && result != null) return
         loading = true
         error = null
         saveError = null
-        positiveTitle = ""
-        negativeTitle = ""
         scope.launch {
             try {
                 val r = api.xhhExtract(post.url)
@@ -805,18 +814,7 @@ fun XhhPostExtractSheet(
                 negativeText = r.negative
                 positiveChecked = r.positive.isNotBlank()
                 negativeChecked = r.negative.isNotBlank()
-                val positiveSnapshot = r.positive.trim()
-                val negativeSnapshot = r.negative.trim()
-                scope.launch {
-                    if (positiveSnapshot.isNotBlank()) {
-                        positiveTitle = runCatching { api.generatePromptTitle(positiveSnapshot, "positive") }
-                            .getOrNull()?.trim().orEmpty()
-                    }
-                    if (negativeSnapshot.isNotBlank()) {
-                        negativeTitle = runCatching { api.generatePromptTitle(negativeSnapshot, "negative") }
-                            .getOrNull()?.trim().orEmpty()
-                    }
-                }
+                // 不在识别后预生成标题：仅浏览结果不应唤醒本地 Ollama 占用显存。
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -842,28 +840,32 @@ fun XhhPostExtractSheet(
 
     fun saveSelected() {
         if (saving || !canSave) return
-        val jobs = mutableListOf<Triple<String, String, String>>()
-        val title = post.title.trim().ifBlank { "小黑盒帖子" }.take(28)
-        if (positiveChecked && positiveText.isNotBlank()) {
-            val base = positiveTitle.trim().takeIf { it.isNotBlank() } ?: title
-            jobs.add(Triple("positive", positiveText.trim(), "${base.take(28)} · 正向"))
-        }
-        if (negativeChecked && negativeText.isNotBlank()) {
-            val base = negativeTitle.trim().takeIf { it.isNotBlank() } ?: title
-            jobs.add(Triple("negative", negativeText.trim(), "${base.take(28)} · 反向"))
-        }
+        val jobs = mutableListOf<Pair<String, String>>()
+        if (positiveChecked && positiveText.isNotBlank()) jobs.add("positive" to positiveText.trim())
+        if (negativeChecked && negativeText.isNotBlank()) jobs.add("negative" to negativeText.trim())
         if (jobs.isEmpty()) return
+        val fallbackTitle = post.title.trim().ifBlank { "小黑盒帖子" }.take(28)
         saving = true
         saveError = null
         scope.launch {
             val failures = mutableListOf<String>()
             var savedFragments = 0
             var skippedFragments = 0
-            for ((kind, text, label) in jobs) {
+            for ((kind, text) in jobs) {
+                val kindLabel = if (kind == "positive") "正向" else "反向"
                 try {
+                    // 真正保存时才让本地模型生成标题；失败或取消则回退到帖子标题。
+                    val generated = try {
+                        api.generatePromptTitle(text, kind).trim()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        ""
+                    }
+                    val base = generated.takeIf { it.isNotBlank() } ?: fallbackTitle
                     val result = api.createPrompt(
                         text = text,
-                        label = label.take(60),
+                        label = "${base.take(28)} · $kindLabel".take(60),
                         kind = kind,
                         template = "小黑盒",
                         shared = null,
@@ -873,7 +875,7 @@ fun XhhPostExtractSheet(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
-                    failures.add("${if (kind == "positive") "正向" else "反向"}保存失败：${e.message ?: "网络错误"}")
+                    failures.add("$kindLabel 保存失败：${e.message ?: "网络错误"}")
                 }
             }
             saving = false
@@ -894,6 +896,55 @@ fun XhhPostExtractSheet(
         }
     }
 
+    fun toast(text: String) {
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+    }
+
+    fun openInTemplate(info: TemplateInfo) {
+        if (openingModel) return
+        pickModel = false
+        if (onOpenTemplate == null) return
+        openingModel = true
+        scope.launch {
+            try {
+                val detail = api.template(info.id)
+                val positiveSpec = detail.params.firstOrNull { it.type == "text" && !isXhhNegativeSpec(it) }
+                val negativeSpec = detail.params.firstOrNull { it.type == "text" && isXhhNegativeSpec(it) }
+                if (positiveSpec == null && negativeSpec == null) {
+                    toast("这个工作流没有提示词输入框")
+                    return@launch
+                }
+                val draftValues = mutableMapOf<String, Any?>()
+                if (positiveSpec != null && positiveChecked && positiveText.isNotBlank()) {
+                    draftValues[positiveSpec.key] = positiveText.trim()
+                }
+                if (negativeSpec != null && negativeChecked && negativeText.isNotBlank()) {
+                    draftValues[negativeSpec.key] = negativeText.trim()
+                }
+                if (draftValues.isEmpty()) {
+                    toast("没有可填入的提示词")
+                    return@launch
+                }
+                WorkbenchStore.saveDraft(
+                    templateId = info.id,
+                    values = draftValues,
+                    randomSeeds = emptyMap(),
+                    batch = 1,
+                    pro = false,
+                )
+                onDismiss()
+                onOpenTemplate.invoke(info.id, info.name)
+                toast("已带入提示词")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                toast("打开工作流失败：${e.message ?: "网络错误"}")
+            } finally {
+                openingModel = false
+            }
+        }
+    }
+
     WbBottomSheet(onDismiss = onDismiss) {
         Column(Modifier.fillMaxWidth().imePadding()) {
             Column(
@@ -909,14 +960,14 @@ fun XhhPostExtractSheet(
                     Box(
                         Modifier
                             .size(38.dp)
-                            .background(WbColors.PurpleSoft, RoundedCornerShape(12.dp)),
+                            .background(WbColors.BlueSoft, RoundedCornerShape(12.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             post.author.trim().take(1).ifBlank { "黑" },
                             style = MaterialTheme.typography.labelLarge.copy(fontSize = 14.sp),
                             fontWeight = FontWeight.Bold,
-                            color = WbColors.Purple,
+                            color = WbColors.Blue,
                         )
                     }
                     Spacer(Modifier.width(10.dp))
@@ -935,11 +986,22 @@ fun XhhPostExtractSheet(
                                 append("小黑盒")
                                 if (post.author.isNotBlank()) append(" · ").append(post.author)
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkFaint,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                    }
+                }
+                if (post.topics.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        post.topics.take(6).forEach { topic ->
+                            IosPill(topic, WbColors.BlueDeep, WbColors.BlueSoft)
+                        }
                     }
                 }
                 Spacer(Modifier.height(12.dp))
@@ -979,8 +1041,8 @@ fun XhhPostExtractSheet(
                             XhhResultCard(
                                 title = "正向提示词",
                                 pill = "正向",
-                                pillColor = WbColors.Purple,
-                                pillBackground = WbColors.PurpleSoft,
+                                pillColor = WbColors.Blue,
+                                pillBackground = WbColors.BlueSoft,
                                 checked = positiveChecked,
                                 onCheckedChange = { positiveChecked = it },
                                 value = positiveText,
@@ -1015,6 +1077,42 @@ fun XhhPostExtractSheet(
                             )
                             Spacer(Modifier.height(10.dp))
                         }
+                        if (hasPositive || hasNegative) {
+                            Spacer(Modifier.height(8.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (hasPositive) {
+                                    MiniButton(
+                                        label = "复制正向",
+                                        color = WbColors.BlueDeep,
+                                        background = WbColors.BlueSoft,
+                                        onClick = {
+                                            if (positiveText.isBlank()) {
+                                                toast("这篇帖子没有正向提示词")
+                                            } else {
+                                                clipboard.setText(AnnotatedString(positiveText.trim()))
+                                                toast("已复制正向提示词")
+                                            }
+                                        },
+                                    )
+                                }
+                                if (hasNegative) {
+                                    MiniButton(
+                                        label = "复制反向",
+                                        color = WbColors.InkSoft,
+                                        background = WbColors.Fill,
+                                        onClick = {
+                                            if (negativeText.isBlank()) {
+                                                toast("这篇帖子没有反向提示词")
+                                            } else {
+                                                clipboard.setText(AnnotatedString(negativeText.trim()))
+                                                toast("已复制反向提示词")
+                                            }
+                                        },
+                                    )
+                                }
+                            }
+                            Spacer(Modifier.height(4.dp))
+                        }
                         saveError?.let {
                             Text(it, style = MaterialTheme.typography.bodySmall, color = WbColors.Danger)
                             Spacer(Modifier.height(8.dp))
@@ -1023,39 +1121,87 @@ fun XhhPostExtractSheet(
                 }
             }
             Box(Modifier.fillMaxWidth().height(0.6.dp).background(WbColors.Line))
+            val canGenerate = onOpenTemplate != null && templates.any { it.hasText }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 WbButton(
                     onClick = onDismiss,
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 14.dp),
+                    modifier = Modifier.weight(if (canGenerate) 0.72f else 1f),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
                 ) {
-                    Text("关闭", color = WbColors.Ink, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                    Text("关闭", color = WbColors.Ink, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
                 WbButton(
                     onClick = { saveSelected() },
                     enabled = result != null && canSave && !saving && !loading,
-                    filled = true,
                     modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 14.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
                 ) {
                     if (saving) {
-                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
-                        Spacer(Modifier.width(7.dp))
+                        CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = WbColors.Blue)
+                        Spacer(Modifier.width(5.dp))
                     }
                     Text(
-                        if (saving) "正在保存…" else "存入词库",
-                        color = Color.White,
+                        if (saving) "保存中…" else "存词库",
+                        color = if (result != null && canSave && !loading) WbColors.BlueDeep else WbColors.InkFaint,
                         fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp,
+                        fontSize = 13.sp,
+                        maxLines = 1,
                     )
+                }
+                if (canGenerate) {
+                    WbButton(
+                        onClick = {
+                            if (templates.count { it.hasText } == 1) {
+                                openInTemplate(templates.first { it.hasText })
+                            } else {
+                                pickModel = true
+                            }
+                        },
+                        enabled = result != null && canSave && !saving && !loading && !openingModel,
+                        filled = true,
+                        modifier = Modifier.weight(1.1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp),
+                    ) {
+                        if (openingModel) {
+                            CircularProgressIndicator(Modifier.size(15.dp), strokeWidth = 2.dp, color = Color.White)
+                        } else {
+                            WbIconView(WbIcon.Sparkles, Modifier.size(15.dp), tint = Color.White)
+                        }
+                        Spacer(Modifier.width(5.dp))
+                        Text(
+                            if (openingModel) "打开中…" else "去生成",
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         }
     }
+    if (pickModel) {
+        OptionSheet(
+            title = "选择要填入的工作流",
+            options = templates.filter { it.hasText }.map { it.name },
+            selected = null,
+            onSelect = { name ->
+                val info = templates.firstOrNull { it.name == name && it.hasText }
+                pickModel = false
+                if (info != null) openInTemplate(info)
+            },
+            onDismiss = { pickModel = false },
+        )
+    }
 }
+
+private fun isXhhNegativeSpec(spec: ParamSpec): Boolean =
+    spec.key.contains("negative", ignoreCase = true) ||
+        spec.label.contains("负面") ||
+        spec.label.contains("反向")
 
 @Composable
 private fun XhhSheetHeader(title: String, onClose: () -> Unit) {
@@ -1072,13 +1218,13 @@ private fun XhhSheetHeader(title: String, onClose: () -> Unit) {
         )
         Box(
             Modifier
-                .size(36.dp)
+                .size(44.dp)
                 .clip(CircleShape)
                 .background(WbColors.FillStrong)
-                .clickable(interactionSource = null, indication = null, onClick = onClose),
+                .clickable(interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Button, onClick = onClose),
             contentAlignment = Alignment.Center,
         ) {
-            WbIconView(WbIcon.Close, Modifier.size(16.dp), tint = WbColors.InkSoft)
+            WbIconView(WbIcon.Close, Modifier.size(18.dp), tint = WbColors.InkSoft)
         }
     }
 }
@@ -1128,13 +1274,13 @@ private fun XhhResultCard(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(
                 "可以直接修改",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.InkFaint,
                 modifier = Modifier.weight(1f),
             )
             Text(
                 "${value.length} / 2000",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                 color = WbColors.InkFaint,
             )
         }
@@ -1182,13 +1328,13 @@ private fun XhhSaveRow(
             )
             if (saved) {
                 Spacer(Modifier.width(6.dp))
-                IosPill("已保存", WbColors.Green, WbColors.GreenSoft)
+                IosPill("已保存", WbColors.Blue, WbColors.BlueSoft)
             }
         }
         Spacer(Modifier.height(8.dp))
         Text(
             preview.replace("\n", " "),
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 17.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
             color = WbColors.InkSoft,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
@@ -1449,23 +1595,23 @@ private fun XhhLoginPanel(
                     "loading" -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Spacer(Modifier.width(7.dp))
-                        Text("正在获取二维码…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = WbColors.InkFaint)
+                        Text("正在获取二维码…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = WbColors.InkFaint)
                     }
                     "waiting" -> Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(13.dp), strokeWidth = 2.dp, color = WbColors.Blue)
                         Spacer(Modifier.width(7.dp))
-                        Text("等待扫码登录…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp), color = WbColors.InkFaint)
+                        Text("等待扫码登录…", style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp), color = WbColors.InkFaint)
                     }
                     "scanned" -> Text(
                         "扫描成功，请在手机上确认",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         fontWeight = FontWeight.SemiBold,
-                        color = WbColors.Green,
+                        color = WbColors.Blue,
                     )
                     "expired" -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             "二维码已失效",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.InkSoft,
                         )
                         Spacer(Modifier.height(6.dp))
@@ -1474,7 +1620,7 @@ private fun XhhLoginPanel(
                     "error" -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(
                             qrError ?: "二维码加载失败",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = WbColors.Danger,
                             textAlign = TextAlign.Center,
                         )

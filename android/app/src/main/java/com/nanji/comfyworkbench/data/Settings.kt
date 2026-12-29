@@ -23,6 +23,14 @@ class Settings(context: Context) {
 
     init {
         val edits = prefs.edit()
+        // V3 暗房视觉默认深色：升级后把旧版「跟随系统」一次性切到深色，用户仍可在我的页改回。
+        if (!prefs.getBoolean("v3_dark_default_applied", false)) {
+            val legacyTheme = prefs.getString("theme_mode", null)
+            if (legacyTheme == null || legacyTheme == "system") {
+                edits.putString("theme_mode", "dark")
+            }
+            edits.putBoolean("v3_dark_default_applied", true)
+        }
         // 旧版本明文保存过密码，升级后立即删除，之后也不再保存密码
         if (prefs.contains("saved_password")) edits.remove("saved_password")
         // 旧版本静态 access_token 不再作为凭据发送，直接清掉
@@ -146,10 +154,10 @@ class Settings(context: Context) {
             prefs.edit().putBoolean("auto_check_update", value).apply()
         }
 
-    /** 主题外观：system 跟随系统 / light 浅色 / dark 深色。 */
+    /** 主题外观：system 跟随系统 / light 浅色 / dark 深色（V3 暗房视觉默认深色）。 */
     var themeMode: String
-        get() = prefs.getString("theme_mode", "system").orEmpty().let {
-            if (it == "light" || it == "dark") it else "system"
+        get() = prefs.getString("theme_mode", "dark").orEmpty().let {
+            if (it == "light" || it == "dark" || it == "system") it else "dark"
         }
         set(value) {
             prefs.edit().putString("theme_mode", if (value == "light" || value == "dark") value else "system").apply()

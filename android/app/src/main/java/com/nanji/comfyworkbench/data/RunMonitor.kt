@@ -214,7 +214,7 @@ object RunMonitor {
             _state.value = Snapshot(runs, now, false, lastSuccessAt, false)
             // 进度步数每秒都在变，不能每步都写盘；状态/剩余张数变化立即落盘，纯进度变化最多 5 秒写一次。
             val signature = runs.joinToString("|") {
-                "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}"
+                "${it.id}:${it.status}:${it.batch}:${it.remaining}:${it.imageCount}:${it.executing}:${it.phase}"
             }
             val persist = signature != lastPersistSignature ||
                 now - lastPersistAt > 5000L ||

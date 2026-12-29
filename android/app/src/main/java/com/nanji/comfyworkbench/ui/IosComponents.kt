@@ -186,12 +186,14 @@ fun RoutePill(
     modifier: Modifier = Modifier,
 ) {
     val highlight = rememberInteractiveHighlight(intensity = 0.7f)
-    val dotColor = if (fallback) WbColors.Warn else WbColors.Green
+    val dotColor = if (fallback) WbColors.Warn else WbColors.Ok
     Row(
         modifier
-            .heightIn(min = 38.dp)
+            .heightIn(min = 44.dp)
             .wbPressScale(highlight, grow = true, amount = 0.04f)
-            .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
+            .clip(RoundedCornerShape(50))
+            .background(WbColors.Surface)
+            .border(1.dp, WbColors.Line, RoundedCornerShape(50))
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
             .then(highlight.modifier)
             .then(highlight.gestureModifier)
@@ -208,14 +210,14 @@ fun RoutePill(
         )
         Text(
             label,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
             fontWeight = FontWeight.Bold,
             color = WbColors.Ink,
             maxLines = 1,
         )
         Text(
             if (latencyMs >= 0) "${latencyMs}ms" else "--",
-            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
             color = if (latencyMs >= 800) WbColors.Warn else WbColors.InkSoft,
             maxLines = 1,
         )
@@ -239,7 +241,7 @@ fun GradientAvatar(
             .clip(shape)
             .background(
                 Brush.linearGradient(
-                    if (guest) listOf(Color(0xFF9ED6C8), Color(0xFF32A68C), Color(0xFF1D7C67))
+                    if (guest) listOf(Color(0xFF8AA4C8), Color(0xFF4B6B99), Color(0xFF2A3E5E))
                     else listOf(Color(0xFF78C7FF), WbColors.Blue, Color(0xFF5359E8)),
                 ),
                 shape,
@@ -271,7 +273,7 @@ fun IosPill(
             .background(background)
             .padding(horizontal = 8.dp, vertical = 3.dp),
         color = color,
-        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 12.sp),
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 12.sp),
         fontWeight = FontWeight.Bold,
         maxLines = 1,
     )
@@ -286,7 +288,7 @@ fun SettingsGroup(
     Column(
         modifier
             .fillMaxWidth()
-            .liquidGlass(RoundedCornerShape(18.dp), WbTone.Surface, elevation = 4.dp),
+            .liquidGlass(RoundedCornerShape(20.dp), WbTone.Surface, elevation = 3.dp),
         content = content,
     )
 }
@@ -333,17 +335,17 @@ fun SettingsRow(
     ) {
         Box(
             Modifier
-                .size(30.dp)
-                .background(iconBg, RoundedCornerShape(8.dp)),
+                .size(32.dp)
+                .background(iconBg, RoundedCornerShape(10.dp)),
             contentAlignment = Alignment.Center,
         ) {
-            WbIconView(icon, Modifier.size(16.dp), tint = iconTint)
+            WbIconView(icon, Modifier.size(17.dp), tint = iconTint)
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 title,
-                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
                 fontWeight = FontWeight.SemiBold,
                 color = if (danger) WbColors.Danger else WbColors.Ink,
                 maxLines = 1,
@@ -353,7 +355,7 @@ fun SettingsRow(
                 Spacer(Modifier.height(2.dp))
                 Text(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                     color = WbColors.InkSoft,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -505,7 +507,7 @@ fun MiniButton(
         }
         Text(
             label,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = color,
             maxLines = 1,

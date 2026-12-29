@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -109,20 +110,20 @@ private fun GalleryFilterSegments(
 ) {
     Row(
         modifier
-            .height(40.dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(WbColors.Surface3)
-            .padding(2.dp)
+            .height(44.dp)
             .horizontalScroll(rememberScrollState()),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         filters.forEach { (key, label) ->
             val selected = key == selectedKey
+            val shape = RoundedCornerShape(50)
             Box(
                 Modifier
-                    .height(36.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .then(if (selected) Modifier.background(WbColors.SegmentPill) else Modifier)
+                    .height(40.dp)
+                    .clip(shape)
+                    .background(if (selected) WbColors.BlueSoft else WbColors.Surface, shape)
+                    .border(1.dp, if (selected) WbColors.Blue.copy(alpha = 0.36f) else WbColors.Line, shape)
                     .selectable(
                         selected = selected,
                         interactionSource = null,
@@ -130,14 +131,14 @@ private fun GalleryFilterSegments(
                         role = Role.RadioButton,
                         onClick = { onSelect(key) },
                     )
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = 14.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     label,
                     style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                    color = if (selected) WbColors.Ink else WbColors.InkSoft,
+                    color = if (selected) WbColors.BlueDeep else WbColors.InkSoft,
                     maxLines = 1,
                 )
             }
@@ -154,7 +155,7 @@ private fun GalleryGlassCircle(
     val highlight = rememberInteractiveHighlight(intensity = 0.7f)
     Box(
         Modifier
-            .size(40.dp)
+            .size(44.dp)
             .wbPressScale(highlight, grow = true, amount = 0.05f)
             .wbLiquidGlass(RoundedCornerShape(50), elevation = 8.dp)
             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
@@ -163,7 +164,7 @@ private fun GalleryGlassCircle(
             .then(highlight.gestureModifier),
         contentAlignment = Alignment.Center,
     ) {
-        WbIconView(icon, Modifier.size(18.dp), tint = WbColors.BlueDeep)
+        WbIconView(icon, Modifier.size(22.dp), tint = WbColors.BlueDeep)
     }
 }
 
@@ -184,11 +185,13 @@ internal fun GalleryScreen(
     api: WorkbenchApi,
     onGoCreate: () -> Unit = {},
     onSelectingChange: (Boolean) -> Unit = {},
+    onOpenTemplate: (String, String) -> Unit = { _, _ -> },
 ) {
     var runs by remember { mutableStateOf(WorkbenchStore.gallery) }
     var favorites by remember { mutableStateOf(WorkbenchStore.favorites ?: emptySet()) }
     var viewer by remember { mutableStateOf<GalleryItem?>(null) }
     var loading by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
     var visibleCount by remember { mutableStateOf(GALLERY_PAGE) }
     var filterKey by remember { mutableStateOf("all") }
@@ -241,6 +244,7 @@ internal fun GalleryScreen(
         val generation = loadGeneration + 1
         loadGeneration = generation
         val ticket = WorkbenchStore.beginLoad("gallery", "gallery")
+        loadError = null
         try {
             coroutineScope {
                 val galleryDeferred = async {
@@ -270,7 +274,9 @@ internal fun GalleryScreen(
                         runs = page.runs
                         nextBefore = page.nextBefore
                         nextBeforeId = page.nextBeforeId
+                        loadError = null
                     }.onFailure {
+                        loadError = it.message ?: "网络错误"
                         if (runs == null) runs = emptyList()
                     }
                 }
@@ -501,10 +507,64 @@ internal fun GalleryScreen(
         }
     }
 
+    fun batchShare() {
+        val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
+        if (images.isEmpty() || batchBusy) return
+        batchBusy = true
+        batchProgress = 0 to images.size
+        scope.launch {
+            var lastError: String? = null
+            try {
+                val uris = ArrayList<android.net.Uri>()
+                withContext(Dispatchers.IO) {
+                    val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+                    images.forEachIndexed { index, image ->
+                        try {
+                            val bytes = api.download(image)
+                            val safeName = image.filename.replace(Regex("[\\/:*?\"<>|]"), "_").ifBlank { "workbench-$index.png" }
+                            val target = File(dir, "$index-$safeName")
+                            target.writeBytes(bytes)
+                            uris.add(FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target))
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            lastError = e.message
+                        }
+                        withContext(Dispatchers.Main) {
+                            batchProgress = (index + 1) to images.size
+                        }
+                    }
+                }
+                if (uris.isNotEmpty()) {
+                    val send = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                        type = "image/*"
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    context.startActivity(Intent.createChooser(send, "分享作品"))
+                    selected = emptySet()
+                    selecting = false
+                }
+                Toast.makeText(
+                    context,
+                    if (uris.isNotEmpty()) "已打开分享（${uris.size} 张）" else "分享失败：${lastError ?: "没有可分享的图片"}",
+                    Toast.LENGTH_SHORT,
+                ).show()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Toast.makeText(context, "分享失败：${e.message ?: "未知错误"}", Toast.LENGTH_LONG).show()
+            } finally {
+                batchBusy = false
+                batchProgress = null
+            }
+        }
+    }
+
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
         Box(Modifier.fillMaxSize().layerBackdrop(actionsBackdrop))
         if (runs == null) {
-            Loading()
+            GallerySkeleton()
         } else {
             val favoriteCount = remember(allItems, favorites) {
                 allItems.count { favKey(it.image) in favorites }
@@ -533,36 +593,47 @@ internal fun GalleryScreen(
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-head") {
                     LargeHead(
-                        title = "作品",
-                        subtitle = subtitle,
+                        title = if (selecting) "已选 ${selected.size} 张" else "作品",
+                        subtitle = if (selecting) "点按图片继续选择" else subtitle,
                         actions = {
                             CompositionLocalProvider(LocalWbBackdrop provides actionsBackdrop) {
-                                CircleRefreshButton(
-                                    loading = loading,
-                                    onClick = { if (!loading) reload += 1 },
-                                    contentDescription = "刷新作品",
-                                )
-                                GalleryGlassCircle(
-                                    icon = if (searching) WbIcon.Close else WbIcon.Search,
-                                    description = if (searching) "关闭搜索" else "搜索作品",
-                                    onClick = {
-                                        if (searching) {
-                                            searching = false
-                                            query = ""
-                                        } else {
-                                            searching = true
-                                        }
-                                    },
-                                )
-                                if (!selecting && allItems.isNotEmpty()) {
+                                if (selecting) {
                                     GalleryGlassCircle(
-                                        icon = WbIcon.Check,
-                                        description = "选择作品",
+                                        icon = WbIcon.Close,
+                                        description = "取消选择",
                                         onClick = {
-                                            selecting = true
+                                            selecting = false
                                             selected = emptySet()
                                         },
                                     )
+                                } else {
+                                    CircleRefreshButton(
+                                        loading = loading,
+                                        onClick = { if (!loading) reload += 1 },
+                                        contentDescription = "刷新作品",
+                                    )
+                                    GalleryGlassCircle(
+                                        icon = if (searching) WbIcon.Close else WbIcon.Search,
+                                        description = if (searching) "关闭搜索" else "搜索作品",
+                                        onClick = {
+                                            if (searching) {
+                                                searching = false
+                                                query = ""
+                                            } else {
+                                                searching = true
+                                            }
+                                        },
+                                    )
+                                    if (allItems.isNotEmpty()) {
+                                        GalleryGlassCircle(
+                                            icon = WbIcon.Check,
+                                            description = "选择作品",
+                                            onClick = {
+                                                selecting = true
+                                                selected = emptySet()
+                                            },
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -592,14 +663,42 @@ internal fun GalleryScreen(
                         }
                     }
                 }
+                loadError?.let { message ->
+                    item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-error") {
+                        WbCard(
+                            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                            onClick = { reload += 1 },
+                            contentPadding = PaddingValues(13.dp),
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                WbIconView(WbIcon.Info, Modifier.size(16.dp), tint = WbColors.Danger)
+                                Text(
+                                    "刷新失败：$message",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = WbColors.Danger,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    "重试",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.Bold,
+                                    color = WbColors.Blue,
+                                )
+                            }
+                        }
+                    }
+                }
                 if (groups.isEmpty()) {
                     item(span = { GridItemSpan(maxLineSpan) }, key = "gallery-empty") {
                         if (allItems.isEmpty()) {
                             EmptyState(
                                 icon = WbIcon.Image,
-                                title = "还没有作品",
-                                actionLabel = "去创作",
-                                onAction = onGoCreate,
+                                title = if (loadError != null) "作品读取失败" else "还没有作品",
+                                message = if (loadError != null) loadError.orEmpty() else "",
+                                actionLabel = if (loadError != null) "重试" else "去创作",
+                                onAction = if (loadError != null) ({ reload += 1 }) else onGoCreate,
                             )
                         } else {
                             EmptyState(
@@ -632,7 +731,7 @@ internal fun GalleryScreen(
                             )
                             Text(
                                 "${group.items.size} 张",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                 color = WbColors.InkFaint,
                             )
                         }
@@ -787,6 +886,14 @@ internal fun GalleryScreen(
                 )
                 GalleryBarDivider()
                 SelectAction(
+                    icon = WbIcon.Share,
+                    label = if (batchProgress != null && batchBusy) batchProgress?.let { (done, total) -> "$done/$total" } ?: "分享" else "分享",
+                    modifier = Modifier.weight(1f),
+                    enabled = selected.isNotEmpty() && !batchBusy,
+                    onClick = { batchShare() },
+                )
+                GalleryBarDivider()
+                SelectAction(
                     icon = WbIcon.Trash,
                     label = "删除",
                     modifier = Modifier.weight(1f),
@@ -795,16 +902,6 @@ internal fun GalleryScreen(
                     onClick = {
                         val images = allItems.filter { favKey(it.image) in selected }.map { it.image }
                         if (images.isNotEmpty()) confirmDelete = images
-                    },
-                )
-                GalleryBarDivider()
-                SelectAction(
-                    icon = WbIcon.Close,
-                    label = "完成",
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        selecting = false
-                        selected = emptySet()
                     },
                 )
             }
@@ -824,6 +921,21 @@ internal fun GalleryScreen(
             onFavorites = { favorites = it; WorkbenchStore.updateFavorites(it) },
             onClose = { viewer = null },
             onDelete = { image -> confirmDelete = listOf(image) },
+            onReuseParams = {
+                if (item.run.templateId.isNotBlank()) {
+                    // 明确点击「复用参数」才写入草稿并进入表单；提交/取消不会自动回填旧提示词。
+                    WorkbenchStore.saveDraft(
+                        templateId = item.run.templateId,
+                        values = item.run.params,
+                        randomSeeds = emptyMap(),
+                        batch = 1,
+                        pro = false,
+                    )
+                    viewer = null
+                    onOpenTemplate(item.run.templateId, item.run.templateName)
+                    Toast.makeText(context, "已带入上次参数", Toast.LENGTH_SHORT).show()
+                }
+            },
         )
     }
 
@@ -850,6 +962,7 @@ internal fun GalleryViewer(
     onFavorites: (Set<String>) -> Unit,
     onClose: () -> Unit,
     onDelete: ((ImageRef) -> Unit)? = null,
+    onReuseParams: (() -> Unit)? = null,
 ) {
     if (items.isEmpty()) return
     val context = LocalContext.current
@@ -859,7 +972,9 @@ internal fun GalleryViewer(
         initialPage = startIndex.coerceIn(0, items.lastIndex),
         pageCount = { items.size },
     )
-    var showPrompt by remember { mutableStateOf(false) }
+    var infoOpen by remember { mutableStateOf(false) }
+    var showMore by remember { mutableStateOf(false) }
+    var viewerSnackbar by remember { mutableStateOf<Pair<String, () -> Unit>?>(null) }
     var zoomed by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var downloading by remember { mutableStateOf(false) }
@@ -893,19 +1008,35 @@ internal fun GalleryViewer(
 
     LaunchedEffect(page) {
         zoomed = false
-        showPrompt = false
+        infoOpen = false
+        showMore = false
     }
 
     fun toast(text: String) {
         Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     }
 
+    fun showUndo(message: String, action: () -> Unit) {
+        viewerSnackbar = message to action
+    }
+
+    LaunchedEffect(viewerSnackbar) {
+        val current = viewerSnackbar
+        if (current != null) {
+            delay(4000)
+            if (viewerSnackbar === current) viewerSnackbar = null
+        }
+    }
+
     fun copyText(text: String, label: String) {
         if (text.isBlank()) {
             toast("这张图没有记录$label")
         } else {
+            val previous = clipboard.getText()
             clipboard.setText(AnnotatedString(text))
-            toast("已复制$label")
+            showUndo("已复制$label") {
+                if (previous != null) clipboard.setText(previous) else clipboard.setText(AnnotatedString(""))
+            }
         }
     }
 
@@ -952,7 +1083,7 @@ internal fun GalleryViewer(
                 val on = api.toggleFavorite(image, want)
                 val latest = latestFavorites.value
                 latestOnFavorites.value(if (on) latest + currentKey else latest - currentKey)
-                toast(if (on) "已收藏" else "已取消收藏")
+                showUndo(if (on) "已收藏" else "已取消收藏") { toggleFavorite() }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -966,6 +1097,58 @@ internal fun GalleryViewer(
         }
     }
 
+    val templateStillPublished = run.templateId.isNotBlank() &&
+        (WorkbenchStore.templates?.any { it.id == run.templateId } != false)
+
+    fun saveToGallery() {
+        if (downloading) return
+        downloading = true
+        scope.launch {
+            try {
+                val bytes = api.download(image)
+                val savedUri = saveImageToGallery(context, bytes, image.filename)
+                showUndo("已保存到相册") {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { context.contentResolver.delete(savedUri, null, null) }
+                    }
+                }
+            } catch (e: Exception) {
+                toast("保存失败：${e.message}")
+            } finally {
+                downloading = false
+            }
+        }
+    }
+
+    fun againRun() {
+        if (busy || !templateStillPublished) return
+        busy = true
+        scope.launch {
+            try {
+                val startedAt = System.currentTimeMillis()
+                val newRunId = api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
+                WorkbenchStore.saveActiveRun(newRunId, run.templateId, startedAt, run.prompt)
+                GenerationIslandService.startForRun(
+                    context,
+                    newRunId,
+                    run.templateName,
+                    startedAt,
+                    1,
+                )
+                runCatching { RunMonitor.refreshNow() }
+                toast("已提交 1 张")
+            } catch (e: Exception) {
+                toast("提交失败：${e.message}")
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun reuseParams() {
+        if (templateStillPublished && !busy) onReuseParams?.invoke()
+    }
+
     Dialog(
         onDismissRequest = onClose,
         properties = DialogProperties(
@@ -973,324 +1156,385 @@ internal fun GalleryViewer(
             decorFitsSystemWindows = false,
         ),
     ) {
-        Column(
-            Modifier
-                .fillMaxSize()
-                .background(Color(0xFF09090B))
-                .statusBarsPadding()
-                .navigationBarsPadding(),
-        ) {
-            // 顶部导航：白色返回 + 居中序号
-            Box(Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 8.dp)) {
-                Row(
-                    Modifier
-                        .align(Alignment.CenterStart)
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClose)
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    WbIconView(WbIcon.ArrowLeft, Modifier.size(19.dp), tint = Color.White)
-                    Text(
-                        "作品",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
-                        color = Color.White,
-                    )
-                }
-                Text(
-                    "${page + 1} / ${items.size}",
-                    modifier = Modifier.align(Alignment.Center),
-                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.86f),
-                )
-                Row(
-                    Modifier
-                        .align(Alignment.CenterEnd)
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(interactionSource = null, indication = null, role = Role.Button) { shareImage() }
-                        .padding(horizontal = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        if (sharing) "准备中…" else "分享",
-                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
-                        color = Color.White.copy(alpha = 0.86f),
-                    )
-                }
-            }
-
-            // 图片区：左右滑动 / 双指缩放 / 两侧箭头
-            Box(
-                Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .background(Color(0xFF0E0E11)),
-                contentAlignment = Alignment.Center,
-            ) {
-                androidx.compose.foundation.pager.HorizontalPager(
-                    state = pagerState,
-                    userScrollEnabled = !zoomed,
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
-                    pageSpacing = 12.dp,
-                    beyondViewportPageCount = 1,
-                ) { index ->
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(Color(0xFF111114)),
-                    ) {
-                        ZoomableImage(
-                            api = api,
-                            image = items[index].image,
-                            contentDescription = items[index].run.templateName.ifBlank { items[index].image.filename },
-                            onScaleChanged = { scale -> zoomed = scale > 1.01f },
-                        )
-                    }
-                }
-                if (items.size > 1) {
-                    ViewerNavButton(
-                        icon = WbIcon.ChevronRight,
-                        left = true,
-                        contentDescription = "上一张",
-                        modifier = Modifier.align(Alignment.CenterStart).padding(start = 22.dp),
-                        onClick = {
-                            scope.launch {
-                                pagerState.animateScrollToPage((page - 1).mod(
-                                    items.size
-                                ))
-                            }
-                        },
-                    )
-                    ViewerNavButton(
-                        icon = WbIcon.ChevronRight,
-                        left = false,
-                        contentDescription = "下一张",
-                        modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp),
-                        onClick = {
-                            scope.launch {
-                                pagerState.animateScrollToPage((page + 1) % items.size)
-                            }
-                        },
-                    )
-                }
-            }
-
-            // 底部深色信息与操作区
+        Box(Modifier.fillMaxSize().background(Color(0xFF09090B))) {
             Column(
                 Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .background(Color(0xFF111114))
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 14.dp),
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding(),
             ) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Column(Modifier.weight(1f)) {
+                // 顶部：圆形玻璃返回 + 居中序号/模板名 + 圆形玻璃更多
+                Box(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 12.dp)) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterStart)
+                            .size(40.dp)
+                            .wbLiquidGlass(CircleShape, elevation = 10.dp, strong = true)
+                            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClose)
+                            .semantics { contentDescription = "返回" },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        WbIconView(WbIcon.ArrowLeft, Modifier.size(20.dp), tint = Color.White)
+                    }
+                    Column(
+                        Modifier.align(Alignment.Center),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            "${page + 1} / ${items.size}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.5.sp),
+                            fontWeight = FontWeight.SemiBold,
+                            color = Color.White.copy(alpha = 0.9f),
+                        )
                         Text(
                             run.templateName.ifBlank { "未命名工作流" },
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                            color = Color.White.copy(alpha = 0.55f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                        )
-                        Spacer(Modifier.height(3.dp))
-                        Text(
-                            "${image.filename} · ${formatTime(run.createdAt)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = Color.White.copy(alpha = 0.56f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp),
                         )
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Row(
+                    Box(
                         Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(Color.White.copy(alpha = 0.09f))
-                            .clickable(interactionSource = null, indication = null, role = Role.Button) { toggleFavorite() }
-                            .padding(horizontal = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            .align(Alignment.CenterEnd)
+                            .size(40.dp)
+                            .wbLiquidGlass(CircleShape, elevation = 10.dp, strong = true)
+                            .clickable(interactionSource = null, indication = null, role = Role.Button) { showMore = true }
+                            .semantics { contentDescription = "更多操作" },
+                        contentAlignment = Alignment.Center,
                     ) {
-                        WbIconView(
-                            WbIcon.Heart,
-                            Modifier.size(13.dp),
-                            tint = if (isFav) Color(0xFFFFCF2E) else Color.White.copy(alpha = 0.82f),
-                            filled = isFav,
-                        )
-                        Text(
-                            if (isFav) "已收藏" else "收藏",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isFav) Color(0xFFFFCF2E) else Color.White.copy(alpha = 0.86f),
-                        )
+                        WbIconView(WbIcon.More, Modifier.size(20.dp), tint = Color.White)
                     }
                 }
-                Spacer(Modifier.height(11.dp))
-                Row(
+
+                // 图片区：左右滑动 / 双指缩放 / 两侧箭头
+                Box(
                     Modifier
+                        .weight(1f)
                         .fillMaxWidth()
-                        .heightIn(min = 44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color.White.copy(alpha = 0.055f))
-                        .clickable(interactionSource = null, indication = null, role = Role.Button) {
-                            showPrompt = !showPrompt
-                        }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .background(Color(0xFF0E0E11)),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    WbIconView(WbIcon.Book, Modifier.size(16.dp), tint = Color.White.copy(alpha = 0.86f))
-                    Text(
-                        "查看提示词与参数",
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White.copy(alpha = 0.86f),
-                        modifier = Modifier.weight(1f),
-                    )
-                    WbIconView(
-                        if (showPrompt) WbIcon.ChevronDown else WbIcon.ChevronRight,
-                        Modifier.size(15.dp),
-                        tint = Color.White.copy(alpha = 0.7f),
-                    )
-                }
-                if (showPrompt) {
-                    Spacer(Modifier.height(8.dp))
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .background(Color.White.copy(alpha = 0.055f), RoundedCornerShape(12.dp))
-                            .padding(11.dp),
-                    ) {
-                        Text(
-                            "正向提示词",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White.copy(alpha = 0.42f),
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        SelectionContainerText(run.prompt.ifBlank { "（没有正向提示词）" })
-                        if (run.negative.isNotBlank()) {
-                            Spacer(Modifier.height(9.dp))
-                            Text(
-                                "反向提示词",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, letterSpacing = 0.5.sp),
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White.copy(alpha = 0.42f),
+                    androidx.compose.foundation.pager.HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = !zoomed,
+                        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp),
+                        pageSpacing = 12.dp,
+                        beyondViewportPageCount = 1,
+                    ) { index ->
+                        Box(
+                            Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(Color(0xFF111114)),
+                        ) {
+                            ZoomableImage(
+                                api = api,
+                                image = items[index].image,
+                                contentDescription = items[index].run.templateName.ifBlank { items[index].image.filename },
+                                onScaleChanged = { scale -> zoomed = scale > 1.01f },
                             )
-                            Spacer(Modifier.height(5.dp))
-                            SelectionContainerText(run.negative)
-                        }
-                        Spacer(Modifier.height(9.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            ViewerMiniButton("复制正向", onClick = { copyText(run.prompt, "正向提示词") })
-                            ViewerMiniButton("复制反向", onClick = { copyText(run.negative, "反向提示词") })
                         }
                     }
-                }
-                Spacer(Modifier.height(11.dp))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ViewerAction(
-                        icon = WbIcon.Heart,
-                        label = if (isFav) "已收藏" else "收藏",
-                        modifier = Modifier.weight(1f),
-                        tint = if (isFav) Color(0xFFFFCF2E) else Color.White,
-                        filled = isFav,
-                        onClick = { toggleFavorite() },
-                    )
-                    ViewerAction(
-                        icon = WbIcon.Download,
-                        label = if (downloading) "保存中…" else "保存原图",
-                        modifier = Modifier.weight(1f),
-                        onClick = {
-                            if (downloading) return@ViewerAction
-                            downloading = true
-                            scope.launch {
-                                try {
-                                    val bytes = api.download(image)
-                                    saveImageToGallery(context, bytes, image.filename)
-                                    toast("已保存到相册")
-                                } catch (e: Exception) {
-                                    toast("保存失败：${e.message}")
-                                } finally {
-                                    downloading = false
+                    if (items.size > 1) {
+                        ViewerNavButton(
+                            icon = WbIcon.ChevronRight,
+                            left = true,
+                            contentDescription = "上一张",
+                            modifier = Modifier.align(Alignment.CenterStart).padding(start = 22.dp),
+                            onClick = {
+                                scope.launch {
+                                    pagerState.animateScrollToPage((page - 1).mod(items.size))
                                 }
-                            }
-                        },
-                    )
-                    ViewerAction(
-                        icon = WbIcon.Copy,
-                        label = "复制提示词",
-                        modifier = Modifier.weight(1f),
-                        onClick = { copyText(run.prompt, "提示词") },
-                    )
-                    if (onDelete != null) {
-                        ViewerAction(
-                            icon = WbIcon.Trash,
-                            label = "删除",
-                            modifier = Modifier.weight(1f),
-                            tint = Color(0xFFFF8078),
-                            onClick = { onDelete.invoke(image) },
+                            },
+                        )
+                        ViewerNavButton(
+                            icon = WbIcon.ChevronRight,
+                            left = false,
+                            contentDescription = "下一张",
+                            modifier = Modifier.align(Alignment.CenterEnd).padding(end = 22.dp),
+                            onClick = {
+                                scope.launch {
+                                    pagerState.animateScrollToPage((page + 1) % items.size)
+                                }
+                            },
                         )
                     }
                 }
-                Spacer(Modifier.height(9.dp))
-                val templateStillPublished = run.templateId.isNotBlank() &&
-                    (WorkbenchStore.templates?.any { it.id == run.templateId } != false)
-                Row(
+
+                // 底部玻璃信息面板（可展开/收起）
+                val panelShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
+                Column(
                     Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 46.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(WbColors.Surface)
-                        .clickable(enabled = !busy && templateStillPublished) {
-                            if (!busy && templateStillPublished) {
-                                busy = true
-                                scope.launch {
-                                    try {
-                                        val startedAt = System.currentTimeMillis()
-                                        val newRunId = api.generate(run.templateId, run.params.withoutSeeds(), 1, varySeed = true)
-                                        WorkbenchStore.saveActiveRun(newRunId, run.templateId, startedAt, run.prompt)
-                                        GenerationIslandService.startForRun(
-                                            context,
-                                            newRunId,
-                                            run.templateName,
-                                            startedAt,
-                                            1,
+                        .heightIn(max = 560.dp)
+                        .wbLiquidGlass(panelShape, elevation = 18.dp, strong = true)
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 6.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(Color.White.copy(alpha = 0.24f)),
+                    )
+                    viewerSnackbar?.let { (message, action) ->
+                        WbSnackbar(
+                            message = message,
+                            actionLabel = "撤销",
+                            onAction = {
+                                action()
+                                viewerSnackbar = null
+                            },
+                        )
+                        Spacer(Modifier.height(9.dp))
+                    }
+                    Row(verticalAlignment = Alignment.Top) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                run.templateName.ifBlank { "未命名工作流" },
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                "${formatTime(run.createdAt)} · ${image.filename}" + if (isFav) " · 已收藏" else "",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = Color.White.copy(alpha = 0.56f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (!infoOpen) {
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    run.prompt.ifBlank { "（没有正向提示词）" },
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                    color = Color.White.copy(alpha = 0.56f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Row(
+                            Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(Color.White.copy(alpha = 0.09f))
+                                .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                    infoOpen = !infoOpen
+                                }
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            WbIconView(
+                                WbIcon.ChevronDown,
+                                Modifier.size(14.dp).graphicsLayer { rotationZ = if (infoOpen) 0f else 180f },
+                                tint = Color.White.copy(alpha = 0.82f),
+                            )
+                            Text(
+                                if (infoOpen) "收起" else "详情",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.86f),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    // V3 五个主操作：收藏 / 保存 / 分享 / 再来一张 / 复用参数
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ViewerAction(
+                            icon = WbIcon.Heart,
+                            label = if (isFav) "已收藏" else "收藏",
+                            modifier = Modifier.weight(1f),
+                            tint = if (isFav) Color(0xFFFFCF2E) else Color.White,
+                            filled = isFav,
+                            onClick = { toggleFavorite() },
+                        )
+                        ViewerAction(
+                            icon = WbIcon.Download,
+                            label = if (downloading) "保存中…" else "保存",
+                            modifier = Modifier.weight(1f),
+                            onClick = { saveToGallery() },
+                        )
+                        ViewerAction(
+                            icon = WbIcon.Share,
+                            label = if (sharing) "准备中…" else "分享",
+                            modifier = Modifier.weight(1f),
+                            onClick = { shareImage() },
+                        )
+                        ViewerAction(
+                            icon = WbIcon.Sparkles,
+                            label = if (busy) "提交中…" else "再来一张",
+                            modifier = Modifier.weight(1f),
+                            tint = if (templateStillPublished) Color.White else Color.White.copy(alpha = 0.38f),
+                            onClick = { againRun() },
+                        )
+                        ViewerAction(
+                            icon = WbIcon.Edit,
+                            label = "复用参数",
+                            modifier = Modifier.weight(1f),
+                            tint = if (templateStillPublished) WbColors.BlueInk else Color.White.copy(alpha = 0.38f),
+                            onClick = { reuseParams() },
+                        )
+                    }
+                    // App 保留项：复制提示词 / 删除（V3 HTML 放在更多/详情里）
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            Modifier
+                                .heightIn(min = 40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(Color.White.copy(alpha = 0.07f))
+                                .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                    copyText(run.prompt, "提示词")
+                                }
+                                .padding(horizontal = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            WbIconView(WbIcon.Copy, Modifier.size(14.dp), tint = Color.White.copy(alpha = 0.82f))
+                            Text(
+                                "复制提示词",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                fontWeight = FontWeight.Medium,
+                                color = Color.White.copy(alpha = 0.86f),
+                            )
+                        }
+                        if (onDelete != null) {
+                            Row(
+                                Modifier
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0x26FF5B50))
+                                    .clickable(interactionSource = null, indication = null, role = Role.Button) {
+                                        onDelete.invoke(image)
+                                    }
+                                    .padding(horizontal = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                WbIconView(WbIcon.Trash, Modifier.size(14.dp), tint = Color(0xFFFF8078))
+                                Text(
+                                    "删除",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.Medium,
+                                    color = Color(0xFFFF8078),
+                                )
+                            }
+                        }
+                    }
+                    if (infoOpen) {
+                        Spacer(Modifier.height(12.dp))
+                        ViewerInfoLabel("工作流与时间")
+                        Text(
+                            "${run.templateName.ifBlank { "未命名工作流" }} · ${formatTime(run.createdAt)} · ${image.filename}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                            color = Color.White.copy(alpha = 0.82f),
+                        )
+                        Spacer(Modifier.height(11.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ViewerInfoLabel("正向提示词", Modifier.weight(1f))
+                            ViewerMiniButton("复制", onClick = { copyText(run.prompt, "正向提示词") })
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        SelectionContainerText(run.prompt.ifBlank { "（没有正向提示词）" })
+                        Spacer(Modifier.height(11.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            ViewerInfoLabel("反向提示词", Modifier.weight(1f))
+                            ViewerMiniButton("复制", onClick = { copyText(run.negative, "反向提示词") })
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        SelectionContainerText(run.negative.ifBlank { "（无）" })
+                        val paramRows = rememberedViewerParams(run)
+                        if (paramRows.isNotEmpty()) {
+                            Spacer(Modifier.height(11.dp))
+                            ViewerInfoLabel("生成参数")
+                            Spacer(Modifier.height(4.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                                paramRows.forEach { (label, value) ->
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        Text(
+                                            label,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                            color = Color.White.copy(alpha = 0.56f),
+                                            modifier = Modifier.width(92.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
-                                        runCatching { RunMonitor.refreshNow() }
-                                        toast("已提交 1 张")
-                                    } catch (e: Exception) {
-                                        toast("提交失败：${e.message}")
-                                    } finally {
-                                        busy = false
+                                        SelectionContainerText(value, maxLines = 3)
                                     }
                                 }
                             }
                         }
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                        Spacer(Modifier.height(11.dp))
+                        ViewerInfoLabel("操作提示")
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            "左右滑动或箭头切换 · 双击放大",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
+                            color = Color.White.copy(alpha = 0.5f),
+                        )
+                    }
+                }
+            }
+
+            // 更多操作面板
+            if (showMore) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .background(Color.Black.copy(alpha = 0.5f))
+                        .clickable(interactionSource = null, indication = null) { showMore = false },
+                )
+                Column(
+                    Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
+                        .background(WbColors.Sheet)
+                        .navigationBarsPadding()
+                        .clickable(interactionSource = null, indication = null) {}
+                        .padding(horizontal = 20.dp)
+                        .padding(top = 14.dp, bottom = 18.dp),
                 ) {
-                    WbIconView(WbIcon.Sparkles, Modifier.size(16.dp), tint = WbColors.Ink)
-                    Spacer(Modifier.width(7.dp))
+                    Box(
+                        Modifier
+                            .align(Alignment.CenterHorizontally)
+                            .padding(bottom = 10.dp)
+                            .width(36.dp)
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(WbColors.Handle),
+                    )
                     Text(
-                        when {
-                            busy -> "提交中…"
-                            !templateStillPublished -> "工作流已下线"
-                            else -> "按这张的参数再来一张"
-                        },
-                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
+                        "更多操作",
+                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                         fontWeight = FontWeight.Bold,
                         color = WbColors.Ink,
                     )
+                    Spacer(Modifier.height(10.dp))
+                    ViewerMoreRow(WbIcon.Share, "分享图片") { showMore = false; shareImage() }
+                    ViewerMoreRow(WbIcon.Copy, "复制正向提示词") { showMore = false; copyText(run.prompt, "正向提示词") }
+                    ViewerMoreRow(WbIcon.Edit, "复用参数", "带入对应工作流表单") { showMore = false; reuseParams() }
+                    ViewerMoreRow(WbIcon.Download, "保存到相册") { showMore = false; saveToGallery() }
+                    ViewerMoreRow(WbIcon.Info, "展开详情信息") { showMore = false; infoOpen = true }
                 }
             }
         }
@@ -1298,13 +1542,118 @@ internal fun GalleryViewer(
 }
 
 @Composable
-private fun SelectionContainerText(text: String) {
+private fun ViewerInfoLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, letterSpacing = 0.4.sp),
+        fontWeight = FontWeight.Bold,
+        color = Color.White.copy(alpha = 0.5f),
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ViewerMoreRow(
+    icon: WbIcon,
+    label: String,
+    sub: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(11.dp),
+    ) {
+        Box(
+            Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(WbColors.Fill),
+            contentAlignment = Alignment.Center,
+        ) {
+            WbIconView(icon, Modifier.size(17.dp), tint = WbColors.Ink)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = WbColors.Ink,
+                maxLines = 1,
+            )
+            if (sub != null) {
+                Text(
+                    sub,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = WbColors.InkSoft,
+                    maxLines = 1,
+                )
+            }
+        }
+        WbIconView(WbIcon.ChevronRight, Modifier.size(15.dp), tint = WbColors.InkFaint)
+    }
+}
+
+@Composable
+private fun SelectionContainerText(text: String, maxLines: Int = Int.MAX_VALUE) {
     androidx.compose.foundation.text.selection.SelectionContainer {
         Text(
             text,
-            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp, lineHeight = 17.sp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
             color = Color.White.copy(alpha = 0.82f),
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+private fun rememberedViewerParams(run: GalleryRun): List<Pair<String, String>> {
+    val skip = setOf("prompt", "positive", "negative", "prompt_positive", "prompt_negative")
+    return run.params.entries.mapNotNull { (key, value) ->
+        val lower = key.lowercase()
+        if (lower in skip || lower.contains("prompt") || lower.contains("negative")) return@mapNotNull null
+        val text = when (value) {
+            null -> ""
+            org.json.JSONObject.NULL -> ""
+            is Boolean -> if (value) "开启" else "关闭"
+            is Double -> if (value % 1.0 == 0.0) value.toLong().toString() else "%.2f".format(value)
+            is Float -> "%.2f".format(value)
+            else -> value.toString()
+        }.trim()
+        if (text.isBlank()) return@mapNotNull null
+        key to text.take(120)
+    }.take(12)
+}
+
+@Composable
+private fun GallerySkeleton() {
+    Column(
+        Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                WbSkeleton(Modifier.width(120.dp).height(30.dp), RoundedCornerShape(10.dp))
+                WbSkeleton(Modifier.width(160.dp).height(13.dp), RoundedCornerShape(6.dp))
+            }
+            WbSkeleton(Modifier.size(40.dp), CircleShape)
+        }
+        WbSkeleton(Modifier.fillMaxWidth().height(40.dp), RoundedCornerShape(12.dp))
+        repeat(4) {
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                repeat(3) {
+                    WbSkeleton(Modifier.weight(1f).aspectRatio(1f), RoundedCornerShape(14.dp))
+                }
+            }
+        }
     }
 }
 
@@ -1326,7 +1675,7 @@ private fun ViewerNavButton(
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { rotationZ = if (left) 180f else 0f }) {
-            WbIconView(icon, Modifier.size(20.dp), tint = Color.White)
+            WbIconView(icon, Modifier.size(22.dp), tint = Color.White)
         }
     }
 }
@@ -1346,7 +1695,7 @@ private fun ViewerMiniButton(label: String, onClick: () -> Unit) {
         WbIconView(WbIcon.Copy, Modifier.size(12.dp), tint = Color.White)
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.Medium,
             color = Color.White,
         )
@@ -1375,7 +1724,7 @@ private fun ViewerAction(
         WbIconView(icon, Modifier.size(19.dp), tint = tint, filled = filled)
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = FontWeight.Medium,
             color = tint,
             maxLines = 1,

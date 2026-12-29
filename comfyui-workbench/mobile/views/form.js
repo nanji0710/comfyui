@@ -108,14 +108,17 @@ export function fieldMarkup(param, index) {
   }
 
   if (param.type === "select") {
+    const notes = param.option_notes && typeof param.option_notes === "object" ? param.option_notes : {};
     const options = (param.options || []).map((option) => {
       const selected = String(option) === String(value) ? "selected" : "";
       return `<option value="${escapeHtml(option)}" ${selected}>${escapeHtml(option)}</option>`;
     }).join("");
+    const note = notes[String(value)] || "";
     return `
       <div class="field${locked ? " locked" : ""}">
         <label for="${id}"><span>${label}${tag}</span></label>
         <select id="${id}" data-key="${escapeHtml(param.key)}"${off}>${options}</select>
+        <div class="hint param-option-note" id="${id}-note"${note ? "" : " hidden"}>${escapeHtml(note)}</div>
       </div>`;
   }
 
@@ -443,6 +446,14 @@ export function bindFields(params) {
         if (text) text.textContent = el.checked ? "开启" : "关闭";
       } else {
         state.values[param.key] = el.value;
+      }
+      if (param.type === "select") {
+        const noteEl = document.getElementById(`${id}-note`);
+        if (noteEl) {
+          const note = (param.option_notes && typeof param.option_notes === "object" ? param.option_notes : {})[String(el.value)] || "";
+          noteEl.textContent = note;
+          noteEl.hidden = !note;
+        }
       }
     };
     el.addEventListener("input", commit);

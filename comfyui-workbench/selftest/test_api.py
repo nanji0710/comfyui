@@ -307,10 +307,15 @@ def main():
         {"index": 2, "status": "queued", "prompt_id": None, "images": [], "error": None},
         {"index": 3, "status": "done", "prompt_id": "a3", "images": [], "error": None},
     ]
+    finishing_items = [
+        {"index": i, "status": "done", "prompt_id": f"f{i}", "images": [], "error": None}
+        for i in range(2)
+    ]
     now = time.time()
     conn = sqlite3.connect(DB)
     for rid, status, items, created in (
-        ("run-order-test", "done", order_items, now + 3),
+        ("run-order-test", "done", order_items, now + 4),
+        ("run-finishing-test", "running", finishing_items, now + 3),
         ("run-remaining-test", "running", active_items, now + 2),
         ("run-finished-test", "partial", active_items, now + 1),
     ):
@@ -339,28 +344,47 @@ def main():
         active_run.get("batch") == 4 and active_run.get("remaining") == 2,
         str(active_run),
     )
+    status, _ = jcall(f"{BASE}/__pending", "POST", {"ids": ["a1"]})
+    status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
+    by_id = {row.get("id"): row for row in listed.get("runs") or []}
+    active_run = by_id.get("run-remaining-test") or {}
     check(
-        "runs: 未被 ComfyUI 执行的 run 标为排队 executing=false",
-        active_run.get("executing") is False,
+        "runs: ComfyUI 排队中的 run 标为排队 executing=false phase=queued",
+        active_run.get("executing") is False and active_run.get("phase") == "queued",
         str(active_run),
+    )
+    jcall(f"{BASE}/__pending", "POST", {"ids": []})
+    status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
+    by_id = {row.get("id"): row for row in listed.get("runs") or []}
+    active_run = by_id.get("run-remaining-test") or {}
+    check(
+        "runs: 未在 ComfyUI 队列但在运行的 run phase=running 不误报排队",
+        active_run.get("executing") is False and active_run.get("phase") == "running",
+        str(active_run),
+    )
+    finishing_run = by_id.get("run-finishing-test") or {}
+    check(
+        "runs: 全部完成待落库的 run phase=finishing 而非 queued",
+        finishing_run.get("phase") == "finishing" and finishing_run.get("executing") is False,
+        str(finishing_run),
     )
     status, _ = jcall(f"{BASE}/__running", "POST", {"ids": ["a1"]})
     status, listed = jcall(f"{BASE}/workbench/api/runs?limit=10")
     by_id = {row.get("id"): row for row in listed.get("runs") or []}
     active_run = by_id.get("run-remaining-test") or {}
     check(
-        "runs: ComfyUI 正在执行的 run executing=true",
-        active_run.get("executing") is True,
+        "runs: ComfyUI 正在执行的 run executing=true phase=running",
+        active_run.get("executing") is True and active_run.get("phase") == "running",
         str(active_run),
     )
     jcall(f"{BASE}/__running", "POST", {"ids": []})
     finished_run = by_id.get("run-finished-test") or {}
     check("runs: 已结束任务忽略残留 queued 项", finished_run.get("remaining") == 0, str(finished_run))
-    check("runs: 已结束任务 executing=false", finished_run.get("executing") is False, str(finished_run))
+    check("runs: 已结束任务 executing=false phase=partial", finished_run.get("executing") is False and finished_run.get("phase") == "partial", str(finished_run))
     check("runs: 批量最新在前由 gallery 负责，列表计数不变", (by_id.get("run-order-test") or {}).get("image_count") == 4)
 
     conn = sqlite3.connect(DB)
-    conn.execute("DELETE FROM runs WHERE id IN ('run-order-test','run-remaining-test','run-finished-test')")
+    conn.execute("DELETE FROM runs WHERE id IN ('run-order-test','run-finishing-test','run-remaining-test','run-finished-test')")
     conn.commit()
     conn.close()
 
@@ -838,6 +862,81 @@ def main():
         and (custom_params.get("3.steps") or {}).get("step") == 1,
         str(custom_params.get("3.steps")),
     )
+    note_prompt = {"1": {"class_type": "KSampler", "inputs": {"sampler_name": "euler"}}}
+    note_manifest = {
+        "version": 1,
+        "params": [
+            {"key": "1.sampler_name", "node": "1", "input": "sampler_name", "label": "采样器",
+             "type": "select", "default": "euler", "options": ["euler", "dpmpp_2m"],
+             "option_notes": {"euler": "欧拉采样器", "dpmpp_2m": "DPM++ 2M 采样器",
+                               "ghost": "不存在的选项", "": "空键", "bad": 123}},
+        ],
+    }
+    status_notes, data_notes = jcall(
+        f"{EXT}/workbench/api/publish",
+        "POST",
+        {"name": "选项释义测试", "prompt": note_prompt, "manifest": note_manifest, "source": "file:notes-test.json"},
+        headers=admin_h,
+    )
+    note_tid = data_notes.get("id") or ""
+    status_note_detail, note_detail = jcall(f"{EXT}/workbench/api/templates/{note_tid}", headers=admin_h)
+    note_params = ((note_detail.get("template") or {}).get("manifest") or {}).get("params") or []
+    note_notes = (note_params[0].get("option_notes") if note_params else None) or {}
+    check(
+        "template: 发布保留 select 选项中文释义并清洗无效项",
+        status_notes == 200 and status_note_detail == 200
+        and note_notes == {"euler": "欧拉采样器", "dpmpp_2m": "DPM++ 2M 采样器"},
+        f"{status_notes} {status_note_detail} {str(note_notes)[:160]}",
+    )
+    # 通用选项释义目录：任意工作流的 select 选项命中 lora_notes.json 即自动带中文释义
+    catalog_path = os.path.join(HOME, "user", "workbench", "lora_notes.json")
+    old_catalog = None
+    if os.path.exists(catalog_path):
+        try:
+            old_catalog = open(catalog_path, "rb").read()
+        except OSError:
+            old_catalog = None
+    try:
+        os.makedirs(os.path.dirname(catalog_path), exist_ok=True)
+        with open(catalog_path, "w", encoding="utf-8") as handle:
+            json.dump(
+                {"catalog_test_a.safetensors": "测试人物 A", "catalog_test_b.safetensors": "测试人物 B"},
+                handle,
+                ensure_ascii=False,
+            )
+        catalog_prompt = {"1": {"class_type": "LoraLoaderModelOnly", "inputs": {"lora_name": "catalog_test_a.safetensors"}}}
+        catalog_manifest = {
+            "version": 1,
+            "params": [
+                {"key": "1.lora_name", "node": "1", "input": "lora_name", "label": "LoRA 选择",
+                 "type": "select", "default": "catalog_test_a.safetensors",
+                 "options": ["catalog_test_a.safetensors", "catalog_test_b.safetensors"]},
+            ],
+        }
+        status_cat, data_cat = jcall(
+            f"{EXT}/workbench/api/publish",
+            "POST",
+            {"name": "通用释义目录测试", "prompt": catalog_prompt, "manifest": catalog_manifest, "source": "file:catalog-test.json"},
+            headers=admin_h,
+        )
+        catalog_tid = data_cat.get("id") or ""
+        status_cat_detail, catalog_detail = jcall(f"{EXT}/workbench/api/templates/{catalog_tid}", headers=admin_h)
+        catalog_params = ((catalog_detail.get("template") or {}).get("manifest") or {}).get("params") or []
+        catalog_notes = (catalog_params[0].get("option_notes") if catalog_params else None) or {}
+        check(
+            "template: 任意工作流 select 选项自动从 lora_notes.json 补齐中文释义",
+            status_cat == 200 and status_cat_detail == 200
+            and catalog_notes == {"catalog_test_a.safetensors": "测试人物 A", "catalog_test_b.safetensors": "测试人物 B"},
+            f"{status_cat} {status_cat_detail} {str(catalog_notes)[:160]}",
+        )
+    finally:
+        try:
+            if old_catalog is None:
+                os.remove(catalog_path)
+            else:
+                open(catalog_path, "wb").write(old_catalog)
+        except OSError:
+            pass
     status_collect, list_collect = jcall(f"{EXT}/workbench/api/templates", headers=admin_h)
     check(
         "template: 新发布模板在列表可见",
@@ -2210,6 +2309,50 @@ def main():
             shutil.rmtree(_svc_dir, ignore_errors=True)
     except Exception as _exc:  # noqa: BLE001
         check("xhh: 服务端确认登录/人机验证失效时清理旧档案与上下文", False, repr(_exc))
+    try:
+        import tempfile as _tempfile
+        class _FakePw:
+            stopped = False
+            def stop(self):
+                self.stopped = True
+        class _FakeCtx2:
+            closed = False
+            def close(self):
+                self.closed = True
+        _svc_dir = _tempfile.mkdtemp(prefix="wb-xhh-lifecycle-")
+        try:
+            _svc = _xhh.XhhService(_svc_dir)
+            try:
+                _owner = "acct:test:inst:lifecycle"
+                _pdir = _svc._profile_dir(_owner)
+                os.makedirs(_pdir, exist_ok=True)
+                with open(os.path.join(_pdir, ".workbench-login-ok"), "w", encoding="utf-8") as _fh:
+                    _fh.write("1")
+                _orig_open = _svc._open_context
+                _svc._open_context = lambda *_a, **_k: (_ for _ in ()).throw(AssertionError("status should not launch browser"))
+                _status_ok = _svc._status_worker(_owner)
+                _svc._open_context = _orig_open
+                _fake2 = _FakeCtx2()
+                _fake_pw = _FakePw()
+                _svc._pw = _fake_pw
+                _svc._live_contexts[id(_fake2)] = _svc.profile_id(_owner)
+                _svc._live_context_objs[id(_fake2)] = _fake2
+                _svc._close_context(_fake2)
+                check(
+                    "xhh: 登录标记免启动浏览器且最后一个上下文关闭后停止 Playwright",
+                    _status_ok and _fake2.closed and not _svc._live_contexts
+                    and _svc._pw is None and _fake_pw.stopped,
+                    f"status={_status_ok} closed={_fake2.closed} live={len(_svc._live_contexts)} pw={_svc._pw} stopped={_fake_pw.stopped}",
+                )
+            finally:
+                try:
+                    _svc.close()
+                except Exception:
+                    pass
+        finally:
+            shutil.rmtree(_svc_dir, ignore_errors=True)
+    except Exception as _exc:  # noqa: BLE001
+        check("xhh: 登录标记免启动浏览器且最后一个上下文关闭后停止 Playwright", False, repr(_exc))
     _huge_text = "a," * 100000 + "low quality, blurry, watermark"
     _huge_html = "<p>" + "a/" * 50000 + "x.png</p>"
     _sorted_feed = sorted(
@@ -2664,8 +2807,17 @@ def main():
         f"{status} {theme_prompt}",
     )
 
-    # 主题分类也走 _ollama_chat：提交生成前必须触发 keep_alive=0 卸载，不能只记录扩写/标题
-    _, ollama_before = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
+    # 主题分类后台任务结束后必须主动释放模型，不能让它沉默占着显存到 5 分钟保活
+    deadline = time.time() + 3
+    _, ollama_stats = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
+    while time.time() < deadline and ollama_stats.get("loaded"):
+        time.sleep(0.05)
+        _, ollama_stats = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
+    check(
+        "ollama: 主题分类完成后自动卸载模型",
+        not ollama_stats.get("loaded") and int(ollama_stats.get("generate", 0)) >= 1,
+        str(ollama_stats)[:200],
+    )
     status, data = jcall(
         f"{EXT}/workbench/api/generate", "POST",
         {"template_id": "tpl1", "params": {"3.steps": 8}, "batch": 1},
@@ -2683,10 +2835,10 @@ def main():
         conn.execute("DELETE FROM runs WHERE id=?", (unload_run_id,))
         conn.commit()
     check(
-        "ollama: 主题分类后提交生成会触发卸载模型",
+        "ollama: 主题分类后提交生成正常且模型保持未加载",
         status == 200 and (unload_detail.get("run") or {}).get("status") == "done"
-        and int(ollama_after.get("generate", 0)) > int(ollama_before.get("generate", 0)),
-        f"{status} run={unload_detail.get('run', {}).get('status')} gen={ollama_before.get('generate')}->{ollama_after.get('generate')}",
+        and not ollama_after.get("loaded"),
+        f"{status} run={unload_detail.get('run', {}).get('status')} stats={ollama_after}",
     )
 
     status, data = jcall(
@@ -2788,31 +2940,46 @@ def main():
         str(status_data)[:240],
     )
 
+    _, title_before = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
     status, data = jcall(
         f"{EXT}/workbench/api/title", "POST",
         {"text": "雨夜霓虹下的银发少女，黑色皮衣，透明雨伞", "kind": "positive"},
         headers=theme_owner_h,
     )
+    _, title_after = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
     check(
         "ollama: 标题接口正向生效",
         status == 200 and data.get("title") == "测试标题" and data.get("model") == "test-model",
         f"{status} {str(data)[:120]}",
+    )
+    check(
+        "ollama: 标题接口单次请求后立即卸载模型",
+        not title_after.get("loaded")
+        and int(title_after.get("keep_alive_zero", 0)) > int(title_before.get("keep_alive_zero", 0)),
+        f"{title_before} -> {title_after}",
     )
     status, data = jcall(
         f"{EXT}/workbench/api/title", "POST",
         {"text": "多余手指，肢体畸形，塑料皮肤，水印文字", "kind": "negative"},
         headers=theme_owner_h,
     )
+    _, neg_title_after = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
     check(
         "ollama: 标题接口反向使用反向命名提示",
         status == 200 and data.get("title") == "反向测试标题",
         f"{status} {str(data)[:120]}",
+    )
+    check(
+        "ollama: 反向标题请求后模型同样不常驻",
+        not neg_title_after.get("loaded"),
+        str(neg_title_after)[:160],
     )
     status, data = jcall(
         f"{EXT}/workbench/api/expand", "POST",
         {"tags": "1girl, solo, red eyes, white dress"},
         headers=theme_owner_h,
     )
+    _, expand_after = jcall(f"{BASE}/__ollama/__stats", headers=theme_owner_h)
     expanded = {item.get("key"): item.get("text") for item in data.get("categories") or []}
     check(
         "ollama: 反推标签扩写返回九大分类",
@@ -2820,6 +2987,11 @@ def main():
             "character", "clothing", "pose", "action", "expression", "scene", "camera", "lighting", "style",
         } and "测试人物描述" in (data.get("prompt") or ""),
         f"{status} {str(data)[:180]}",
+    )
+    check(
+        "ollama: 扩写请求完成后立即卸载模型",
+        not expand_after.get("loaded"),
+        str(expand_after)[:160],
     )
 
     # ---- 主题搭配包：CRUD / 权限 / 抽卡（按分类随机 + 补充）----

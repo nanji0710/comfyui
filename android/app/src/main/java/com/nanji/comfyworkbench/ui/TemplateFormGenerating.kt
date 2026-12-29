@@ -150,6 +150,8 @@ internal fun GeneratingView(
         else -> "生成任务"
     }
     val elapsedSec = ((nowMs - startedAt) / 1000).coerceAtLeast(0)
+    val liveWaiting = liveRun?.displayStatus == "queued"
+    val liveFinishing = liveRun?.isFinishing == true && !liveWaiting
 
     Column(Modifier.fillMaxSize()) {
         IosNavBar(
@@ -181,7 +183,9 @@ internal fun GeneratingView(
                     template = template,
                     promptText = promptText,
                     elapsedSec = elapsedSec,
-                    queued = status == "queued" || (run == null && liveRun == null && currentRunId == null),
+                    queued = status == "queued" || liveWaiting ||
+                        (run == null && liveRun == null && currentRunId == null),
+                    finishing = liveFinishing,
                     progress = progress,
                     error = error,
                 )
@@ -263,6 +267,7 @@ private fun RunningBody(
     promptText: String,
     elapsedSec: Long,
     queued: Boolean,
+    finishing: Boolean = false,
     progress: Int = -1,
     error: String?,
 ) {
@@ -302,10 +307,11 @@ private fun RunningBody(
                         Text(
                             when {
                                 queued -> "等待显卡空闲"
+                                finishing -> "正在保存生成结果"
                                 progress in 0..100 -> "模型正在生成 · $progress%"
                                 else -> "模型正在生成"
                             },
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.Bold,
                             color = Color.White,
                         )
@@ -339,7 +345,7 @@ private fun RunningBody(
                 }
                 Column {
                     Text(
-                        "${template.name} · ${if (queued) "等待中" else "正在作画"}",
+                        "${template.name} · ${when { queued -> "等待中"; finishing -> "正在保存结果"; else -> "正在作画" }}",
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontSize = 20.sp,
                             letterSpacing = (-0.5).sp,
@@ -352,7 +358,7 @@ private fun RunningBody(
                     Spacer(Modifier.height(4.dp))
                     Text(
                         promptText.ifBlank { "（未填写提示词）" },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                         color = Color.White.copy(alpha = 0.77f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -379,7 +385,7 @@ private fun RunningBody(
                     Text(
                         "本次提示词",
                         style = MaterialTheme.typography.labelSmall.copy(
-                            fontSize = 9.5.sp,
+                            fontSize = 12.sp,
                             letterSpacing = 0.4.sp,
                         ),
                         fontWeight = FontWeight.Bold,
@@ -388,7 +394,7 @@ private fun RunningBody(
                     Spacer(Modifier.height(5.dp))
                     Text(
                         promptText.ifBlank { "（未填写提示词）" },
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 18.sp),
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                         color = WbColors.TextStrong,
                         maxLines = 3,
                         overflow = TextOverflow.Ellipsis,
@@ -400,7 +406,7 @@ private fun RunningBody(
             Text(
                 error,
                 color = WbColors.Danger,
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 modifier = Modifier.padding(horizontal = 20.dp).padding(top = 10.dp),
             )
         }
@@ -421,7 +427,7 @@ private fun StepItem(
                 .size(26.dp)
                 .background(
                     when {
-                        done -> WbColors.Green
+                        done -> WbColors.Blue
                         now -> WbColors.Blue
                         else -> WbColors.Surface3
                     },
@@ -433,13 +439,13 @@ private fun StepItem(
                 done -> WbIconView(WbIcon.Check, Modifier.size(13.dp), tint = Color.White)
                 now && number != null -> Text(
                     number.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.Bold,
                     color = Color.White,
                 )
                 number != null -> Text(
                     number.toString(),
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                     fontWeight = FontWeight.Bold,
                     color = WbColors.InkSoft,
                 )
@@ -448,7 +454,7 @@ private fun StepItem(
         Spacer(Modifier.height(7.dp))
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             fontWeight = if (now) FontWeight.Bold else FontWeight.Medium,
             color = if (now) WbColors.BlueDeep else WbColors.InkSoft,
             maxLines = 1,
@@ -463,7 +469,7 @@ private fun StepConnector(active: Boolean) {
             .padding(top = 12.dp)
             .width(18.dp)
             .height(2.dp)
-            .background(if (active) WbColors.Green else WbColors.Surface3),
+            .background(if (active) WbColors.Blue else WbColors.Surface3),
     )
 }
 
@@ -564,7 +570,7 @@ private fun DoneBody(
             Spacer(Modifier.height(5.dp))
             Text(
                 "${template.name} · ${images.size} 张 · 用时 ${formatFormElapsed(elapsedSec)} · 已保存到图库",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                 color = WbColors.InkSoft,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -590,7 +596,7 @@ private fun DoneBody(
                     } else {
                         "部分图片生成失败，已成功的图片保留在上方。"
                     },
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                     color = WbColors.WarnInk,
                 )
             }
@@ -629,7 +635,7 @@ private fun DoneBody(
                                 )
                                 Text(
                                     "%02d".format(index + 1),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                     fontWeight = FontWeight.Bold,
                                     color = WbColors.Ink,
                                     modifier = Modifier
@@ -702,13 +708,13 @@ private fun ResultInfoRow(label: String, value: String) {
     ) {
         Text(
             label,
-            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
             color = WbColors.InkSoft,
             modifier = Modifier.width(68.dp),
         )
         Text(
             value,
-            style = MaterialTheme.typography.labelLarge.copy(fontSize = 11.5.sp),
+            style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.sp),
             fontWeight = FontWeight.SemiBold,
             color = WbColors.Ink,
             maxLines = 1,
@@ -737,7 +743,7 @@ private fun CancelBody() {
                 Spacer(Modifier.height(7.dp))
                 Text(
                     "参数已保留，可调整后重试。",
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 18.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                     color = WbColors.InkSoft,
                     textAlign = TextAlign.Center,
                 )
@@ -765,7 +771,7 @@ private fun FailedBody(message: String) {
                 Spacer(Modifier.height(7.dp))
                 Text(
                     message,
-                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp, lineHeight = 18.sp),
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 18.sp),
                     color = WbColors.InkSoft,
                     textAlign = TextAlign.Center,
                 )
