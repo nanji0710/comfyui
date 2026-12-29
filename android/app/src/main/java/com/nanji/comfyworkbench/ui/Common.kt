@@ -3,6 +3,7 @@ package com.nanji.comfyworkbench.ui
 import android.content.ContentValues
 import android.os.Environment
 import android.provider.MediaStore
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -167,7 +168,13 @@ internal fun ViewerImage(
         contentScale = ContentScale.Fit,
         modifier = modifier,
         loading = {
-            WbSkeleton(Modifier.fillMaxSize(), androidx.compose.foundation.shape.RoundedCornerShape(18.dp))
+            // 看图器始终是深色场景：骨架用深色，避免浅色主题下出现大片白底
+            WbSkeleton(
+                Modifier.fillMaxSize(),
+                androidx.compose.foundation.shape.RoundedCornerShape(18.dp),
+                baseColor = Color(0xFF1B1B20),
+                highlightColor = Color(0xFF2C2C34),
+            )
         },
         error = { state ->
             val reason = state.result.throwable?.message?.take(80) ?: "网络中断或解码失败"
@@ -177,7 +184,10 @@ internal fun ViewerImage(
                     attempt = 1
                 }
             }
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
+            Box(
+                Modifier.fillMaxSize().background(Color(0xFF111114)),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
                 Column(
                     Modifier.padding(bottom = 18.dp, start = 24.dp, end = 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

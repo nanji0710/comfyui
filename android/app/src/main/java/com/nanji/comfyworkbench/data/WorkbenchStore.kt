@@ -107,6 +107,9 @@ object WorkbenchStore {
 
     /** 模板 id -> 表单草稿（参数值 / 随机种子开关 / 张数 / 专业模式），进程被杀后回来不丢输入。 */
     private val drafts = ConcurrentHashMap<String, JSONObject>()
+
+    /** 模板 id -> 手机端记住的非提示词参数（select/number/bool 与随机种子模式），跨会话保留。 */
+    private val savedParams = ConcurrentHashMap<String, JSONObject>()
     @Volatile
     private var lastTemplateId: String? = null
 
@@ -249,6 +252,12 @@ object WorkbenchStore {
                 val obj = runCatching { JSONObject(text) }.getOrNull()
                 obj?.keys()?.forEach { id ->
                     runCatching { drafts[id] = obj.getJSONObject(id) }
+                }
+            }
+            sp.getString("saved_params", null)?.let { text ->
+                val obj = runCatching { JSONObject(text) }.getOrNull()
+                obj?.keys()?.forEach { id ->
+                    runCatching { savedParams[id] = obj.getJSONObject(id) }
                 }
             }
         }
@@ -407,6 +416,12 @@ object WorkbenchStore {
         })
     }
 
+    private fun persistSavedParams() {
+        val all = JSONObject()
+        savedParams.forEach { (id, value) -> all.put(id, value) }
+        persist("saved_params", all)
+    }
+
     /** 只更新收藏，绝不改写/清空作品列表缓存（gallery 为空时只更新内存收藏，不落盘覆盖旧作品）。 */
     @Synchronized
     fun updateFavorites(updated: Set<String>) {
@@ -442,6 +457,34 @@ object WorkbenchStore {
         if (templateId.isBlank()) return
         lastTemplateId = templateId
         prefs?.edit()?.putString("last_template", templateId)?.apply()
+    }
+
+    /* ───────────────── 模板参数记忆（不含提示词/参考图） ───────────────── */
+
+    @Synchronized
+    fun savedParams(templateId: String): JSONObject? =
+        savedParams[templateId]?.let { JSONObject(it.toString()) }
+
+    @Synchronized
+    fun saveParams(templateId: String, values: Map<String, Any?>, randomSeeds: Map<String, Boolean>) {
+        if (templateId.isBlank()) return
+        val valuesJson = JSONObject()
+        values.forEach { (key, value) ->
+            when (value) {
+                is String -> valuesJson.put(key, value)
+                is Boolean -> valuesJson.put(key, value)
+                is Number -> if (value.toDouble().isFinite()) valuesJson.put(key, value) else Unit
+                else -> Unit
+            }
+        }
+        val seedsJson = JSONObject()
+        randomSeeds.forEach { (key, value) -> seedsJson.put(key, value) }
+        savedParams[templateId] = JSONObject().apply {
+            put("values", valuesJson)
+            put("random_seeds", seedsJson)
+            put("at", System.currentTimeMillis())
+        }
+        persistSavedParams()
     }
 
     /* ───────────────── 表单草稿 ───────────────── */
@@ -566,6 +609,7 @@ object WorkbenchStore {
         queueAt = 0
         activeRuns = emptyMap()
         drafts.clear()
+        savedParams.clear()
         me = null
         meAt = 0
         adminTemplates = null

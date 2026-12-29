@@ -1169,7 +1169,8 @@ internal fun GalleryViewer(
                         Modifier
                             .align(Alignment.CenterStart)
                             .size(40.dp)
-                            .wbLiquidGlass(CircleShape, elevation = 10.dp, strong = true)
+                            .background(Color(0x991A1A1F), CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                             .clickable(interactionSource = null, indication = null, role = Role.Button, onClick = onClose)
                             .semantics { contentDescription = "返回" },
                         contentAlignment = Alignment.Center,
@@ -1199,7 +1200,8 @@ internal fun GalleryViewer(
                         Modifier
                             .align(Alignment.CenterEnd)
                             .size(40.dp)
-                            .wbLiquidGlass(CircleShape, elevation = 10.dp, strong = true)
+                            .background(Color(0x991A1A1F), CircleShape)
+                            .border(1.dp, Color.White.copy(alpha = 0.18f), CircleShape)
                             .clickable(interactionSource = null, indication = null, role = Role.Button) { showMore = true }
                             .semantics { contentDescription = "更多操作" },
                         contentAlignment = Alignment.Center,
@@ -1263,13 +1265,15 @@ internal fun GalleryViewer(
                     }
                 }
 
-                // 底部玻璃信息面板（可展开/收起）
+                // 底部信息面板（可展开/收起）：看图器始终是深色场景，面板固定深色，不跟随浅色主题
                 val panelShape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp)
                 Column(
                     Modifier
                         .fillMaxWidth()
                         .heightIn(max = 560.dp)
-                        .wbLiquidGlass(panelShape, elevation = 18.dp, strong = true)
+                        .clip(panelShape)
+                        .background(Color(0xF0141418))
+                        .border(1.dp, Color.White.copy(alpha = 0.12f), panelShape)
                         .verticalScroll(rememberScrollState())
                         .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 14.dp),
                 ) {
@@ -1382,7 +1386,7 @@ internal fun GalleryViewer(
                             icon = WbIcon.Edit,
                             label = "复用参数",
                             modifier = Modifier.weight(1f),
-                            tint = if (templateStillPublished) WbColors.BlueInk else Color.White.copy(alpha = 0.38f),
+                            tint = if (templateStillPublished) Color(0xFF8CC4FF) else Color.White.copy(alpha = 0.38f),
                             onClick = { reuseParams() },
                         )
                     }

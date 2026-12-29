@@ -975,32 +975,50 @@ def _normalize_param_labels(prompt: dict, params: list[dict]) -> None:
             if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
                 bucket.add(value[0])
 
-    wrappers = ("ZeroOut", "Combine", "SetArea", "ConditioningSetArea", "FluxGuidance", "SetTimestepRange")
+    text_param_nodes = {
+        str(spec.get("node")) for spec in params
+        if isinstance(spec, dict) and spec.get("type") == "text"
+    }
 
-    def unwrap(node_id: str) -> str:
+    def resolve_text_nodes(start_id: str) -> set[str]:
+        """沿正向/反向条件链路向上追溯，兼容任意条件处理节点（不硬编码节点类名）。"""
+        found: set[str] = set()
+        stack = [start_id]
         seen: set[str] = set()
-        while node_id and node_id not in seen:
+        while stack:
+            node_id = stack.pop()
+            if not node_id or node_id in seen:
+                continue
             seen.add(node_id)
             node = prompt.get(node_id)
             if not isinstance(node, dict):
-                break
+                continue
             class_type = str(node.get("class_type") or "")
-            if not any(word in class_type for word in wrappers):
-                break
+            lowered = class_type.lower()
+            if node_id in text_param_nodes or "textencode" in lowered or "text_encode" in lowered:
+                found.add(node_id)
+                continue
             inputs = node.get("inputs") or {}
-            nxt = None
-            for key in ("conditioning", "conditioning_1", "conditioning_2", "conditioning_to"):
+            if not isinstance(inputs, dict):
+                continue
+            keys = [
+                key for key in inputs
+                if any(word in str(key).lower() for word in ("condition", "positive", "negative", "prompt", "text", "cond"))
+            ]
+            if not keys:
+                keys = list(inputs.keys())
+            for key in keys:
                 value = inputs.get(key)
                 if isinstance(value, list) and len(value) == 2 and isinstance(value[0], str):
-                    nxt = value[0]
-                    break
-            if not nxt:
-                break
-            node_id = nxt
-        return node_id
+                    stack.append(value[0])
+        return found
 
-    positive_nodes = {unwrap(node_id) for node_id in positive_ids}
-    negative_nodes = {unwrap(node_id) for node_id in negative_ids}
+    positive_nodes: set[str] = set()
+    negative_nodes: set[str] = set()
+    for node_id in positive_ids:
+        positive_nodes |= resolve_text_nodes(node_id)
+    for node_id in negative_ids:
+        negative_nodes |= resolve_text_nodes(node_id)
 
     for spec in params:
         if spec.get("type") != "text":

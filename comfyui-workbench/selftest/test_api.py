@@ -937,6 +937,32 @@ def main():
                 open(catalog_path, "wb").write(old_catalog)
         except OSError:
             pass
+    # 正向/反向提示词标签要能穿透任意条件处理节点（如 CustomConditioningRebalance + ZeroOut 同时接同一文本框）
+    label_prompt = {
+        "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "hello"}},
+        "2": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["1", 0]}},
+        "3": {"class_type": "CustomConditioningRebalance", "inputs": {"conditioning": ["1", 0]}},
+        "4": {"class_type": "KSampler", "inputs": {"positive": ["3", 0], "negative": ["2", 0]}},
+    }
+    label_manifest = {
+        "version": 1,
+        "params": [{"key": "1.text", "node": "1", "input": "text", "label": "提示词", "type": "text"}],
+    }
+    status_label, data_label = jcall(
+        f"{EXT}/workbench/api/publish",
+        "POST",
+        {"name": "提示词标签归一测试", "prompt": label_prompt, "manifest": label_manifest, "source": "file:label-test.json"},
+        headers=admin_h,
+    )
+    label_tid = data_label.get("id") or ""
+    status_label_detail, label_detail = jcall(f"{EXT}/workbench/api/templates/{label_tid}", headers=admin_h)
+    label_params = ((label_detail.get("template") or {}).get("manifest") or {}).get("params") or []
+    label_text = (label_params[0].get("label") if label_params else "")
+    check(
+        "template: 正反向提示词标签溯源兼容任意条件处理节点",
+        status_label == 200 and status_label_detail == 200 and label_text == "正向提示词",
+        f"{status_label} {status_label_detail} {label_text}",
+    )
     status_collect, list_collect = jcall(f"{EXT}/workbench/api/templates", headers=admin_h)
     check(
         "template: 新发布模板在列表可见",

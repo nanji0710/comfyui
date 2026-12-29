@@ -673,6 +673,39 @@ internal fun TemplateFormScreen(
                 else -> spec.default ?: ""
             }
         }
+        // 先套用手机端记住的参数（下拉/数值/开关与种子模式），不覆盖提示词与参考图
+        WorkbenchStore.savedParams(template.id)?.let { saved ->
+            val paramValues = saved.optJSONObject("values")
+            if (paramValues != null) {
+                template.params.forEach { spec ->
+                    if (spec.type != "select" && spec.type != "number" && spec.type != "bool") return@forEach
+                    if (!paramValues.has(spec.key) || paramValues.isNull(spec.key)) return@forEach
+                    when (spec.type) {
+                        "bool" -> values[spec.key] = paramValues.optBoolean(spec.key, spec.default as? Boolean ?: false)
+                        "number" -> {
+                            val restored = paramValues.optDouble(spec.key, Double.NaN)
+                                .takeIf { it.isFinite() }
+                                ?.let { if (spec.integer) it.toLong() else it }
+                            if (restored != null) values[spec.key] = restored
+                        }
+                        "select" -> {
+                            val chosen = paramValues.optString(spec.key)
+                            if (chosen.isNotBlank() && (spec.options.isEmpty() || chosen in spec.options)) {
+                                values[spec.key] = chosen
+                            }
+                        }
+                    }
+                }
+            }
+            val savedSeeds = saved.optJSONObject("random_seeds")
+            if (savedSeeds != null) {
+                template.params.forEach { spec ->
+                    if (spec.random && savedSeeds.has(spec.key)) {
+                        randomSeeds[spec.key] = savedSeeds.optBoolean(spec.key, true)
+                    }
+                }
+            }
+        }
         val draft = WorkbenchStore.draft(template.id) ?: return@LaunchedEffect
         val savedValues = draft.optJSONObject("values")
         if (savedValues != null) {
@@ -711,6 +744,25 @@ internal fun TemplateFormScreen(
             if (!draftSuspended && !busy && !checking && viewMode == FormView.Form) {
                 WorkbenchStore.saveDraft(template.id, valueMap, seedMap, batchPro.first, batchPro.second)
             }
+        }
+    }
+
+    // 手机端修改的参数（下拉/数值/开关与随机种子模式）自动记住，下次打开同一工作流继续沿用；
+    // 只保存非提示词、非参考图参数，提交生成或离开页面都不清除。
+    LaunchedEffect(template.id, paramShape) {
+        val paramSpecs = template.params.filter {
+            it.type == "select" || it.type == "number" || it.type == "bool"
+        }
+        if (paramSpecs.isEmpty()) return@LaunchedEffect
+        val seedSpecs = template.params.filter { it.random }
+        snapshotFlow {
+            val paramValues = paramSpecs.associate { it.key to values[it.key] }
+            val seeds = seedSpecs.associate { it.key to (randomSeeds[it.key] ?: true) }
+            paramValues to seeds
+        }.collectLatest { (paramValues, seeds) ->
+            delay(150)
+            if (paramValues.values.any { it == null }) return@collectLatest
+            WorkbenchStore.saveParams(template.id, paramValues, seeds)
         }
     }
 

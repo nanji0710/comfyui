@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.dp
 internal fun WbSkeleton(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(14.dp),
+    baseColor: Color = WbColors.Surface3,
+    highlightColor: Color = WbColors.Surface2,
 ) {
     val transition = rememberInfiniteTransition(label = "wb-skeleton")
     val progress by transition.animateFloat(
@@ -40,8 +42,8 @@ internal fun WbSkeleton(
         ),
         label = "wb-skeleton-shimmer",
     )
-    val base = WbColors.Surface3
-    val highlight = WbColors.Surface2
+    val base = baseColor
+    val highlight = highlightColor
     Box(
         modifier
             .clip(shape)
