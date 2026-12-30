@@ -113,6 +113,10 @@ object WorkbenchStore {
     @Volatile
     private var lastTemplateId: String? = null
 
+    /** 首页工作流手动排序（模板 id 列表）；未列出的模板按服务端顺序排在后面。 */
+    @Volatile
+    private var templateOrder: List<String> = emptyList()
+
     @Volatile
     var me: Me? = null
         private set
@@ -200,6 +204,10 @@ object WorkbenchStore {
             return
         }
         lastTemplateId = sp.getString("last_template", null)
+        templateOrder = runCatching {
+            val arr = JSONArray(sp.getString("template_order", "[]") ?: "[]")
+            (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
         // 磁盘缓存只是上次运行的数据；本次进程仍需服务端确认后才能当作可用工作流。
         templatesConfirmed = false
         runCatching {
@@ -453,6 +461,17 @@ object WorkbenchStore {
     fun latestDraftTemplateId(): String? =
         drafts.entries.maxByOrNull { it.value.optLong("at", 0L) }?.key
 
+    fun templateOrder(): List<String> = templateOrder
+
+    @Synchronized
+    fun saveTemplateOrder(ids: List<String>) {
+        val clean = ids.map { it.trim() }.filter { it.isNotBlank() }.distinct()
+        templateOrder = clean
+        val arr = JSONArray()
+        clean.forEach { arr.put(it) }
+        prefs?.edit()?.putString("template_order", arr.toString())?.apply()
+    }
+
     fun rememberLastTemplate(templateId: String) {
         if (templateId.isBlank()) return
         lastTemplateId = templateId
@@ -595,6 +614,7 @@ object WorkbenchStore {
     @Synchronized
     private fun resetMemory() {
         lastTemplateId = null
+        templateOrder = emptyList()
         templates = null
         templatesAdmin = false
         templatesConfirmed = false

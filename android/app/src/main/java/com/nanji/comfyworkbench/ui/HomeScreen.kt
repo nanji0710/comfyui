@@ -1,4 +1,6 @@
 package com.nanji.comfyworkbench.ui
+import androidx.compose.runtime.mutableStateListOf
+import androidx.activity.compose.BackHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.Image
@@ -133,6 +135,9 @@ internal fun HomeScreen(
     var showStatusSheet by remember { mutableStateOf(false) }
     val localNetRequester = rememberLocalNetworkPermissionRequester()
     var reverseAutoSource by remember { mutableStateOf<String?>(null) }
+    var sortMode by remember { mutableStateOf(false) }
+    val sortItems = remember { mutableStateListOf<TemplateInfo>() }
+    var customOrder by remember { mutableStateOf(WorkbenchStore.templateOrder()) }
     val monitorState by RunMonitor.state.collectAsState()
     val cacheRevision by WorkbenchStore.cacheRevision.collectAsState()
     LaunchedEffect(cacheRevision) {
@@ -441,8 +446,13 @@ internal fun HomeScreen(
         }
     }
 
+    val orderedItems = remember(items, customOrder) {
+        val raw = items
+        if (raw == null) null else applyTemplateOrder(raw, customOrder)
+    }
+    BackHandler(enabled = sortMode) { sortMode = false }
     Box(Modifier.fillMaxSize().statusBarsPadding()) {
-        val list = items
+        val list = orderedItems
         when {
             list == null -> Loading()
             else -> LazyColumn(
@@ -610,7 +620,22 @@ internal fun HomeScreen(
 
                 item(key = "home-start") {
                     Column(Modifier.padding(horizontal = 16.dp)) {
-                        SectionHead(title = "开始创作")
+                        val sortActionLabel = if (sortMode) "完成" else if (list.size > 1) "排序" else null
+                        SectionHead(
+                            title = "开始创作",
+                            actionLabel = sortActionLabel,
+                            onAction = if (sortActionLabel != null) {
+                                {
+                                    if (sortMode) {
+                                        sortMode = false
+                                    } else {
+                                        sortItems.clear()
+                                        sortItems.addAll(list)
+                                        sortMode = true
+                                    }
+                                }
+                            } else null,
+                        )
                         if (list.isEmpty()) {
                             val message = if (!networkAvailable) "当前网络不可用，请检查网络或打开 Tailscale 后重试" else failed
                             if (message == null) {
@@ -630,6 +655,16 @@ internal fun HomeScreen(
                                 )
                                 DiagCard(checks) { reload += 1 }
                             }
+                        } else if (sortMode) {
+                            TemplateSortList(
+                                api = api,
+                                items = sortItems,
+                                coverFor = { tpl -> coverFor(tpl) },
+                                onOrderCommitted = { ids ->
+                                    WorkbenchStore.saveTemplateOrder(ids)
+                                    customOrder = ids
+                                },
+                            )
                         } else {
                             val featured = list.first()
                             FeaturedTemplateCard(featured, api = api, cover = coverFor(featured)) {
@@ -785,4 +820,11 @@ internal fun HomeScreen(
             },
         )
     }
+}
+
+/** 按用户手动排序重排模板；不在排序列表里的新模板按服务端顺序排在末尾。 */
+private fun applyTemplateOrder(items: List<TemplateInfo>, order: List<String>): List<TemplateInfo> {
+    if (order.isEmpty()) return items
+    val rank = order.withIndex().associate { it.value to it.index }
+    return items.sortedBy { rank[it.id] ?: Int.MAX_VALUE }
 }

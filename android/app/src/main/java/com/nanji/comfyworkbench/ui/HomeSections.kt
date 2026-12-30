@@ -1,4 +1,11 @@
 package com.nanji.comfyworkbench.ui
+import androidx.compose.ui.zIndex
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.key
+import androidx.compose.foundation.gestures.detectDragGestures
 import com.nanji.comfyworkbench.R
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.layout.ContentScale
@@ -910,6 +917,183 @@ internal fun DiagCard(checks: List<Pair<String, String>>?, onRetry: () -> Unit) 
                         style = MaterialTheme.typography.bodySmall,
                         color = if (value.startsWith("❌")) WbColors.Danger else WbColors.Ink,
                     )
+                }
+            }
+        }
+    }
+}
+
+
+/**
+ * 首页工作流手动排序列表：拖动右侧手柄自由调整顺序，松手后立即写回排序并持久化。
+ * items 使用调用方持有的 SnapshotStateList，保证拖动过程中跨位置移动时指针手势不中断。
+ */
+@Composable
+internal fun TemplateSortList(
+    api: WorkbenchApi,
+    items: SnapshotStateList<TemplateInfo>,
+    coverFor: (TemplateInfo) -> ImageRef?,
+    onOrderCommitted: (List<String>) -> Unit,
+) {
+    val density = LocalDensity.current
+    val stridePx = with(density) { 70.dp.toPx() }
+    var draggingId by remember { mutableStateOf<String?>(null) }
+    var dragOffset by remember { mutableStateOf(0f) }
+
+    Column(
+        Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items.forEach { tpl ->
+            key(tpl.id) {
+                val dragging = draggingId == tpl.id
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .zIndex(if (dragging) 1f else 0f)
+                        .graphicsLayer {
+                            translationY = if (dragging) dragOffset else 0f
+                        },
+                ) {
+                    TemplateSortRow(
+                        api = api,
+                        tpl = tpl,
+                        cover = coverFor(tpl),
+                        dragging = dragging,
+                        onDragStart = {
+                            draggingId = tpl.id
+                            dragOffset = 0f
+                        },
+                        onDrag = { deltaY ->
+                            if (draggingId == tpl.id) {
+                                dragOffset += deltaY
+                                val index = items.indexOfFirst { it.id == tpl.id }
+                                if (index >= 0) {
+                                    if (dragOffset > stridePx / 2f && index < items.lastIndex) {
+                                        val moved = items.removeAt(index)
+                                        items.add(index + 1, moved)
+                                        dragOffset -= stridePx
+                                    } else if (dragOffset < -stridePx / 2f && index > 0) {
+                                        val moved = items.removeAt(index)
+                                        items.add(index - 1, moved)
+                                        dragOffset += stridePx
+                                    }
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            if (draggingId == tpl.id) {
+                                draggingId = null
+                                dragOffset = 0f
+                                onOrderCommitted(items.map { it.id })
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateSortRow(
+    api: WorkbenchApi,
+    tpl: TemplateInfo,
+    cover: ImageRef?,
+    dragging: Boolean,
+    onDragStart: () -> Unit,
+    onDrag: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+) {
+    val shape = RoundedCornerShape(16.dp)
+    val start by rememberUpdatedState(onDragStart)
+    val drag by rememberUpdatedState(onDrag)
+    val end by rememberUpdatedState(onDragEnd)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .height(62.dp)
+            .clip(shape)
+            .background(if (dragging) WbColors.Surface2 else WbColors.Surface)
+            .border(1.dp, if (dragging) WbColors.Blue.copy(alpha = 0.45f) else WbColors.Line, shape)
+            .padding(start = 8.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(11.dp))
+                .background(WbColors.Surface2),
+        ) {
+            if (cover != null) {
+                AuthedImage(
+                    api = api,
+                    image = cover,
+                    width = 180,
+                    contentDescription = null,
+                    modifier = Modifier.matchParentSize(),
+                )
+            } else {
+                Image(
+                    painter = painterResource(templateFallbackCover(tpl.id)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize(),
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                tpl.name,
+                style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp, lineHeight = 18.sp),
+                fontWeight = FontWeight.Bold,
+                color = WbColors.Ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "${lookOf(tpl).tag} · ${templateMeta(tpl)}",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                color = WbColors.InkSoft,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Box(
+            Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .pointerInput(tpl.id) {
+                    detectDragGestures(
+                        onDragStart = { start() },
+                        onDragEnd = { end() },
+                        onDragCancel = { end() },
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            drag(dragAmount.y)
+                        },
+                    )
+                }
+                .semantics { contentDescription = "拖动排序 ${tpl.name}" },
+            contentAlignment = Alignment.Center,
+        ) {
+            Canvas(Modifier.size(18.dp)) {
+                val radius = 1.4.dp.toPx()
+                val colGap = size.width * 0.34f
+                val rowGap = size.height * 0.29f
+                for (row in 0..2) {
+                    for (col in 0..1) {
+                        drawCircle(
+                            color = if (dragging) WbColors.Blue else WbColors.InkFaint,
+                            radius = radius,
+                            center = Offset(
+                                size.width / 2f + (col - 0.5f) * colGap,
+                                size.height / 2f + (row - 1) * rowGap,
+                            ),
+                        )
+                    }
                 }
             }
         }
