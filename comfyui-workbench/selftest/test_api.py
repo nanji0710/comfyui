@@ -937,7 +937,7 @@ def main():
                 open(catalog_path, "wb").write(old_catalog)
         except OSError:
             pass
-    # 正向/反向提示词标签要能穿透任意条件处理节点（如 CustomConditioningRebalance + ZeroOut 同时接同一文本框）
+    # 正向/反向提示词标签要能穿透任意条件处理节点（自定义条件节点 + ZeroOut 同时接同一文本框）
     label_prompt = {
         "1": {"class_type": "CLIPTextEncode", "inputs": {"text": "hello"}},
         "2": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["1", 0]}},

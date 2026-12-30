@@ -767,6 +767,11 @@ internal fun TemplateFormScreen(
     }
 
     LaunchedEffect(template.id) {
+        // 从全局胶囊「查看」进入结果页时，不走「恢复上次未完成任务」分支，避免把结果页切回表单
+        if (pendingResultRunId != null) {
+            checking = false
+            return@LaunchedEffect
+        }
         if (restored == null) {
             checking = false
             return@LaunchedEffect
@@ -846,7 +851,6 @@ internal fun TemplateFormScreen(
 
     LaunchedEffect(pendingResultRunId, template.id) {
         val runId = pendingResultRunId ?: return@LaunchedEffect
-        onPendingResultHandled()
         busy = true
         checking = false
         error = null
@@ -859,17 +863,23 @@ internal fun TemplateFormScreen(
             // 从胶囊「查看」进入结果页：返回时直接回上一页，而不是落到表单
             enteredGeneratingFromForm = false
             viewMode = FormView.Generating
-            if (info.status == "queued" || info.status == "running") {
+            val active = info.status == "queued" || info.status == "running"
+            if (active) {
                 busy = true
-                pollRun(runId, startedAt)
+                // 先落定结果页状态再通知父级清掉 pending，避免 key 变化取消本协程导致页面停在表单
+                onPendingResultHandled()
+                scope.launch { pollRun(runId, startedAt) }
             } else {
+                WorkbenchStore.clearActiveRun(template.id)
                 busy = false
+                onPendingResultHandled()
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             busy = false
             error = "读取生成结果失败：${e.message ?: "网络错误"}"
+            onPendingResultHandled()
         }
     }
 
