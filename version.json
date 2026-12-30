@@ -1,8 +1,8 @@
 {
-  "versionName": "2.0.3",
-  "versionCode": 203,
+  "versionName": "2.0.4",
+  "versionCode": 204,
   "updateDate": "2026-12-30",
-  "updateLog": "v2.0.3 更新\n- 首页新增工作流排序：点击「开始创作」右侧「排序」，拖动右侧手柄即可自由调整工作流顺序，点击「完成」保存\n- 排序松手即自动保存，重启 App 后仍保持自定义顺序；新发布的工作流默认排在末尾\n- 排序时支持按返回键直接退出排序，不影响原有选择工作流、刷新与继续上次等功能\n- 保持原有卡片封面、参数信息展示与深浅色主题一致",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.3/ComfyWorkbench-2.0.3.apk",
-  "apkSha256": "ffeebe22566e4b1b8921bc95b818aa10a312585e642eb6f0f8dd5da1cc5a58c8"
+  "updateLog": "v2.0.4 更新\n- 修复生成胶囊完成后点击「查看」进入工作流表单而不是生成结果页的问题\n- 完成后点击「查看」直接打开本次生成的作品结果页，可立即查看、保存或分享\n- 从结果页返回直接回到上一页，继续上次、任务页等原有入口保持不变",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.4/ComfyWorkbench-2.0.4.apk",
+  "apkSha256": "abb1ea0bab1aacc3a77a1b583b197355618a4e520a5b32142558aaf70692d1c8"
 }
