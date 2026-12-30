@@ -1,8 +1,8 @@
 {
-  "versionName": "2.0.2",
-  "versionCode": 202,
+  "versionName": "2.0.3",
+  "versionCode": 203,
   "updateDate": "2026-12-30",
-  "updateLog": "v2.0.2 更新\n- 生成进度显示升级：圆形进度环改为动态波浪环，生成中的进度以流动波浪呈现，未完成与已完成部分用深浅波浪区分\n- 展开后的进度提示条改为动态波浪线，已完成进度按比例向前延伸，剩余部分保持浅色波浪轨道并持续流动\n- 进度百分比只在文字中显示一次，不再出现数字与圆环重叠或重复百分比\n- 排队等待、正在保存、已完成等状态使用对应颜色的波浪环与图标（如橙色排队、绿色完成），状态一目了然\n- 波浪动画流畅，不影响其他界面操作；收起态与展开态、浅色与深色主题保持一致",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.2/ComfyWorkbench-2.0.2.apk",
-  "apkSha256": "32eaff5b10f0666c3622c0b847d1886a09827fde5813400cc87725eb6746e988"
+  "updateLog": "v2.0.3 更新\n- 首页新增工作流排序：点击「开始创作」右侧「排序」，拖动右侧手柄即可自由调整工作流顺序，点击「完成」保存\n- 排序松手即自动保存，重启 App 后仍保持自定义顺序；新发布的工作流默认排在末尾\n- 排序时支持按返回键直接退出排序，不影响原有选择工作流、刷新与继续上次等功能\n- 保持原有卡片封面、参数信息展示与深浅色主题一致",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.3/ComfyWorkbench-2.0.3.apk",
+  "apkSha256": "ffeebe22566e4b1b8921bc95b818aa10a312585e642eb6f0f8dd5da1cc5a58c8"
 }
