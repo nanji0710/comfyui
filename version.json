@@ -1,8 +1,8 @@
 {
-  "versionName": "2.0.1",
-  "versionCode": 201,
-  "updateDate": "2026-12-29",
-  "updateLog": "v2.0.1 更新\n- 修复浅色模式下看图器顶部按钮、底部信息面板与图片加载提示看不清的问题\n- 手机端修改的工作流参数（LoRA/下拉、数值、开关与种子模式）自动记住，下次打开同一工作流继续沿用；提示词与参考图不保存\n- 修复部分工作流正向提示词输入框被误判为反向提示词的问题，确保正向提示词正常显示",
-  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.1/ComfyWorkbench-2.0.1.apk",
-  "apkSha256": "7c5bd1cc70bce8cd9cbeb9eec0634e9c370fc9aca45596cea6bf2868ad5d7102"
+  "versionName": "2.0.2",
+  "versionCode": 202,
+  "updateDate": "2026-12-30",
+  "updateLog": "v2.0.2 更新\n- 生成进度显示升级：圆形进度环改为动态波浪环，生成中的进度以流动波浪呈现，未完成与已完成部分用深浅波浪区分\n- 展开后的进度提示条改为动态波浪线，已完成进度按比例向前延伸，剩余部分保持浅色波浪轨道并持续流动\n- 进度百分比只在文字中显示一次，不再出现数字与圆环重叠或重复百分比\n- 排队等待、正在保存、已完成等状态使用对应颜色的波浪环与图标（如橙色排队、绿色完成），状态一目了然\n- 波浪动画流畅，不影响其他界面操作；收起态与展开态、浅色与深色主题保持一致",
+  "apkDownloadUrl": "https://github.com/nanji0710/comfyui/releases/download/v2.0.2/ComfyWorkbench-2.0.2.apk",
+  "apkSha256": "32eaff5b10f0666c3622c0b847d1886a09827fde5813400cc87725eb6746e988"
 }
